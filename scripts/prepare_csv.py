@@ -1,0 +1,138 @@
+import argparse
+import json
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+from sklearn.model_selection import train_test_split
+
+
+def parse_args():
+    p = argparse.ArgumentParser()
+    p.add_argument("--csv", required=True, help="Path to input CSV file")
+    p.add_argument("--target", required=True, help="Target column name")
+    p.add_argument(
+        "--cat-features",
+        default="",
+        help="Comma-separated list of categorical feature column names (empty if none)",
+    )
+    p.add_argument(
+        "--out-dir",
+        default="data/mydata",
+        help="Output directory to write .npy files and info.json",
+    )
+    p.add_argument("--val-size", type=float, default=0.1, help="Validation fraction")
+    p.add_argument("--test-size", type=float, default=0.2, help="Test fraction")
+    p.add_argument("--seed", type=int, default=42, help="Random seed")
+    p.add_argument(
+        "--task-type",
+        choices=["binclass", "multiclass", "regression"],
+        default=None,
+        help="Override task type; if not set, inferred from target cardinality",
+    )
+    p.add_argument(
+        "--no-stratify",
+        action="store_true",
+        help="Disable stratified split for classification",
+    )
+    return p.parse_args()
+
+
+def infer_task_type(y: pd.Series) -> str:
+    uniq = y.nunique(dropna=False)
+    if uniq == 2:
+        return "binclass"
+    # Heuristic: treat integer-like small-cardinality targets as multiclass
+    if pd.api.types.is_integer_dtype(y) and uniq > 2:
+        return "multiclass"
+    # Fallback on snippet behavior: >2 unique -> multiclass
+    if uniq > 2 and not pd.api.types.is_float_dtype(y):
+        return "multiclass"
+    return "regression"
+
+
+def main():
+    args = parse_args()
+
+    csv_path = Path(args.csv)
+    target = args.target
+    out_dir = Path(args.out_dir)
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    cat_features = [c.strip() for c in args.cat_features.split(",") if c.strip()]
+
+    df = pd.read_csv(csv_path)
+    if target not in df.columns:
+        raise ValueError(f"Target column '{target}' not found in CSV")
+
+    task_type = args.task_type or infer_task_type(df[target])
+
+    # Determine stratify option
+    stratify_series = None
+    if not args.no_stratify and task_type in ("binclass", "multiclass"):
+        stratify_series = df[target]
+
+    # First split off test set
+    df_trainval, df_test = train_test_split(
+        df,
+        test_size=args.test_size,
+        random_state=args.seed,
+        stratify=stratify_series,
+    )
+
+    # For val split, recompute stratify on remaining if classification
+    stratify_series_trainval = None
+    if stratify_series is not None:
+        stratify_series_trainval = df_trainval[target]
+
+    # Compute validation fraction relative to remaining data
+    rel_val_size = args.val_size / (1.0 - args.test_size) if (1.0 - args.test_size) > 0 else 0.0
+    df_train, df_val = train_test_split(
+        df_trainval,
+        test_size=rel_val_size,
+        random_state=args.seed,
+        stratify=stratify_series_trainval,
+    )
+
+    def split_xy(frame: pd.DataFrame):
+        y = frame[target].to_numpy()
+        num_cols = [c for c in frame.columns if c not in cat_features + [target]]
+        X_num = frame[num_cols].to_numpy().astype(float) if num_cols else None
+        X_cat = frame[cat_features].astype(str).to_numpy() if cat_features else None
+        return X_num, X_cat, y
+
+    for name, part in [("train", df_train), ("val", df_val), ("test", df_test)]:
+        X_num, X_cat, y = split_xy(part)
+        np.save(out_dir / f"y_{name}.npy", y, allow_pickle=True)
+        if X_num is not None:
+            np.save(out_dir / f"X_num_{name}.npy", X_num, allow_pickle=True)
+        if X_cat is not None:
+            np.save(out_dir / f"X_cat_{name}.npy", X_cat, allow_pickle=True)
+
+    n_num_features = 0
+    n_cat_features = 0
+    if (out_dir / "X_num_train.npy").exists():
+        n_num_features = int(np.load(out_dir / "X_num_train.npy", allow_pickle=True).shape[1])
+    if (out_dir / "X_cat_train.npy").exists():
+        n_cat_features = int(np.load(out_dir / "X_cat_train.npy", allow_pickle=True).shape[1])
+
+    n_classes = None
+    if task_type != "regression":
+        n_classes = int(pd.Series(df[target]).nunique())
+
+    info = {
+        "task_type": task_type,
+        "n_classes": n_classes,
+        "train_size": int(len(df_train)),
+        "val_size": int(len(df_val)),
+        "test_size": int(len(df_test)),
+        "n_num_features": n_num_features,
+        "n_cat_features": n_cat_features,
+    }
+
+    (out_dir / "info.json").write_text(json.dumps(info, indent=2))
+    print(f"Wrote dataset artifacts to {out_dir}")
+
+
+if __name__ == "__main__":
+    main()

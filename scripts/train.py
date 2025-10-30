@@ -39,6 +39,7 @@ class Trainer:
         loss_multi, loss_gauss = self.diffusion.mixed_loss(x, out_dict)
         loss = loss_multi + loss_gauss
         loss.backward()
+        torch.nn.utils.clip_grad_norm_(self.diffusion.parameters(), max_norm=1.0)
         self.optimizer.step()
 
         return loss_multi, loss_gauss

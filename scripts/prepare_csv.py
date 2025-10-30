@@ -94,6 +94,13 @@ def main():
 
     df = pd.read_csv(csv_path)
 
+    # If no categorical features provided, infer them by dtype (non-numeric)
+    if not cat_features:
+        inferred_cats = [c for c in df.columns if not pd.api.types.is_numeric_dtype(df[c])]
+        cat_features = [c for c in inferred_cats]
+        if len(cat_features):
+            print(f"[prepare_csv] Inferred categorical columns (dtype-based): {cat_features[:10]}{' ...' if len(cat_features) > 10 else ''}")
+
     # Handle unconditional mode (no real target)
     if args.unconditional:
         if target:
@@ -137,9 +144,12 @@ def main():
 
     def split_xy(frame: pd.DataFrame):
         y = frame[target].to_numpy()
-        num_cols = [c for c in frame.columns if c not in cat_features + [target]]
-        X_num = frame[num_cols].to_numpy().astype(float) if num_cols else None
-        X_cat = frame[cat_features].astype(str).to_numpy() if cat_features else None
+        # Numeric columns strictly by dtype
+        num_cols = [c for c in frame.columns if c != target and pd.api.types.is_numeric_dtype(frame[c])]
+        # Categorical columns are those in cat_features and present in the frame, excluding target
+        cat_cols = [c for c in cat_features if c in frame.columns and c != target]
+        X_num = frame[num_cols].to_numpy().astype(float) if len(num_cols) else None
+        X_cat = frame[cat_cols].astype(str).to_numpy() if len(cat_cols) else None
         return X_num, X_cat, y
 
     for name, part in [("train", df_train), ("val", df_val), ("test", df_test)]:

@@ -74,6 +74,22 @@ def make_dataset(
 
     info = lib.load_json(os.path.join(data_path, 'info.json'))
 
+    # Filter out constant categorical columns (cardinality=1) to prevent NaN in multinomial diffusion
+    if X_cat is not None:
+        import numpy as np
+        train_cat = X_cat['train']
+        cardinalities = [len(np.unique(train_cat[:, i])) for i in range(train_cat.shape[1])]
+        valid_cols = [i for i, card in enumerate(cardinalities) if card > 1]
+        if len(valid_cols) < train_cat.shape[1]:
+            print(f"[WARNING] Dropping {train_cat.shape[1] - len(valid_cols)} constant categorical columns")
+            print(f"  Cardinalities: {cardinalities}")
+            if len(valid_cols) == 0:
+                print("[WARNING] No valid categorical columns remain, setting X_cat to None")
+                X_cat = None
+            else:
+                for split in X_cat.keys():
+                    X_cat[split] = X_cat[split][:, valid_cols]
+
     D = lib.Dataset(
         X_num,
         X_cat,

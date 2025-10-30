@@ -309,7 +309,7 @@ def cat_encode(
 
     elif encoding == 'one-hot':
         ohe = sklearn.preprocessing.OneHotEncoder(
-            handle_unknown='ignore', sparse=False, dtype=np.float32 # type: ignore[code]
+            handle_unknown='ignore', sparse_output=False, dtype=np.float32 # type: ignore[code]
         )
         encoder = make_pipeline(ohe)
 
@@ -397,12 +397,17 @@ def transform_dataset(
     X_num = dataset.X_num
 
     if X_num is not None and transformations.normalization is not None:
+        print(f"[DEBUG] Before normalization: X_num train shape={X_num['train'].shape}, has NaN={np.any(np.isnan(X_num['train']))}")
         X_num, num_transform = normalize(
             X_num,
             transformations.normalization,
             transformations.seed,
             return_normalizer=True
         )
+        print(f"[DEBUG] After normalization: has NaN={np.any(np.isnan(X_num['train']))}")
+        if np.any(np.isnan(X_num['train'])):
+            nan_cols = np.where(np.any(np.isnan(X_num['train']), axis=0))[0]
+            print(f"[DEBUG] NaN in columns: {nan_cols}")
         num_transform = num_transform
     
     if dataset.X_cat is None:
@@ -414,6 +419,7 @@ def transform_dataset(
         X_cat = cat_process_nans(dataset.X_cat, transformations.cat_nan_policy)
         if transformations.cat_min_frequency is not None:
             X_cat = cat_drop_rare(X_cat, transformations.cat_min_frequency)
+        print(f"[DEBUG] Before cat_encode: X_cat train shape={X_cat['train'].shape}")
         X_cat, is_num, cat_transform = cat_encode(
             X_cat,
             transformations.cat_encoding,

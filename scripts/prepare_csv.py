@@ -10,11 +10,16 @@ from sklearn.model_selection import train_test_split
 def parse_args():
     p = argparse.ArgumentParser()
     p.add_argument("--csv", required=True, help="Path to input CSV file")
-    p.add_argument("--target", required=True, help="Target column name")
+    p.add_argument("--target", required=False, help="Target column name (omit with --unconditional)")
     p.add_argument(
         "--cat-features",
         default="",
         help="Comma-separated list of categorical feature column names (empty if none)",
+    )
+    p.add_argument(
+        "--cat-features-file",
+        default=None,
+        help="Path to a file listing categorical columns (one per line or comma-separated)",
     )
     p.add_argument(
         "--out-dir",
@@ -25,10 +30,21 @@ def parse_args():
     p.add_argument("--test-size", type=float, default=0.2, help="Test fraction")
     p.add_argument("--seed", type=int, default=42, help="Random seed")
     p.add_argument(
+        "--unconditional",
+        action="store_true",
+        help="If set, create a dummy constant target column and proceed without a real target",
+    )
+    p.add_argument(
+        "--dummy-value",
+        type=float,
+        default=0.0,
+        help="Dummy constant value for the generated target when --unconditional is set",
+    )
+    p.add_argument(
         "--task-type",
         choices=["binclass", "multiclass", "regression"],
         default=None,
-        help="Override task type; if not set, inferred from target cardinality",
+        help="Override task type; if not set, inferred from target (or defaults to regression with --unconditional)",
     )
     p.add_argument(
         "--no-stratify",
@@ -60,17 +76,42 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
 
     cat_features = [c.strip() for c in args.cat_features.split(",") if c.strip()]
+    # Optionally extend categorical features from file
+    if args.cat_features_file:
+        txt = Path(args.cat_features_file).read_text()
+        from_file = []
+        for line in txt.splitlines():
+            parts = [p.strip() for p in line.split(',') if p.strip()]
+            from_file.extend(parts)
+        # merge and de-duplicate while preserving order
+        seen = set()
+        merged = []
+        for name in cat_features + from_file:
+            if name not in seen:
+                seen.add(name)
+                merged.append(name)
+        cat_features = merged
 
     df = pd.read_csv(csv_path)
-    if target not in df.columns:
-        raise ValueError(f"Target column '{target}' not found in CSV")
 
-    task_type = args.task_type or infer_task_type(df[target])
-
-    # Determine stratify option
-    stratify_series = None
-    if not args.no_stratify and task_type in ("binclass", "multiclass"):
-        stratify_series = df[target]
+    # Handle unconditional mode (no real target)
+    if args.unconditional:
+        if target:
+            print("[prepare_csv] --unconditional set; ignoring provided --target")
+        target = "__dummy_y__"
+        df[target] = args.dummy_value
+        task_type = args.task_type or "regression"
+        stratify_series = None
+    else:
+        if not target:
+            raise ValueError("--target is required unless --unconditional is set")
+        if target not in df.columns:
+            raise ValueError(f"Target column '{target}' not found in CSV")
+        task_type = args.task_type or infer_task_type(df[target])
+        # Determine stratify option
+        stratify_series = None
+        if not args.no_stratify and task_type in ("binclass", "multiclass"):
+            stratify_series = df[target]
 
     # First split off test set
     df_trainval, df_test = train_test_split(

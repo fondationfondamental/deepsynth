@@ -19,16 +19,34 @@ gaussian_loss_type = "mse"
 scheduler = "cosine"
 
 [train.main]
-steps = 10000
+steps = 30000
 lr = 0.0002  # reduced from 0.001 to prevent gradient explosion
 weight_decay = 1e-5
 batch_size = 1024
 
 [train.T]
 seed = 0
-normalization = "standard"
+normalization = "minmax"
 num_nan_policy = "__none__"
 cat_nan_policy = "__none__"
 cat_min_frequency = 0.05
 cat_encoding = "__none__"
 y_policy = "__none__"
+
+[sample]
+num_samples = 400
+batch_size = 64
+seed = 0
+
+[eval]
+[eval.type]
+eval_model = "simple"      # or "mlp" or "catboost"
+eval_type = "synthetic"    # "synthetic" to train on synthetic and test on real test
+                           # "merged" to train on real+synthetic and test on real test
+                           # "real" to train+test on real only (baseline)
+
+[eval.T]
+seed = 0
+# Note: eval_simple overrides these internally:
+# normalization = "minmax"
+# cat_encoding = "__none__"

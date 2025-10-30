@@ -134,11 +134,21 @@ def sample(
 
     if num_numerical_features_ != 0:
         # _, normalize = lib.normalize({'train' : X_num_real}, T_dict['normalization'], T_dict['seed'], True)
+        print(f"[DEBUG] Before inverse: X_gen[:, :num_numerical_features] shape = {X_gen[:, :num_numerical_features].shape}")
+        print(f"[DEBUG] num_numerical_features = {num_numerical_features}, num_numerical_features_ = {num_numerical_features_}")
+        print(f"[DEBUG] X_gen normalized stats: min={X_gen[:, :num_numerical_features].min():.4f}, max={X_gen[:, :num_numerical_features].max():.4f}, mean={X_gen[:, :num_numerical_features].mean():.4f}")
+        print(f"[DEBUG] Scaler type: {type(D.num_transform)}")
+        if hasattr(D.num_transform, 'mean_'):
+            print(f"[DEBUG] Scaler mean shape: {D.num_transform.mean_.shape}, first 3 values: {D.num_transform.mean_[:3]}")
+            print(f"[DEBUG] Scaler scale shape: {D.num_transform.scale_.shape}, first 3 values: {D.num_transform.scale_[:3]}")
         np.save(os.path.join(parent_dir, 'X_num_unnorm'), X_gen[:, :num_numerical_features])
         X_num_ = D.num_transform.inverse_transform(X_gen[:, :num_numerical_features])
+        print(f"[DEBUG] After inverse: X_num_ shape = {X_num_.shape}")
+        print(f"[DEBUG] X_num_ stats: min={X_num_.min():.2f}, max={X_num_.max():.2f}, mean={X_num_.mean():.2f}")
         X_num = X_num_[:, :num_numerical_features]
 
         X_num_real = np.load(os.path.join(real_data_path, "X_num_train.npy"), allow_pickle=True)
+        print(f"[DEBUG] X_num_real shape = {X_num_real.shape}, stats: min={X_num_real.min():.2f}, max={X_num_real.max():.2f}")
         disc_cols = []
         for col in range(X_num_real.shape[1]):
             uniq_vals = np.unique(X_num_real[:, col])
@@ -146,10 +156,23 @@ def sample(
                 disc_cols.append(col)
         print("Discrete cols:", disc_cols)
         if model_params['num_classes'] == 0:
-            y_gen = X_num[:, 0]
-            X_num = X_num[:, 1:]
+            # For unconditional generation, extract the dummy y column but keep it as zeros
+            # Don't use the denormalized values which are garbage
+            if not model_params['is_y_cond']:
+                # Unconditional: y should remain as dummy zeros
+                print(f"[DEBUG] Unconditional mode: X_num shape before removing y = {X_num.shape}")
+                y_gen = np.zeros(X_num.shape[0])
+                X_num = X_num[:, 1:]  # Remove the dummy y column from features
+                print(f"[DEBUG] After removing y: X_num shape = {X_num.shape}")
+            else:
+                # Conditional regression: use the denormalized first column
+                y_gen = X_num[:, 0]
+                X_num = X_num[:, 1:]
         if len(disc_cols):
-            X_num = round_columns(X_num_real, X_num, disc_cols)
+            # Adjust disc_cols indices since we removed the first column
+            disc_cols_adjusted = [c - 1 for c in disc_cols if c > 0]
+            if len(disc_cols_adjusted) > 0:
+                X_num = round_columns(X_num_real, X_num, disc_cols_adjusted)
 
     if num_numerical_features != 0:
         print("Num shape: ", X_num.shape)

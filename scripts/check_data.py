@@ -65,9 +65,54 @@ def check_data(data_dir):
         else:
             print(f"  X_cat_{split}.npy: NOT FOUND")
 
+def compare_real_vs_synth(real_dir, synth_dir):
+    """Compare real and synthetic data distributions"""
+    print(f"\n{'='*60}")
+    print("COMPARISON: Real vs Synthetic")
+    print('='*60)
+    
+    real_path = Path(real_dir)
+    synth_path = Path(synth_dir)
+    
+    # Compare y
+    real_y_test = np.load(real_path / "y_test.npy", allow_pickle=True)
+    synth_y_train = np.load(synth_path / "y_train.npy", allow_pickle=True)
+    
+    print(f"\nTarget (y) comparison:")
+    print(f"  Real test:  min={np.min(real_y_test):.4f}, max={np.max(real_y_test):.4f}, mean={np.mean(real_y_test):.4f}")
+    print(f"  Synth train: min={np.min(synth_y_train):.4f}, max={np.max(synth_y_train):.4f}, mean={np.mean(synth_y_train):.4f}")
+    
+    if np.std(real_y_test) == 0 and np.std(synth_y_train) > 0:
+        print(f"  WARNING: Real y is constant but synthetic y varies! This will cause R² to explode.")
+    
+    # Compare X_num shapes
+    real_xnum = np.load(real_path / "X_num_test.npy", allow_pickle=True)
+    synth_xnum = np.load(synth_path / "X_num_train.npy", allow_pickle=True)
+    
+    print(f"\nNumeric features (X_num) comparison:")
+    print(f"  Real test shape: {real_xnum.shape}")
+    print(f"  Synth train shape: {synth_xnum.shape}")
+    
+    if real_xnum.shape[1] != synth_xnum.shape[1]:
+        print(f"  ERROR: Column count mismatch!")
+    else:
+        print(f"\n  Per-column stats (first 5 columns):")
+        print(f"  {'Col':<5} {'Real Mean':<12} {'Synth Mean':<12} {'Real Std':<12} {'Synth Std':<12}")
+        for i in range(min(5, real_xnum.shape[1])):
+            r_mean = np.nanmean(real_xnum[:, i])
+            s_mean = np.nanmean(synth_xnum[:, i])
+            r_std = np.nanstd(real_xnum[:, i])
+            s_std = np.nanstd(synth_xnum[:, i])
+            print(f"  {i:<5} {r_mean:<12.4f} {s_mean:<12.4f} {r_std:<12.4f} {s_std:<12.4f}")
+
 if __name__ == "__main__":
     if len(sys.argv) < 2:
-        print("Usage: python scripts/check_data.py <data_dir>")
+        print("Usage: python scripts/check_data.py <data_dir> [synth_dir]")
+        print("Example: python scripts/check_data.py _data/29-10-2025-BP-Small/processed exp/ff_bp_small-29-10-2025")
         sys.exit(1)
     
     check_data(sys.argv[1])
+    
+    if len(sys.argv) > 2:
+        check_data(sys.argv[2])
+        compare_real_vs_synth(sys.argv[1], sys.argv[2])

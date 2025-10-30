@@ -3,7 +3,7 @@ parent_dir = "exp/ff_bp_small-29-10-2025"
 real_data_path = "_data/29-10-2025-BP-Small/processed"
 model_type = "mlp"
 device = "cpu"   # or "cuda:0"
-num_numerical_features = 81 # from info.json
+num_numerical_features = 79 # from info.json
 
 [model_params]
 num_classes = 0          # regression/unconditional
@@ -26,7 +26,7 @@ batch_size = 1024
 
 [train.T]
 seed = 0
-normalization = "minmax"
+normalization = "quantile"
 num_nan_policy = "__none__"
 cat_nan_policy = "__none__"
 cat_min_frequency = 0.05
@@ -34,19 +34,17 @@ cat_encoding = "__none__"
 y_policy = "__none__"
 
 [sample]
-num_samples = 400
-batch_size = 64
+num_samples = 5000
+batch_size = 512
 seed = 0
 
 [eval]
 [eval.type]
-eval_model = "simple"      # or "mlp" or "catboost"
-eval_type = "synthetic"    # "synthetic" to train on synthetic and test on real test
-                           # "merged" to train on real+synthetic and test on real test
-                           # "real" to train+test on real only (baseline)
+eval_model = "simple"
+eval_type = "synthetic"
 
 [eval.T]
 seed = 0
-# Note: eval_simple overrides these internally:
-# normalization = "minmax"
-# cat_encoding = "__none__"
+normalization = "minmax"
+cat_encoding = "__none__"
+y_policy = "__none__"

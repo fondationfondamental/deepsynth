@@ -76,9 +76,23 @@ def train_simple(
         X_num_val, X_cat_val, y_val = read_pure_data(real_data_path, 'val')
     X_num_test, X_cat_test, y_test = read_pure_data(real_data_path, 'test')
     
+    # Filter out constant categorical columns (same as in training)
+    X_cat_dict = {'train': X_cat, 'val': X_cat_val, 'test': X_cat_test} if X_cat is not None else None
+    if X_cat_dict is not None:
+        train_cat = X_cat_dict['train']
+        cardinalities = [len(np.unique(train_cat[:, i])) for i in range(train_cat.shape[1])]
+        valid_cols = [i for i, card in enumerate(cardinalities) if card > 1]
+        if len(valid_cols) < train_cat.shape[1]:
+            print(f"[WARNING] Dropping {train_cat.shape[1] - len(valid_cols)} constant categorical columns in eval")
+            if len(valid_cols) == 0:
+                X_cat_dict = None
+            else:
+                for split in X_cat_dict.keys():
+                    X_cat_dict[split] = X_cat_dict[split][:, valid_cols]
+
     D = lib.Dataset(
         {'train': X_num, 'val': X_num_val, 'test': X_num_test} if X_num is not None else None,
-        {'train': X_cat, 'val': X_cat_val, 'test': X_cat_test} if X_cat is not None else None,
+        X_cat_dict,
         {'train': y, 'val': y_val, 'test': y_test},
         {},
         lib.TaskType(info['task_type']),

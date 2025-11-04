@@ -1,4 +1,3 @@
-agedebutpremier_episode
 alt_lbstresc
 arm
 ast_lbstresc
@@ -7,20 +6,15 @@ ca_lbstresc
 carbamaz
 cedecodtroubanxaffmed
 cedecodtroubanxindsub
-cetermpremier_episode
 clozapin
 creatclr_lbstresc
 crp_lbstresc
-edulevel
-egf
-evnum_edm_lt
 ggt_lbstresc
 hcg_lbstresc
 lamotrig
 ldl_lbstresc
 lithiumintra_erythrocitaire
 lithiumplasma
-mhoccur_edm_lt
 occuragostroubpan
 occuranxietegeneral
 occurphobie_sp_cifi
@@ -35,6 +29,11 @@ occurtroubpansago
 oxcarbaz
 prolctn_lbstresc
 prot_lbstresc
+psqi01
+psqi02
+psqi03
+psqi04
+psqi05k
 rad_prisetraitement
 rad_tb_anx
 sex

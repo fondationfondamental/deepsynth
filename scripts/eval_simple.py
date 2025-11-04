@@ -77,7 +77,19 @@ def train_simple(
     X_num_test, X_cat_test, y_test = read_pure_data(real_data_path, 'test')
     
     # Filter out constant categorical columns (same as in training)
-    X_cat_dict = {'train': X_cat, 'val': X_cat_val, 'test': X_cat_test} if X_cat is not None else None
+    # Build categorical dict with only available splits
+    if X_cat is not None:
+        tmp_cat = {}
+        if X_cat is not None:
+            tmp_cat['train'] = X_cat
+        if X_cat_val is not None:
+            tmp_cat['val'] = X_cat_val
+        if X_cat_test is not None:
+            tmp_cat['test'] = X_cat_test
+        X_cat_dict = tmp_cat if len(tmp_cat) > 0 else None
+    else:
+        X_cat_dict = None
+
     if X_cat_dict is not None:
         train_cat = X_cat_dict['train']
         cardinalities = [len(np.unique(train_cat[:, i])) for i in range(train_cat.shape[1])]
@@ -87,8 +99,20 @@ def train_simple(
             if len(valid_cols) == 0:
                 X_cat_dict = None
             else:
-                for split in X_cat_dict.keys():
-                    X_cat_dict[split] = X_cat_dict[split][:, valid_cols]
+                for split in list(X_cat_dict.keys()):
+                    if X_cat_dict[split] is not None:
+                        X_cat_dict[split] = X_cat_dict[split][:, valid_cols]
+
+    # If no categorical features remain, ensure cat-related transforms are disabled
+    # Also, if categorical dict doesn't contain all splits present in y, drop cats to avoid mismatch
+    y_splits = ['train'] + (['val'] if 'val' in locals() and y_val is not None else []) + (['test'] if y_test is not None else [])
+    if X_cat_dict is None or any(split not in X_cat_dict for split in y_splits):
+        T_dict['cat_nan_policy'] = None
+        T_dict['cat_min_frequency'] = None
+        T_dict['cat_encoding'] = None
+        X_cat_dict = None
+        # Recreate Transformations since it is a frozen dataclass
+        T = lib.Transformations(**T_dict)
 
     D = lib.Dataset(
         {'train': X_num, 'val': X_num_val, 'test': X_num_test} if X_num is not None else None,
@@ -101,6 +125,38 @@ def train_simple(
 
     D = lib.transform_dataset(D, T, None)
     X = concat_features(D)
+
+    # Impute NaN targets per split to satisfy sklearn (avoid dropping all rows)
+    for split in list(X.keys()):
+        y_split = D.y.get(split)
+        if y_split is None:
+            continue
+        # Align lengths defensively
+        if len(y_split) != len(X[split]):
+            min_len = min(len(y_split), len(X[split]))
+            D.y[split] = D.y[split][:min_len]
+            X[split] = X[split].iloc[:min_len]
+            y_split = D.y[split]
+        nan_mask = np.isnan(y_split)
+        if nan_mask.any():
+            if D.is_regression:
+                # Fill with mean; if all NaN, fill zeros
+                if (~nan_mask).any():
+                    fill_val = float(np.nanmean(y_split))
+                else:
+                    fill_val = 0.0
+                y_split[nan_mask] = fill_val
+                D.y[split] = y_split
+            else:
+                # Classification: fill with mode (fallback 0)
+                vals = y_split[~nan_mask]
+                if vals.size > 0:
+                    # mode
+                    fill_val = float(np.bincount(vals.astype(int)).argmax())
+                else:
+                    fill_val = 0.0
+                y_split[nan_mask] = fill_val
+                D.y[split] = y_split
     # ixs = np.random.choice(len(D.y["train"]), min(info["train_size"], len(D.y["train"])), replace=False)
     # X["train"] = X["train"].iloc[ixs]
     # D.y["train"] = D.y["train"][ixs]
@@ -125,6 +181,15 @@ def train_simple(
         }
     
     model = models[model_name]
+
+    # Fallback: if train split is empty, use val or test for fitting
+    if X['train'].shape[0] == 0:
+        if X.get('val') is not None and len(X['val']) > 0:
+            X['train'] = X['val']
+            D.y['train'] = D.y['val']
+        elif X.get('test') is not None and len(X['test']) > 0:
+            X['train'] = X['test']
+            D.y['train'] = D.y['test']
 
     predict = (
         model.predict

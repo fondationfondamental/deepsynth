@@ -142,9 +142,13 @@ def sample(
             print(f"[DEBUG] Scaler mean shape: {D.num_transform.mean_.shape}, first 3 values: {D.num_transform.mean_[:3]}")
             print(f"[DEBUG] Scaler scale shape: {D.num_transform.scale_.shape}, first 3 values: {D.num_transform.scale_[:3]}")
         np.save(os.path.join(parent_dir, 'X_num_unnorm'), X_gen[:, :num_numerical_features])
-        X_num_ = D.num_transform.inverse_transform(X_gen[:, :num_numerical_features])
-        print(f"[DEBUG] After inverse: X_num_ shape = {X_num_.shape}")
-        print(f"[DEBUG] X_num_ stats: min={X_num_.min():.2f}, max={X_num_.max():.2f}, mean={X_num_.mean():.2f}")
+        if D.num_transform is not None:
+            X_num_ = D.num_transform.inverse_transform(X_gen[:, :num_numerical_features])
+            print(f"[DEBUG] After inverse: X_num_ shape = {X_num_.shape}")
+            print(f"[DEBUG] X_num_ stats: min={X_num_.min():.2f}, max={X_num_.max():.2f}, mean={X_num_.mean():.2f}")
+        else:
+            print("[DEBUG] No numeric normalizer present; skipping inverse_transform and using generated values as-is.")
+            X_num_ = X_gen[:, :num_numerical_features]
         X_num = X_num_[:, :num_numerical_features]
 
         X_num_real = np.load(os.path.join(real_data_path, "X_num_train.npy"), allow_pickle=True)
@@ -155,22 +159,24 @@ def sample(
             if len(uniq_vals) <= 32 and ((uniq_vals - np.round(uniq_vals)) == 0).all():
                 disc_cols.append(col)
         print("Discrete cols:", disc_cols)
+        removed_first_col = False
         if model_params['num_classes'] == 0:
-            # For unconditional generation, extract the dummy y column but keep it as zeros
-            # Don't use the denormalized values which are garbage
+            # Only manipulate first column when NOT conditioning on y
             if not model_params['is_y_cond']:
-                # Unconditional: y should remain as dummy zeros
                 print(f"[DEBUG] Unconditional mode: X_num shape before removing y = {X_num.shape}")
                 y_gen = np.zeros(X_num.shape[0])
-                X_num = X_num[:, 1:]  # Remove the dummy y column from features
+                X_num = X_num[:, 1:]
+                removed_first_col = True
                 print(f"[DEBUG] After removing y: X_num shape = {X_num.shape}")
             else:
-                # Conditional regression: use the denormalized first column
-                y_gen = X_num[:, 0]
-                X_num = X_num[:, 1:]
+                # is_y_cond = True (latent setup) -> keep all latent dims intact
+                print("[DEBUG] Conditional regression on latents: keeping all latent dimensions; not treating first column as y.")
         if len(disc_cols):
-            # Adjust disc_cols indices since we removed the first column
-            disc_cols_adjusted = [c - 1 for c in disc_cols if c > 0]
+            # Adjust indices only if we actually removed first column
+            if removed_first_col:
+                disc_cols_adjusted = [c - 1 for c in disc_cols if c > 0]
+            else:
+                disc_cols_adjusted = disc_cols
             if len(disc_cols_adjusted) > 0:
                 X_num = round_columns(X_num_real, X_num, disc_cols_adjusted)
 

@@ -1,16 +1,19 @@
 seed = 0
 parent_dir = "exp/ff_bp_small-29-10-2025"
-real_data_path = "_data/29-10-2025-BP-Small/processed"
+real_data_path = "_data/29-10-2025-BP-Small/latents"
 model_type = "mlp"
-device = "cpu"   # or "cuda:0"
-num_numerical_features = 79 # from info.json
+device = "cpu"
+num_numerical_features = 64
 
 [model_params]
-num_classes = 0          # regression/unconditional
-is_y_cond = false        # don't condition on y
+num_classes = 0
+is_y_cond = true
 
 [model_params.rtdl_params]
-d_layers = [256, 256]
+d_layers = [
+    256,
+    256,
+]
 dropout = 0.0
 
 [diffusion_params]
@@ -20,16 +23,16 @@ scheduler = "cosine"
 
 [train.main]
 steps = 30000
-lr = 0.0002  # reduced from 0.001 to prevent gradient explosion
-weight_decay = 1e-5
+lr = 0.0002
+weight_decay = 1e-05
 batch_size = 1024
 
 [train.T]
 seed = 0
-normalization = "quantile"
+normalization = "__none__"
 num_nan_policy = "__none__"
 cat_nan_policy = "__none__"
-cat_min_frequency = 0.05
+cat_min_frequency = "__none__"
 cat_encoding = "__none__"
 y_policy = "__none__"
 
@@ -38,7 +41,6 @@ num_samples = 5000
 batch_size = 512
 seed = 0
 
-[eval]
 [eval.type]
 eval_model = "simple"
 eval_type = "synthetic"
@@ -47,4 +49,4 @@ eval_type = "synthetic"
 seed = 0
 normalization = "minmax"
 cat_encoding = "__none__"
-y_policy = "__none__"
+y_policy = "default"

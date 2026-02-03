@@ -1,6 +1,18 @@
+"""scripts/test_normalization.py
+
+Intent:
+    Ad-hoc debugging utility to inspect numeric feature arrays for NaN/Inf and
+    zero-variance columns, and to verify that sklearn normalization does not
+    introduce NaNs.
+
+Typical usage:
+    python scripts/test_normalization.py <prepared_data_dir>
+"""
+
 import numpy as np
 import sys
 from pathlib import Path
+from sklearn.preprocessing import StandardScaler
 
 # Load processed data
 data_dir = Path(sys.argv[1]) if len(sys.argv) > 1 else Path("_data/29-10-2025-BP-Small/processed")
@@ -24,7 +36,6 @@ for i in range(X_num_train.shape[1]):
         print(f"  Column {i} is constant: {X_num_train[0, i]}")
 
 # Try StandardScaler
-from sklearn.preprocessing import StandardScaler
 scaler = StandardScaler()
 try:
     X_scaled = scaler.fit_transform(X_num_train)

@@ -1,5 +1,13 @@
 """
 Adapted from https://github.com/Team-TUD/CTAB-GAN/tree/main/model/eval
+
+Intent:
+    Utilities to compute a nearest-neighbor style privacy metric between real and
+    synthetic data, and optionally resample/regenerate synthetic records that are
+    "too close" to real records.
+
+Typical usage:
+    python scripts/resample_privacy.py --config exp/<ds>/config.toml ddpm
 """
 
 import argparse
@@ -15,7 +23,6 @@ from pathlib import Path
 import tempfile
 from eval_seeds import eval_seeds
 import numpy as np
-import subprocess
 import warnings
 import torch
 
@@ -103,7 +110,7 @@ def privacy_metrics(real_path,fake_path, data_percent=15):
 
     # Computing 5th percentiles for DCR and NNDR between and within real and synthetic datasets
     min_dist_rf = np.array([i[0] for i in smallest_two_rf])
-    fifth_perc_rf = np.percentile(min_dist_rf,5)
+    np.percentile(min_dist_rf, 5)
     # min_dist_rr = np.array([i[0] for i in smallest_two_rr])
     # fifth_perc_rr = np.percentile(min_dist_rr,5)
     # min_dist_ff = np.array([i[0] for i in smallest_two_ff])

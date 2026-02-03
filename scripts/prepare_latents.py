@@ -1,3 +1,23 @@
+"""scripts/prepare_latents.py
+
+Intent:
+    Train a simple tabular VAE on the prepared dataset (train split) and encode
+    all splits into a latent numeric representation. This is useful when you want
+    to run TabDDPM on learned continuous latents instead of raw mixed-type features.
+
+Inputs:
+    - Either `--config` (reads `real_data_path` from the config) or `--real_data_path`.
+    - A prepared dataset folder containing `X_num_*.npy`, `X_cat_*.npy` (optional),
+      and `y_*.npy`.
+
+Outputs:
+    - A new folder (default: sibling `latents/`) containing:
+        - `X_num_{split}.npy` latents (size `z_dim`)
+        - copied `y_{split}.npy`
+        - copied `info.json`
+    - Optionally writes an updated config pointing to the latent dataset.
+"""
+
 import argparse
 import os
 import shutil
@@ -8,11 +28,11 @@ import lib
 from scripts.vae_tabular import train_vae, encode_dataset_and_save
 
 
-def _maybe(path):
+def _maybe(path: str) -> np.ndarray | None:
     return np.load(path, allow_pickle=True) if os.path.exists(path) else None
 
 
-def _load_split(dir_path, split):
+def _load_split(dir_path: str, split: str) -> tuple[np.ndarray | None, np.ndarray | None, np.ndarray | None]:
     X_num = _maybe(os.path.join(dir_path, f"X_num_{split}.npy"))
     X_cat = _maybe(os.path.join(dir_path, f"X_cat_{split}.npy"))
     y = _maybe(os.path.join(dir_path, f"y_{split}.npy"))

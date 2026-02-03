@@ -1,8 +1,25 @@
+"""scripts/list_categoricals.py
+
+Intent:
+    Convenience utility to list categorical columns from a CSV and write them to a
+    newline-separated text file.
+
+Why it exists:
+    Many datasets do not ship with an explicit schema. This script helps you create
+    an explicit categorical-column list to pass into `prepare_csv.py`.
+
+Outputs:
+    - `--out` text file containing one column name per line.
+
+Typical usage:
+    python scripts/list_categoricals.py --csv data/clean.csv --out data/categorical_cols.txt
+"""
+
 import argparse
 from pathlib import Path
 import pandas as pd
 
-def parse_args():
+def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="List categorical columns from a CSV and write them to a file")
     p.add_argument("--csv", required=True, help="Path to input CSV file")
     p.add_argument("--out", required=True, help="Path to output text file (one column name per line)")
@@ -18,7 +35,7 @@ def parse_args():
     )
     return p.parse_args()
 
-def main():
+def main() -> None:
     args = parse_args()
 
     include_types = [t.strip() for t in args.include_types.split(',') if t.strip()]

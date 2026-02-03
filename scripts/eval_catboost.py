@@ -1,10 +1,22 @@
+"""scripts/eval_catboost.py
+
+Intent:
+    Train/evaluate a CatBoost model as a downstream utility metric for TabDDPM.
+
+Evaluation modes (`eval_type`):
+    - `real`: train and evaluate purely on real data splits.
+    - `synthetic`: train on synthetic train split and evaluate on real val/test.
+    - `merged`: train on (real train + synthetic train) and evaluate on real val/test.
+
+Outputs:
+    - Printed metrics.
+    - `results_catboost.json` under `parent_dir` (when `parent_dir` is not None).
+"""
+
 from catboost import CatBoostClassifier, CatBoostRegressor
-from sklearn.metrics import classification_report, r2_score
 import numpy as np
 import os
-from sklearn.utils import shuffle
 import zero
-from pathlib import Path
 import lib
 from pprint import pprint
 from lib import concat_features, read_pure_data, get_catboost_config, read_changed_val
@@ -18,7 +30,7 @@ def train_catboost(
     params = None,
     change_val = True,
     device = None # dummy
-):
+) -> lib.MetricsReport:
     zero.improve_reproducibility(seed)
     if eval_type != "real":
         synthetic_data_path = os.path.join(parent_dir)

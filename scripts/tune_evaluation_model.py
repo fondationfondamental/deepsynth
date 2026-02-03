@@ -1,3 +1,17 @@
+"""scripts/tune_evaluation_model.py
+
+Intent:
+    Hyperparameter tuning for downstream evaluation models (CatBoost or MLP)
+    using Optuna.
+
+Modes:
+    - `cv`: uses a pre-split `data/<ds_name>/kfolds/<fold>` structure.
+    - `val`: uses the dataset's existing val split.
+
+Output:
+    - Writes best params to `tuned_models/<model>/<ds_name>_<tune_type>.json`.
+"""
+
 import optuna
 import lib
 import argparse

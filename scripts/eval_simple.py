@@ -1,12 +1,23 @@
+"""scripts/eval_simple.py
+
+Intent:
+    Lightweight downstream evaluation using simple sklearn models (tree/rf/lr/mlp).
+    This is useful as a fast utility metric and for debugging data issues.
+
+Outputs:
+    - Printed metrics (via `lib.MetricsReport`).
+
+Notes:
+    - Forces `normalization=minmax` and disables categorical encoding by default,
+      with additional safeguards for constant categorical columns.
+"""
+
 import numpy as np
 import os
-from sklearn.utils import shuffle
 import zero
 from pathlib import Path
 import lib
 from lib import concat_features, read_pure_data, read_changed_val
-from sklearn.utils import shuffle
-import lib
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
 from sklearn.ensemble import RandomForestClassifier, RandomForestRegressor
 from sklearn.linear_model import LogisticRegression, Ridge

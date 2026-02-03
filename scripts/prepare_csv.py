@@ -1,3 +1,23 @@
+"""scripts/prepare_csv.py
+
+Intent:
+    Convert a (cleaned) CSV into TabDDPM's expected dataset artifact format:
+    `X_num_{split}.npy`, `X_cat_{split}.npy` (optional), `y_{split}.npy`, plus
+    a small `info.json` describing task type and feature counts.
+
+Inputs:
+    - `--csv`: source CSV.
+    - `--target`: target column name (unless `--unconditional`).
+    - `--cat-features` / `--cat-features-file`: optional schema hint for categorical columns.
+
+Outputs:
+    - A folder (`--out-dir`) containing the train/val/test `.npy` files and `info.json`.
+
+Typical usage:
+    python scripts/prepare_csv.py --csv data/clean.csv --target target --out-dir data/my_dataset \
+        --cat-features-file data/categorical_cols.txt
+"""
+
 import argparse
 import json
 from pathlib import Path
@@ -7,7 +27,8 @@ import pandas as pd
 from sklearn.model_selection import train_test_split
 
 
-def parse_args():
+def parse_args() -> argparse.Namespace:
+    """Parse CLI arguments for converting a CSV into TabDDPM dataset artifacts."""
     p = argparse.ArgumentParser()
     p.add_argument("--csv", required=True, help="Path to input CSV file")
     p.add_argument("--target", required=False, help="Target column name (omit with --unconditional)")
@@ -55,6 +76,7 @@ def parse_args():
 
 
 def infer_task_type(y: pd.Series) -> str:
+    """Infer task type from the target series using simple heuristics."""
     uniq = y.nunique(dropna=False)
     if uniq == 2:
         return "binclass"
@@ -67,7 +89,8 @@ def infer_task_type(y: pd.Series) -> str:
     return "regression"
 
 
-def main():
+def main() -> None:
+    """Write `X_*.npy` / `y_*.npy` splits + `info.json` from a source CSV."""
     args = parse_args()
 
     csv_path = Path(args.csv)
@@ -96,6 +119,7 @@ def main():
 
     # If no categorical features provided, infer them by dtype (non-numeric)
     if not cat_features:
+        # This is a best-effort fallback; you can override via --cat-features*.
         inferred_cats = [c for c in df.columns if not pd.api.types.is_numeric_dtype(df[c])]
         cat_features = [c for c in inferred_cats]
         if len(cat_features):
@@ -118,9 +142,11 @@ def main():
         # Determine stratify option
         stratify_series = None
         if not args.no_stratify and task_type in ("binclass", "multiclass"):
+            # Helps keep class balance stable across splits.
             stratify_series = df[target]
 
     # First split off test set
+    # We do test first, then split the remaining data into train/val.
     df_trainval, df_test = train_test_split(
         df,
         test_size=args.test_size,
@@ -143,6 +169,7 @@ def main():
     )
 
     def split_xy(frame: pd.DataFrame):
+        """Split a dataframe into (X_num, X_cat, y) using dtype + cat_features."""
         y = frame[target].to_numpy()
         # Numeric columns strictly by dtype
         num_cols = [c for c in frame.columns if c != target and pd.api.types.is_numeric_dtype(frame[c])]

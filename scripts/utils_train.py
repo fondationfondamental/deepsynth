@@ -1,14 +1,36 @@
+"""scripts/utils_train.py
+
+Intent:
+    Shared training/sampling helpers used by `scripts/train.py` and `scripts/sample.py`.
+
+Main responsibilities:
+    - Constructing the denoiser backbone (`get_model`).
+    - Loading `.npy` dataset splits into a `lib.Dataset` and applying transforms (`make_dataset`).
+    - Utility helpers like EMA updates.
+"""
+
 import numpy as np
 import os
 import lib
 from tab_ddpm.modules import MLPDiffusion, ResNetDiffusion
 
 def get_model(
-    model_name,
-    model_params,
-    n_num_features,
-    category_sizes
-): 
+    model_name: str,
+    model_params: dict,
+    n_num_features: int,
+    category_sizes: list
+) -> object: 
+    """Create the denoising network given a name and parameter dict.
+
+    Args:
+        model_name: Model identifier (e.g. `mlp`, `resnet`).
+        model_params: Keyword args forwarded to the model constructor.
+        n_num_features: Number of numeric features.
+        category_sizes: Cardinalities of categorical features.
+
+    Returns:
+        Instantiated torch model.
+    """
     print(model_name)
     if model_name == 'mlp':
         model = MLPDiffusion(**model_params)
@@ -18,7 +40,7 @@ def get_model(
         raise "Unknown model!"
     return model
 
-def update_ema(target_params, source_params, rate=0.999):
+def update_ema(target_params: list, source_params: list, rate: float = 0.999):
     """
     Update target parameters to be closer to those of source parameters using
     an exponential moving average.
@@ -29,7 +51,7 @@ def update_ema(target_params, source_params, rate=0.999):
     for targ, src in zip(target_params, source_params):
         targ.detach().mul_(rate).add_(src.detach(), alpha=1 - rate)
 
-def concat_y_to_X(X, y):
+def concat_y_to_X(X: np.ndarray, y: np.ndarray) -> np.ndarray:
     if X is None:
         return y.reshape(-1, 1)
     return np.concatenate([y.reshape(-1, 1), X], axis=1)

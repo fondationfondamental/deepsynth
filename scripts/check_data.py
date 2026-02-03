@@ -1,9 +1,32 @@
+"""scripts/check_data.py
+
+Intent:
+    Quick sanity checks for a prepared TabDDPM dataset directory.
+
+What it checks:
+    - Presence of `info.json` and expected `.npy` files.
+    - Shapes/dtypes.
+    - NaN/Inf counts in numeric arrays.
+
+Typical usage:
+    python scripts/check_data.py data/my_dataset
+    python scripts/check_data.py data/real_dataset exp/my_synth_run
+"""
+
 import numpy as np
 import json
 from pathlib import Path
 import sys
 
-def check_data(data_dir):
+def check_data(data_dir: str) -> None:
+    """Print basic integrity statistics for a prepared dataset folder.
+
+    Args:
+        data_dir: Path to a folder containing `info.json` and `*_train/val/test.npy`.
+
+    Returns:
+        None.
+    """
     data_path = Path(data_dir)
     
     print(f"Checking data in: {data_path}")
@@ -65,8 +88,16 @@ def check_data(data_dir):
         else:
             print(f"  X_cat_{split}.npy: NOT FOUND")
 
-def compare_real_vs_synth(real_dir, synth_dir):
-    """Compare real and synthetic data distributions"""
+def compare_real_vs_synth(real_dir: str, synth_dir: str) -> None:
+    """Compare basic real-vs-synthetic distribution stats for quick debugging.
+
+    Args:
+        real_dir: Path to the real dataset folder.
+        synth_dir: Path to the synthetic dataset folder.
+
+    Returns:
+        None.
+    """
     print(f"\n{'='*60}")
     print("COMPARISON: Real vs Synthetic")
     print('='*60)

@@ -1,3 +1,22 @@
+"""scripts/pipeline.py
+
+Intent:
+    Single entry-point script to run the end-to-end TabDDPM workflow:
+    training, sampling synthetic data, and optional downstream evaluation.
+
+Inputs:
+    - `--config`: Path to a TOML config describing dataset path, model params,
+      diffusion params, and evaluation settings.
+    - Flags: `--train`, `--sample`, `--eval` (can be combined).
+
+Outputs:
+    - Under `parent_dir` (from config): model checkpoints, generated `.npy` files,
+      and evaluation JSONs depending on selected flags.
+
+Typical usage:
+    python scripts/pipeline.py --config exp/<dataset>/config.toml --train --sample --eval
+"""
+
 import tomli
 import shutil
 import os
@@ -7,17 +26,15 @@ from sample import sample
 from eval_catboost import train_catboost
 from eval_mlp import train_mlp
 from eval_simple import train_simple
-import pandas as pd
-import matplotlib.pyplot as plt
 import zero
 import lib
 import torch
 
-def load_config(path) :
+def load_config(path: str) -> dict:
     with open(path, 'rb') as f:
         return tomli.load(f)
     
-def save_file(parent_dir, config_path):
+def save_file(parent_dir: str, config_path: str) -> None:
     try:
         dst = os.path.join(parent_dir)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -25,7 +42,7 @@ def save_file(parent_dir, config_path):
     except shutil.SameFileError:
         pass
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument('--config', metavar='FILE')
     parser.add_argument('--train', action='store_true', default=False)

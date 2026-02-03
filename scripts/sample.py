@@ -1,14 +1,34 @@
+"""scripts/sample.py
+
+Intent:
+    Generate synthetic samples from a trained TabDDPM diffusion model and write
+    them to `parent_dir` as `.npy` artifacts.
+
+Notes:
+    - Typically invoked via `scripts/pipeline.py --sample`.
+    - Writes `X_num_train.npy`, `X_cat_train.npy` (optional), and `y_train.npy` under
+      `parent_dir` for downstream evaluation scripts.
+"""
+
 import torch
 import numpy as np
 import zero
 import os
 from tab_ddpm.gaussian_multinomial_diffsuion import GaussianMultinomialDiffusion
-from tab_ddpm.utils import FoundNANsError
 from utils_train import get_model, make_dataset
 from lib import round_columns
 import lib
 
-def to_good_ohe(ohe, X):
+def to_good_ohe(ohe, X: np.ndarray) -> np.ndarray:
+    """Convert soft one-hot outputs into a hard one-hot representation.
+
+    Args:
+        ohe: Fitted OneHotEncoder-like object with `_n_features_outs`.
+        X: Array with concatenated one-hot blocks.
+
+    Returns:
+        A hard one-hot array with the same shape as `X`.
+    """
     indices = np.cumsum([0] + ohe._n_features_outs)
     Xres = []
     for i in range(1, len(indices)):
@@ -34,7 +54,30 @@ def sample(
     device = torch.device('cuda:1'),
     seed = 0,
     change_val = False
-):
+) -> None:
+    """Sample synthetic rows and persist them under `parent_dir`.
+
+    Args:
+        parent_dir: Directory with the trained checkpoint and the output location.
+        real_data_path: Prepared dataset folder used for transformations.
+        batch_size: Sampling batch size.
+        num_samples: Number of rows to sample.
+        model_type: Backbone name.
+        model_params: Backbone params dict.
+        model_path: Path to model checkpoint (`model.pt`).
+        num_timesteps: Diffusion timesteps.
+        gaussian_loss_type: Loss type used in diffusion.
+        scheduler: Noise scheduler.
+        T_dict: Transformation dict.
+        num_numerical_features: Used for bookkeeping during inverse transforms.
+        disbalance: Optional class-balancing strategy.
+        device: Torch device.
+        seed: Random seed.
+        change_val: Whether to use changed validation split.
+
+    Returns:
+        None.
+    """
     zero.improve_reproducibility(seed)
 
     T = lib.Transformations(**T_dict)

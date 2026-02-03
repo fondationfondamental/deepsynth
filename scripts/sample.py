@@ -91,6 +91,7 @@ def sample(
 
     K = np.array(D.get_category_sizes('train'))
     if len(K) == 0 or T_dict['cat_encoding'] == 'one-hot':
+        # For one-hot encoding, categorical size bookkeeping is handled differently.
         K = np.array([0])
 
     num_numerical_features_ = D.X_num['train'].shape[1] if D.X_num is not None else 0
@@ -120,10 +121,12 @@ def sample(
     _, empirical_class_dist = torch.unique(torch.from_numpy(D.y['train']), return_counts=True)
     # empirical_class_dist = empirical_class_dist.float() + torch.tensor([-5000., 10000.]).float()
     if disbalance == 'fix':
+        # Swap class proportions (binary-only) to test robustness.
         empirical_class_dist[0], empirical_class_dist[1] = empirical_class_dist[1], empirical_class_dist[0]
         x_gen, y_gen = diffusion.sample_all(num_samples, batch_size, empirical_class_dist.float(), ddim=False)
 
     elif disbalance == 'fill':
+        # Oversample minority classes to match majority class count.
         ix_major = empirical_class_dist.argmax().item()
         val_major = empirical_class_dist[ix_major].item()
         x_gen, y_gen = [], []
@@ -169,6 +172,7 @@ def sample(
 
     X_num_ = X_gen
     if num_numerical_features < X_gen.shape[1]:
+        # Inverse categorical transform back to original category tokens.
         np.save(os.path.join(parent_dir, 'X_cat_unnorm'), X_gen[:, num_numerical_features:])
         # _, _, cat_encoder = lib.cat_encode({'train': X_cat_real}, T_dict['cat_encoding'], y_real, T_dict['seed'], True)
         if T_dict['cat_encoding'] == 'one-hot':
@@ -176,6 +180,7 @@ def sample(
         X_cat = D.cat_transform.inverse_transform(X_gen[:, num_numerical_features:])
 
     if num_numerical_features_ != 0:
+        # Inverse numeric normalization back to the original feature scale.
         # _, normalize = lib.normalize({'train' : X_num_real}, T_dict['normalization'], T_dict['seed'], True)
         print(f"[DEBUG] Before inverse: X_gen[:, :num_numerical_features] shape = {X_gen[:, :num_numerical_features].shape}")
         print(f"[DEBUG] num_numerical_features = {num_numerical_features}, num_numerical_features_ = {num_numerical_features_}")

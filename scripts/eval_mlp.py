@@ -35,6 +35,7 @@ def train_mlp(
     seed = 0,
     device = "cuda:0"
 ):
+    """Train a skorch MLP utility model and report metrics on real val/test splits."""
     zero.improve_reproducibility(seed)
     synthetic_data_path = os.path.join(parent_dir) if parent_dir is not None else None
     info = lib.load_json(os.path.join(real_data_path, 'info.json'))
@@ -91,6 +92,7 @@ def train_mlp(
     print(f'Train size: {X["train"].shape}, Val size {X["val"].shape}')
 
     if params is None:
+        # Default path used in earlier experiments; override by passing `params`.
         params = lib.load_json(f"/home/rototo/tab-diffusion/tuned_models/mlp/{Path(real_data_path).name}_cv.json")
 
     mlp_params = {}

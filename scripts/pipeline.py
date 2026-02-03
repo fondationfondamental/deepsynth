@@ -31,10 +31,12 @@ import lib
 import torch
 
 def load_config(path: str) -> dict:
+    """Load a TOML config file into a Python dict."""
     with open(path, 'rb') as f:
         return tomli.load(f)
     
 def save_file(parent_dir: str, config_path: str) -> None:
+    """Copy a file into `parent_dir` (used to snapshot config/info)."""
     try:
         dst = os.path.join(parent_dir)
         os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -43,6 +45,7 @@ def save_file(parent_dir: str, config_path: str) -> None:
         pass
 
 def main() -> None:
+    """Run train/sample/eval steps depending on CLI flags."""
     parser = argparse.ArgumentParser()
     parser.add_argument('--config', metavar='FILE')
     parser.add_argument('--train', action='store_true', default=False)
@@ -59,9 +62,11 @@ def main() -> None:
     
     timer = zero.Timer()
     timer.run()
+    # Snapshot the exact config used for this run under `parent_dir`.
     save_file(os.path.join(raw_config['parent_dir'], 'config.toml'), args.config)
 
     if args.train:
+        # Train diffusion model and write checkpoints under `parent_dir`.
         train(
             **raw_config['train']['main'],
             **raw_config['diffusion_params'],
@@ -75,6 +80,7 @@ def main() -> None:
             change_val=args.change_val
         )
     if args.sample:
+        # Sample synthetic data from the trained checkpoint into `parent_dir`.
         sample(
             num_samples=raw_config['sample']['num_samples'],
             batch_size=raw_config['sample']['batch_size'],
@@ -92,8 +98,10 @@ def main() -> None:
             change_val=args.change_val
         )
 
+    # Copy dataset metadata next to experiment artifacts for convenience.
     save_file(os.path.join(raw_config['parent_dir'], 'info.json'), os.path.join(raw_config['real_data_path'], 'info.json'))
     if args.eval:
+        # Train downstream eval model on (real/synth/merged) and report utility metrics.
         if raw_config['eval']['type']['eval_model'] == 'catboost':
             train_catboost(
                 parent_dir=raw_config['parent_dir'],

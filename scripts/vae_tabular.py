@@ -123,6 +123,7 @@ def vae_loss(num_out, cat_logits, x_num, x_cat, mu, logvar, num_scale=1.0):
 # ---------- Training snippet ----------
 def train_vae(X_num, X_cat, cat_cardinalities, out_prefix="vae_out",
               batch_size=128, epochs=20, z_dim=64, device='cuda' if torch.cuda.is_available() else 'cpu'):
+    """Train a small VAE and save its weights to `<out_prefix>_vae.pth`."""
     ds = TabularDataset(X_num, X_cat)
     dl = DataLoader(ds, batch_size=batch_size, shuffle=True, drop_last=False)
     model = TabVAE(n_num=X_num.shape[1] if X_num is not None else 0,
@@ -147,6 +148,7 @@ def train_vae(X_num, X_cat, cat_cardinalities, out_prefix="vae_out",
 
 # ---------- Encode dataset to save latents ----------
 def encode_dataset_and_save(model, X_num, X_cat, out_file="latents.npy", device='cuda' if torch.cuda.is_available() else 'cpu'):
+    """Encode a dataset into latent vectors (mu) and save them as a `.npy` file."""
     model.eval()
     with torch.no_grad():
         X_num_t = torch.from_numpy(X_num.astype(np.float32)).to(device)

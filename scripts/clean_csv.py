@@ -1,9 +1,27 @@
+"""scripts/clean_csv.py
+
+Intent:
+    Clean an input CSV into a more model-friendly form before converting it into
+    TabDDPM's numpy artifact format.
+
+Inputs:
+    - A raw CSV (often exported from source systems) that may contain missing values,
+      sparse rows, constant columns, and/or ID-like columns.
+
+Outputs:
+    - A cleaned CSV written to `--out`.
+
+Typical usage:
+    python scripts/clean_csv.py --csv data/raw.csv --out data/clean.csv \
+        --row-thresh 0.7 --drop-constant-cols --drop-id-cols
+"""
+
 import argparse
 from pathlib import Path
 import pandas as pd
 
 
-def parse_args():
+def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description="Clean a CSV: drop very sparse rows, impute numeric with median, fill categorical with placeholder. Optionally drop constant columns and clip extreme numeric values.")
     p.add_argument("--csv", required=True, help="Path to input CSV file")
     p.add_argument("--out", required=True, help="Path to output cleaned CSV file")
@@ -19,7 +37,7 @@ def parse_args():
     return p.parse_args()
 
 
-def main():
+def main() -> None:
     args = parse_args()
 
     df = pd.read_csv(args.csv, encoding=args.encoding)

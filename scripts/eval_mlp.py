@@ -1,4 +1,15 @@
-from sklearn.metrics import classification_report, r2_score, f1_score
+"""scripts/eval_mlp.py
+
+Intent:
+    Train/evaluate a neural MLP downstream model (via skorch) as a utility metric.
+
+Notes:
+    - This is distinct from the diffusion denoiser MLP.
+    - Typically invoked via `scripts/pipeline.py --eval` when eval_model=mlp.
+    - Writes `results_mlp.json` under `parent_dir` when provided.
+"""
+
+from sklearn.metrics import r2_score, f1_score
 import numpy as np
 import os
 from sklearn.utils import shuffle

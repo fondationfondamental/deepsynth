@@ -1,9 +1,22 @@
+"""scripts/eval_seeds_simple.py
+
+Intent:
+    Seeded evaluation wrapper around `scripts/eval_simple.py`.
+
+Differences vs `eval_seeds.py`:
+    - Evaluates multiple simple sklearn model families (tree/lr/rf/mlp) and
+      aggregates each one separately.
+    - Also reports an average across the model families.
+
+Outputs:
+    - Writes/updates `eval_simple.json` under `parent_dir` (unless `--no_dump`).
+"""
+
 import argparse
 import subprocess
 import tempfile
 import lib
 import os
-import pandas as pd
 import numpy as np
 from pathlib import Path
 from eval_simple import train_simple
@@ -28,7 +41,7 @@ def eval_seeds(
     n_datasets=1,
     dump=True,
     change_val=False
-):
+) -> dict:
     parent_dir = Path(raw_config["parent_dir"])
     models = ["tree", "lr", "rf", "mlp"]
     metrics_seeds_report = {
@@ -104,7 +117,7 @@ def eval_seeds(
     lib.dump_config(raw_config,  parent_dir / 'config.toml')
     return res
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument('--config', metavar='FILE')
     parser.add_argument('n_seeds', type=int, default=10)

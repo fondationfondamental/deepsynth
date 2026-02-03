@@ -1,3 +1,22 @@
+"""scripts/eval_seeds.py
+
+Intent:
+    Run downstream evaluation multiple times with different random seeds to
+    estimate mean/std of the evaluation metric.
+
+How it works:
+    - Optionally samples multiple synthetic datasets (`n_datasets`) by changing
+      the sampling seed and calling the relevant pipeline.
+    - For each sampled dataset, trains/evaluates a downstream model multiple times
+      (`n_seeds`) and aggregates results via `lib.SeedsMetricsReport`.
+
+Outputs:
+    - Writes/updates `eval_<model_type>.json` under `parent_dir` (unless `--no_dump`).
+
+Typical usage:
+    python scripts/eval_seeds.py --config exp/<ds>/config.toml 10 ddpm synthetic catboost 5
+"""
+
 import argparse
 import subprocess
 import tempfile
@@ -8,7 +27,6 @@ from pathlib import Path
 from copy import deepcopy
 from scripts.eval_catboost import train_catboost
 from scripts.eval_mlp import train_mlp
-from scripts.eval_simple import train_simple
 
 pipeline = {
     'ddpm': 'scripts/pipeline.py',
@@ -27,8 +45,7 @@ def eval_seeds(
     n_datasets=1,
     dump=True,
     change_val=False
-):
-
+) -> dict:
     metrics_seeds_report = lib.SeedsMetricsReport()
     parent_dir = Path(raw_config["parent_dir"])
 
@@ -95,7 +112,7 @@ def eval_seeds(
     lib.dump_config(raw_config, parent_dir / 'config.toml')
     return res
 
-def main():
+def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument('--config', metavar='FILE')
     parser.add_argument('n_seeds', type=int, default=10)

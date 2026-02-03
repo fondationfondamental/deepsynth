@@ -1,8 +1,26 @@
+"""scripts/tune_ddpm.py
+
+Intent:
+    Hyperparameter tuning for TabDDPM training + sampling using Optuna.
+
+How it works (high level):
+    - Starts from a base config at `exp/<ds_name>/config.toml`.
+    - Suggests training/sampling hyperparameters per Optuna trial.
+    - Runs `scripts/pipeline.py --train --sample --eval` multiple times (with
+      different sampling seeds) and optimizes the validation utility score.
+
+Outputs:
+    - Writes the best config into `exp/<ds_name>/<prefix>_best/config.toml`.
+    - Runs one final train+sample for the best config.
+
+Typical usage:
+    python scripts/tune_ddpm.py <ds_name> <train_size> <merged|synthetic> <catboost|mlp|simple> <prefix>
+"""
+
 import subprocess
 import lib
 import os
 import optuna
-from copy import deepcopy
 import shutil
 import argparse
 from pathlib import Path
@@ -22,11 +40,11 @@ eval_type = args.eval_type
 assert eval_type in ('merged', 'synthetic')
 prefix = str(args.prefix)
 
-pipeline = f'scripts/pipeline.py'
+pipeline = 'scripts/pipeline.py'
 base_config_path = f'exp/{ds_name}/config.toml'
 parent_path = Path(f'exp/{ds_name}/')
 exps_path = Path(f'exp/{ds_name}/many-exps/') # temporary dir. maybe will be replaced with tempdiвdr
-eval_seeds = f'scripts/eval_seeds.py'
+eval_seeds = 'scripts/eval_seeds.py'
 
 os.makedirs(exps_path, exist_ok=True)
 

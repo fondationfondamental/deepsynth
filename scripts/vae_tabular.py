@@ -1,3 +1,17 @@
+"""scripts/vae_tabular.py
+
+Intent:
+    Minimal tabular VAE implementation used by `scripts/prepare_latents.py` to
+    encode mixed-type tabular data into continuous latent vectors.
+
+Outputs:
+    - Model checkpoint: `<out_prefix>_vae.pth`
+    - Encoded latents: `latents.npy` (or provided output file)
+
+Notes:
+    This is intentionally lightweight and self-contained.
+"""
+
 # save as vae_tabular.py
 # Requires: torch, numpy, pandas, scikit-learn
 import torch
@@ -5,11 +19,12 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import Dataset, DataLoader
 import numpy as np
-import joblib
 
 # ---------- Simple dataset wrapper -------------
 class TabularDataset(Dataset):
-    def __init__(self, X_num, X_cat):
+    """Torch Dataset wrapping numeric and categorical arrays."""
+
+    def __init__(self, X_num: np.ndarray, X_cat: np.ndarray):
         # X_num: numpy float32 (N, n_num)
         # X_cat: list of numpy int arrays [(N,), ...] or numpy int array (N, n_cat)
         self.X_num = X_num.astype(np.float32) if X_num is not None else None
@@ -17,15 +32,20 @@ class TabularDataset(Dataset):
             self.X_cat = X_cat.astype(np.int64)
         else:
             self.X_cat = None if X_cat is None else np.stack(X_cat, axis=1).astype(np.int64)
-    def __len__(self): return self.X_num.shape[0] if self.X_num is not None else self.X_cat.shape[0]
-    def __getitem__(self, idx):
+
+    def __len__(self) -> int:
+        return self.X_num.shape[0] if self.X_num is not None else self.X_cat.shape[0]
+
+    def __getitem__(self, idx: int):
         num = torch.from_numpy(self.X_num[idx]) if self.X_num is not None else torch.empty(0)
         cat = torch.from_numpy(self.X_cat[idx]) if self.X_cat is not None else torch.empty(0, dtype=torch.int64)
         return num, cat
 
 # ---------- VAE model for mixed inputs -------------
 class TabVAE(nn.Module):
-    def __init__(self, n_num, cat_cardinalities, emb_dim=8, hidden_dim=256, z_dim=64):
+    """VAE model for mixed-type tabular data."""
+
+    def __init__(self, n_num: int, cat_cardinalities: list, emb_dim: int = 8, hidden_dim: int = 256, z_dim: int = 64):
         super().__init__()
         self.n_num = n_num
         self.cat_cardinalities = cat_cardinalities
@@ -116,7 +136,9 @@ def train_vae(X_num, X_cat, cat_cardinalities, out_prefix="vae_out",
             x_cat = x_cat.to(device) if x_cat.numel()>0 else torch.empty((x_num.size(0),0),dtype=torch.int64,device=device)
             num_out, cat_logits, mu, logvar = model(x_num, x_cat)
             loss, rn, rc, kld = vae_loss(num_out, cat_logits, x_num, x_cat, mu, logvar)
-            opt.zero_grad(); loss.backward(); opt.step()
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
             total += loss.item()
         print(f"Epoch {epoch+1}/{epochs} loss={total/len(dl):.4f} (rec_num={rn:.4f} rec_cat={rc:.4f} kld={kld:.4f})")
     # save model and return it

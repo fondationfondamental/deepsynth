@@ -1,3 +1,14 @@
+"""scripts/train.py
+
+Intent:
+    Train the TabDDPM diffusion model on a prepared dataset folder that contains
+    `X_num_*.npy`, `X_cat_*.npy` (optional), `y_*.npy`, and `info.json`.
+
+Notes:
+    - This script is usually invoked via `scripts/pipeline.py --train`.
+    - Training artifacts are written under `parent_dir` (e.g. `model.pt`, `model_ema.pt`).
+"""
+
 from copy import deepcopy
 import torch
 import os
@@ -9,7 +20,23 @@ import lib
 import pandas as pd
 
 class Trainer:
+    """Small training loop wrapper for the diffusion model.
+
+    The diffusion implementation exposes `mixed_loss`; this wrapper performs
+    optimization, EMA updates, and loss logging.
+    """
+
     def __init__(self, diffusion, train_iter, lr, weight_decay, steps, device=torch.device('cuda:1')):
+        """Initialize the trainer.
+
+        Args:
+            diffusion: Diffusion model instance.
+            train_iter: Training data iterator.
+            lr: Learning rate.
+            weight_decay: AdamW weight decay.
+            steps: Number of optimization steps.
+            device: Torch device.
+        """
         self.diffusion = diffusion
         self.ema_model = deepcopy(self.diffusion._denoise_fn)
         for param in self.ema_model.parameters():
@@ -26,12 +53,27 @@ class Trainer:
         self.ema_every = 1000
 
     def _anneal_lr(self, step):
+        """Anneal the learning rate.
+
+        Args:
+            step: Current optimization step.
+        """
         frac_done = step / self.steps
         lr = self.init_lr * (1 - frac_done)
         for param_group in self.optimizer.param_groups:
             param_group["lr"] = lr
 
     def _run_step(self, x, out_dict):
+        """Run a single optimization step.
+
+        Args:
+            x: Input data.
+            out_dict: Output dictionary.
+
+        Returns:
+            loss_multi: Multinomial loss.
+            loss_gauss: Gaussian loss.
+        """
         x = x.to(self.device)
         for k in out_dict:
             out_dict[k] = out_dict[k].long().to(self.device)
@@ -45,6 +87,7 @@ class Trainer:
         return loss_multi, loss_gauss
 
     def run_loop(self):
+        """Run the training loop."""
         step = 0
         curr_loss_multi = 0.0
         curr_loss_gauss = 0.0
@@ -92,7 +135,30 @@ def train(
     device = torch.device('cuda:1'),
     seed = 0,
     change_val = False
-):
+) -> None:
+    """Train a diffusion model and write checkpoints/losses under `parent_dir`.
+
+    Args:
+        parent_dir: Output directory for model artifacts.
+        real_data_path: Prepared dataset directory (with `.npy` + `info.json`).
+        steps: Number of optimization steps.
+        lr: Learning rate.
+        weight_decay: AdamW weight decay.
+        batch_size: Batch size.
+        model_type: Denoiser backbone name (e.g. `mlp`, `resnet`).
+        model_params: Backbone parameters (mutated in-place to set `d_in`).
+        num_timesteps: Diffusion time steps.
+        gaussian_loss_type: Loss type for numeric part.
+        scheduler: Noise scheduler name.
+        T_dict: Transformation config dict (see `lib.Transformations`).
+        num_numerical_features: Unused in this script (kept for config compatibility).
+        device: Torch device.
+        seed: Random seed.
+        change_val: If True, uses a randomized train/val split via `lib.change_val`.
+
+    Returns:
+        None.
+    """
     real_data_path = os.path.normpath(real_data_path)
     parent_dir = os.path.normpath(parent_dir)
 

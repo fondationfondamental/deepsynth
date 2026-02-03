@@ -22,6 +22,7 @@ import pandas as pd
 
 
 def parse_args() -> argparse.Namespace:
+    """Parse CLI arguments for cleaning a raw CSV before dataset preparation."""
     p = argparse.ArgumentParser(description="Clean a CSV: drop very sparse rows, impute numeric with median, fill categorical with placeholder. Optionally drop constant columns and clip extreme numeric values.")
     p.add_argument("--csv", required=True, help="Path to input CSV file")
     p.add_argument("--out", required=True, help="Path to output cleaned CSV file")
@@ -38,6 +39,7 @@ def parse_args() -> argparse.Namespace:
 
 
 def main() -> None:
+    """Load a CSV, apply simple cleaning rules, and write a cleaned CSV."""
     args = parse_args()
 
     df = pd.read_csv(args.csv, encoding=args.encoding)
@@ -80,10 +82,12 @@ def main() -> None:
             print(f"Dropped explicit columns: {drop_now}")
 
     # Drop very sparse rows
+    # `thresh` is an absolute count of required non-null values.
     thresh = int(len(df.columns) * args.row_thresh)
     df = df.dropna(thresh=thresh)
 
     # Numeric median imputation
+    # Median is robust to outliers and keeps numeric columns numeric.
     numeric_cols = df.select_dtypes(include=['number']).columns
     df[numeric_cols] = df[numeric_cols].fillna(df[numeric_cols].median())
 

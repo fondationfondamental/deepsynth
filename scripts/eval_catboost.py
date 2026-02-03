@@ -31,6 +31,7 @@ def train_catboost(
     change_val = True,
     device = None # dummy
 ) -> lib.MetricsReport:
+    """Train CatBoost on real/synth/merged train split and evaluate on real val/test."""
     zero.improve_reproducibility(seed)
     if eval_type != "real":
         synthetic_data_path = os.path.join(parent_dir)
@@ -38,6 +39,7 @@ def train_catboost(
     T = lib.Transformations(**T_dict)
     
     if change_val:
+        # Optional: override the on-disk val split with a random 80/20 split.
         X_num_real, X_cat_real, y_real, X_num_val, X_cat_val, y_val = read_changed_val(real_data_path, val_size=0.2)
 
     X = None

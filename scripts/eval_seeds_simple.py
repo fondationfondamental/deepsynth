@@ -42,6 +42,7 @@ def eval_seeds(
     dump=True,
     change_val=False
 ) -> dict:
+    """Run `train_simple` across seeds for several sklearn models and aggregate results."""
     parent_dir = Path(raw_config["parent_dir"])
     models = ["tree", "lr", "rf", "mlp"]
     metrics_seeds_report = {
@@ -70,6 +71,7 @@ def eval_seeds(
             temp_config['sample']['seed'] = sample_seed
             lib.dump_config(temp_config, dir_ / "config.toml")
             if eval_type != 'real':
+                # Always (re)sample for each `sample_seed` in this script.
                 subprocess.run(['python3.9', f'{pipeline[sampling_method]}', '--config', f'{str(dir_ / "config.toml")}', '--sample'], check=True)
 
             for seed in range(n_seeds):

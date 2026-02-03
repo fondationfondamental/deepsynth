@@ -48,6 +48,7 @@ def check_data(data_dir: str) -> None:
         print("-" * 40)
         
         # Check y
+        # Target array (classification labels or regression values).
         y_path = data_path / f"y_{split}.npy"
         if y_path.exists():
             y = np.load(y_path, allow_pickle=True)
@@ -60,6 +61,7 @@ def check_data(data_dir: str) -> None:
             print(f"  y_{split}.npy: NOT FOUND")
         
         # Check X_num
+        # Numeric feature matrix; NaNs/Infs here often break training/eval.
         xnum_path = data_path / f"X_num_{split}.npy"
         if xnum_path.exists():
             xnum = np.load(xnum_path, allow_pickle=True)
@@ -84,9 +86,9 @@ def check_data(data_dir: str) -> None:
             print(f"    sample values: {xcat[0, :5] if len(xcat) > 0 else 'empty'}")
             # Check for problematic values
             flat = xcat.flatten()
-            print(f"    unique values (first 10): {np.unique(flat)[:10]}")
+            print("    unique values (first 10): " + str(np.unique(flat)[:10]))
         else:
-            print(f"  X_cat_{split}.npy: NOT FOUND")
+            print("  X_cat_{split}.npy: NOT FOUND")
 
 def compare_real_vs_synth(real_dir: str, synth_dir: str) -> None:
     """Compare basic real-vs-synthetic distribution stats for quick debugging.
@@ -98,9 +100,9 @@ def compare_real_vs_synth(real_dir: str, synth_dir: str) -> None:
     Returns:
         None.
     """
-    print(f"\n{'='*60}")
+    print("\n" + "=" * 60)
     print("COMPARISON: Real vs Synthetic")
-    print('='*60)
+    print("=" * 60)
     
     real_path = Path(real_dir)
     synth_path = Path(synth_dir)
@@ -109,26 +111,26 @@ def compare_real_vs_synth(real_dir: str, synth_dir: str) -> None:
     real_y_test = np.load(real_path / "y_test.npy", allow_pickle=True)
     synth_y_train = np.load(synth_path / "y_train.npy", allow_pickle=True)
     
-    print(f"\nTarget (y) comparison:")
+    print("\nTarget (y) comparison:")
     print(f"  Real test:  min={np.min(real_y_test):.4f}, max={np.max(real_y_test):.4f}, mean={np.mean(real_y_test):.4f}")
     print(f"  Synth train: min={np.min(synth_y_train):.4f}, max={np.max(synth_y_train):.4f}, mean={np.mean(synth_y_train):.4f}")
     
     if np.std(real_y_test) == 0 and np.std(synth_y_train) > 0:
-        print(f"  WARNING: Real y is constant but synthetic y varies! This will cause R² to explode.")
+        print("  WARNING: Real y is constant but synthetic y varies! This will cause R² to explode.")
     
     # Compare X_num shapes
     real_xnum = np.load(real_path / "X_num_test.npy", allow_pickle=True)
     synth_xnum = np.load(synth_path / "X_num_train.npy", allow_pickle=True)
     
-    print(f"\nNumeric features (X_num) comparison:")
+    print("\nNumeric features (X_num) comparison:")
     print(f"  Real test shape: {real_xnum.shape}")
     print(f"  Synth train shape: {synth_xnum.shape}")
     
     if real_xnum.shape[1] != synth_xnum.shape[1]:
-        print(f"  ERROR: Column count mismatch!")
+        print("  ERROR: Column count mismatch!")
     else:
-        print(f"\n  Per-column stats (first 5 columns):")
-        print(f"  {'Col':<5} {'Real Mean':<12} {'Synth Mean':<12} {'Real Std':<12} {'Synth Std':<12}")
+        print("\n  Per-column stats (first 5 columns):")
+        print("  Col      Real Mean      Synth Mean      Real Std      Synth Std")
         for i in range(min(5, real_xnum.shape[1])):
             r_mean = np.nanmean(real_xnum[:, i])
             s_mean = np.nanmean(synth_xnum[:, i])

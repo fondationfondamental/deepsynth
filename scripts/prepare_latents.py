@@ -29,10 +29,12 @@ from scripts.vae_tabular import train_vae, encode_dataset_and_save
 
 
 def _maybe(path: str) -> np.ndarray | None:
+    """Load a `.npy` file if it exists, otherwise return None."""
     return np.load(path, allow_pickle=True) if os.path.exists(path) else None
 
 
 def _load_split(dir_path: str, split: str) -> tuple[np.ndarray | None, np.ndarray | None, np.ndarray | None]:
+    """Load (X_num, X_cat, y) arrays for a split from a prepared dataset folder."""
     X_num = _maybe(os.path.join(dir_path, f"X_num_{split}.npy"))
     X_cat = _maybe(os.path.join(dir_path, f"X_cat_{split}.npy"))
     y = _maybe(os.path.join(dir_path, f"y_{split}.npy"))
@@ -40,6 +42,7 @@ def _load_split(dir_path: str, split: str) -> tuple[np.ndarray | None, np.ndarra
 
 
 def main():
+    """Train a VAE and write latent `X_num_*.npy` splits to an output directory."""
     p = argparse.ArgumentParser()
     p.add_argument('--config', type=str, default=None)
     p.add_argument('--real_data_path', type=str, default=None)
@@ -79,6 +82,7 @@ def main():
     add_unknown_flags = None
     if X_cat_train is not None and not _is_numeric_int(X_cat_train):
         # Fit mappings on TRAIN only
+        # This prevents leaking information from val/test into the encoder.
         n_cat_cols = X_cat_train.shape[1]
         mappings = []
         add_unknown_flags = []

@@ -126,6 +126,7 @@ def privacy_metrics(real_path,fake_path, data_percent=15):
     return min_dist_rf # , min_dist_rr
 
 def sample_wrapper(method, config, num_samples=None, seed=0):
+    """Dispatch sampling for different generators (ddpm/smote) using a shared config."""
     if method == "ddpm":
         sample(
             num_samples=num_samples,
@@ -153,6 +154,7 @@ def sample_wrapper(method, config, num_samples=None, seed=0):
         )
 
 def resample_privacy(config_path, method, q):
+    """Drop synthetic records below a distance quantile `q` and re-sample to refill."""
     with tempfile.TemporaryDirectory() as dir_:
         config = lib.load_config(config_path)
         if method == "ddpm":
@@ -220,6 +222,7 @@ def resample_privacy(config_path, method, q):
     return res["test"][metric], np.around(np.median(new_dists), 4)
 
 def resample_privacy_qs(config_path, method):
+    """Sweep several quantiles and write a small score/privacy curve to JSON."""
     config = lib.load_config(config_path)
     scores = []
     privacies = []
@@ -240,6 +243,7 @@ def resample_privacy_qs(config_path, method):
     )
 
 def calc_privacy(config_path, method, seed=0):
+    """Compute and persist median nearest-neighbor distance as a privacy proxy."""
     config = lib.load_config(config_path)
     sample_wrapper(method, config, num_samples=config["sample"]["num_samples"], seed=seed)
     timer = zero.Timer()

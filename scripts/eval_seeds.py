@@ -46,6 +46,8 @@ def eval_seeds(
     dump=True,
     change_val=False
 ) -> dict:
+    """Aggregate evaluation metrics across seeds (and optionally across sampled datasets)."""
+
     metrics_seeds_report = lib.SeedsMetricsReport()
     parent_dir = Path(raw_config["parent_dir"])
 
@@ -67,6 +69,7 @@ def eval_seeds(
             temp_config['sample']['seed'] = sample_seed
             lib.dump_config(temp_config, dir_ / "config.toml")
             if eval_type != 'real' and n_datasets > 1:
+                # Re-sample synthetic data for this `sample_seed`.
                 subprocess.run(['python3.9', f'{pipeline[sampling_method]}', '--config', f'{str(dir_ / "config.toml")}', '--sample'], check=True)
 
             T_dict = deepcopy(raw_config['eval']['T'])

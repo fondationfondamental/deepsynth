@@ -15,7 +15,6 @@ Notes:
 import numpy as np
 import os
 import zero
-from pathlib import Path
 import lib
 from lib import concat_features, read_pure_data, read_changed_val
 from sklearn.tree import DecisionTreeClassifier, DecisionTreeRegressor
@@ -34,6 +33,7 @@ def train_simple(
     params = None, # dummy
     device = None # dummy
 ):
+    """Train a simple sklearn model on real/synth/merged and report utility metrics."""
     zero.improve_reproducibility(seed)
     if eval_type != "real":
         synthetic_data_path = os.path.join(parent_dir)

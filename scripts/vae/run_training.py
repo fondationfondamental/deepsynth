@@ -60,10 +60,8 @@ def run_training(
             target_kld=best_cfg["target_kld"],
             Kp=best_cfg["Kp"],
             Ki=best_cfg["Ki"],
-            emb_dim=best_cfg["emb_dim"],
             hidden_dim=best_cfg["hidden_dim"],
             nhead=best_cfg["nhead"],
-            missing_weight=best_cfg.get("missing_weight", 1.0),
             device=device,
         )
 

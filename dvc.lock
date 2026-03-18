@@ -12,21 +12,21 @@ stages:
       size: 1509929
     - path: scripts/vae/phased_search.py
       hash: md5
-      md5: c5e0932af8a35519baca98d1b06bc26a
-      size: 11587
+      md5: 4dd970b01c227113ae0559537946877e
+      size: 11682
     - path: scripts/vae/vae_tabular.py
       hash: md5
-      md5: e0d141aaa2a639bfe1897cff5d6c06ce
-      size: 20547
+      md5: 6b98d9657c531167967bd7cb840c1af5
+      size: 19361
     outs:
     - path: exp/vae/best_vae_config.json
       hash: md5
-      md5: 133cc5e752c6c7e11f7cbb4f50d9581e
-      size: 706
+      md5: 7a15e0eed3626cfe8286b138b2206974
+      size: 681
     - path: exp/vae/phased_search_results.csv
       hash: md5
-      md5: fe53b90251338da672f5a1ee8b4503ef
-      size: 2825
+      md5: e12a7c734b6d29b6ab6f4170d9354f20
+      size: 2758
   vae_train:
     cmd: PYTHONPATH=. python scripts/vae/run_training.py --processed_csv 
       data/AllSZ_processed_test.csv --best_config exp/vae/best_vae_config.json 

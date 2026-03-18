@@ -64,12 +64,23 @@ def load_metadata_and_cardinalities(processed_path):
     )
 
 
+def load_state_dict_safe(model: torch.nn.Module, state: dict) -> None:
+    model_state = model.state_dict()
+    filtered = {}
+    for key, value in state.items():
+        if key in model_state and model_state[key].shape == value.shape:
+            filtered[key] = value
+    missing, unexpected = model.load_state_dict(filtered, strict=False)
+    if missing or unexpected:
+        print(f"Warning: checkpoint load mismatch. Missing={missing}, unexpected={unexpected}")
+
+
 def decode_latents(
     checkpoint_path,
     latents_path,
     processed_path,
     output_csv,
-    hidden_dim=128,
+    hidden_dim=256,
     nhead=8,
     emb_dim=3,
     device=None,
@@ -116,7 +127,7 @@ def decode_latents(
         nhead=nhead,
     ).to(device)
 
-    model.load_state_dict(state)
+    load_state_dict_safe(model, state)
     model.eval()
 
     z = torch.from_numpy(latents.astype(np.float32)).to(device)
@@ -125,7 +136,7 @@ def decode_latents(
         mask_num = torch.ones((z.shape[0], len(continuous_cols)), device=device)
 
     with torch.no_grad():
-        num_out, cat_logits, ord_logits = model.decode_from_latent(z, mask_num)
+        num_out, cat_logits, ord_logits, num_mask_logits, cat_mask_logits, ord_mask_logits = model.decode_from_latent(z, mask_num)
 
     num_np = num_out.cpu().numpy() if len(continuous_cols) > 0 else np.empty((z.shape[0], 0))
 
@@ -200,13 +211,13 @@ def main():
     parser.add_argument("--latents", default=None, help="Path to .npy latents file (auto-selected if not provided)")
     parser.add_argument("--processed", default="data/AllSZ_processed_test.csv")
     parser.add_argument("--output", default="AllSZ_synthetic_best.csv")
-    parser.add_argument("--hidden-dim", type=int, default=128)
+    parser.add_argument("--hidden-dim", type=int, default=256)
     parser.add_argument("--nhead", type=int, default=8)
     parser.add_argument("--emb-dim", type=int, default=3)
     parser.add_argument("--device", default=None)
     parser.add_argument("--metrics_csv", default="exp/vae_run_metrics.csv", help="Metrics CSV to find best run")
     parser.add_argument("--select_best", action="store_true", default=True, help="Use best run from metrics CSV")
-    parser.add_argument("--out_prefix", default="exp/vae_model", help="Checkpoint prefix")
+    parser.add_argument("--out_prefix", default="exp/vae/vae_model", help="Checkpoint prefix")
     args = parser.parse_args()
 
     # Auto-select best run if needed
@@ -224,7 +235,7 @@ def main():
         if args.checkpoint is None:
             args.checkpoint = f"{args.out_prefix}_run{run_id}_vae.pth"
         if args.latents is None:
-            args.latents = f"AllSZ_latents_run{run_id}.npy"
+            args.latents = f"exp/vae/latents/AllSZ_latents_run{run_id}.npy"
     
     for path in (args.checkpoint, args.latents, args.processed):
         if not os.path.exists(path):

@@ -30,7 +30,7 @@ stages:
       - exp/vae/latents
 
   decode_latents:
-    cmd: PYTHONPATH=. python scripts/vae/decode_latents_VAE.py --metrics_csv exp/vae/vae_run_metrics.csv --select_best --processed_csv data/AllSZ_processed_test.csv --out_csv exp/vae/synth_vae_best_encoded.csv
+    cmd: PYTHONPATH=. python scripts/vae/decode_latents_VAE.py --metrics_csv exp/vae/vae_run_metrics.csv --select_best --processed data/AllSZ_processed_test.csv --output exp/vae/synth_vae_best_encoded.csv
     deps:
       - scripts/vae/decode_latents_VAE.py
       - scripts/vae/vae_tabular.py

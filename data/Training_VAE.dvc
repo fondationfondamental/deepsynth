@@ -1,0 +1,6 @@
+outs:
+- md5: 776d6f5437fb4ae6a2f69d475e39c988.dir
+  size: 48763500
+  nfiles: 29
+  hash: md5
+  path: Training_VAE

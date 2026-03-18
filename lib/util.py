@@ -46,7 +46,31 @@ class TaskType(enum.Enum):
         return self.value
 
 
-class Timer(zero.Timer):
+try:
+    _ZeroTimer = zero.Timer
+except AttributeError:  # pragma: no cover - compatibility fallback
+    _ZeroTimer = None
+
+
+class Timer(_ZeroTimer if _ZeroTimer is not None else object):
+    def __init__(self):
+        if _ZeroTimer is not None:
+            super().__init__()
+        self._start = None
+
+    def run(self):
+        if _ZeroTimer is not None:
+            return super().run()
+        self._start = time.time()
+        return self
+
+    def elapsed(self):
+        if _ZeroTimer is not None:
+            return super().elapsed()
+        if self._start is None:
+            return 0.0
+        return time.time() - self._start
+
     @classmethod
     def launch(cls) -> 'Timer':
         timer = cls()

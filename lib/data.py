@@ -13,10 +13,10 @@ from sklearn.pipeline import make_pipeline
 import sklearn.preprocessing
 import torch
 import os
-from category_encoders import LeaveOneOutEncoder
-from sklearn.impute import SimpleImputer
+#from category_encoders import LeaveOneOutEncoder
+#from sklearn.impute import SimpleImputer
 from sklearn.preprocessing import StandardScaler
-from scipy.spatial.distance import cdist
+#from scipy.spatial.distance import cdist
 
 from . import env, util
 from .metrics import calculate_metrics as calculate_metrics_
@@ -342,6 +342,8 @@ def build_target(
     elif policy == 'default':
         if task_type == TaskType.REGRESSION:
             mean, std = float(y['train'].mean()), float(y['train'].std())
+            if std < 1e-12:
+                std = 1.0
             y = {k: (v - mean) / std for k, v in y.items()}
             info['mean'] = mean
             info['std'] = std

@@ -1,0 +1,81 @@
+stages:
+
+  prepare_processed:
+    cmd: PYTHONPATH=. python scripts/preprocessing/prepare_processed.py --out_csv data/AllSZ_processed.csv
+    deps:
+      - scripts/preprocessing/prepare_processed.py
+    outs:
+      - data/AllSZ_processed.csv
+
+  vae_search:
+    cmd: PYTHONPATH=. python scripts/vae/phased_search.py --processed_csv data/AllSZ_processed_test.csv --phases phase1,phase2,phase3 --results_csv exp/vae/phased_search_results.csv --best_config exp/vae/best_vae_config.json
+    deps:
+      - scripts/vae/phased_search.py
+      - scripts/vae/vae_tabular.py
+      - data/AllSZ_processed_test.csv
+    outs:
+      - exp/vae/phased_search_results.csv
+      - exp/vae/best_vae_config.json
+
+  vae_train:
+    cmd: PYTHONPATH=. python scripts/vae/run_training.py --processed_csv data/AllSZ_processed_test.csv --best_config exp/vae/best_vae_config.json --out_prefix exp/vae/vae_model --latents_out exp/vae/latents/AllSZ_latents_run{run}.npy --metrics_csv exp/vae/vae_run_metrics.csv --runs 5
+    deps:
+      - scripts/vae/run_training.py
+      - scripts/vae/vae_tabular.py
+      - scripts/vae/phased_search.py
+      - data/AllSZ_processed_test.csv
+      - exp/vae/best_vae_config.json
+    outs:
+      - exp/vae/vae_run_metrics.csv
+      - exp/vae/latents
+
+  decode_latents:
+    cmd: PYTHONPATH=. python scripts/vae/decode_latents_VAE.py --metrics_csv exp/vae/vae_run_metrics.csv --select_best --processed_csv data/AllSZ_processed_test.csv --out_csv exp/vae/synth_vae_best_encoded.csv
+    deps:
+      - scripts/vae/decode_latents_VAE.py
+      - scripts/vae/vae_tabular.py
+      - exp/vae/vae_run_metrics.csv
+      - data/AllSZ_processed_test.csv
+    outs:
+      - exp/vae/synth_vae_best_encoded.csv
+
+  diffusion_select_best_vae:
+    cmd: PYTHONPATH=. python scripts/diffusion/select_best_vae_run.py --metrics_csv exp/vae/vae_run_metrics.csv --out_json exp/diffusion/best_vae_run.json
+    deps:
+      - scripts/diffusion/select_best_vae_run.py
+      - exp/vae/vae_run_metrics.csv
+    outs:
+      - exp/diffusion/best_vae_run.json
+
+  diffusion_search:
+    cmd: PYTHONPATH=. python scripts/diffusion/phas@  ed_diffusion_search.py --best_vae_json exp/diffusion/best_vae_run.json --parent_root exp/diffusion/search --phases phase1,phase2,phase3
+    deps:
+      - scripts/diffusion/phased_diffusion_search.py
+      - scripts/diffusion/train.py
+      - scripts/diffusion/sample.py
+      - exp/diffusion/best_vae_run.json
+    outs:
+      - exp/diffusion/search
+
+  diffusion_run:
+    cmd: PYTHONPATH=. python scripts/diffusion/run_diffusion.py --best_vae_json exp/diffusion/best_vae_run.json --best_diffusion_json exp/diffusion/search/best_phase2.json --parent_dir exp/diffusion/run
+    deps:
+      - scripts/diffusion/run_diffusion.py
+      - scripts/diffusion/train.py
+      - scripts/diffusion/sample.py
+      - exp/diffusion/best_vae_run.json
+      - exp/diffusion/search/best_phase2.json
+    outs:
+      - exp/diffusion/run
+
+  diffusion_decode:
+    cmd: PYTHONPATH=. python scripts/diffusion/decode_latents_diffusion.py --best_vae_json exp/diffusion/best_vae_run.json --best_diffusion_json exp/diffusion/search/best_phase2.json --parent_dir exp/diffusion/run --processed_csv data/AllSZ_processed_test.csv --out_csv exp/diffusion/synth_diffusion_best_encoded.csv
+    deps:
+      - scripts/diffusion/decode_latents_diffusion.py
+      - scripts/vae/vae_tabular.py
+      - exp/diffusion/best_vae_run.json
+      - exp/diffusion/search/best_phase2.json
+      - exp/diffusion/run
+      - data/AllSZ_processed_test.csv
+    outs:
+      - exp/diffusion/synth_diffusion_best_encoded.csv

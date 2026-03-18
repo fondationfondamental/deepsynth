@@ -6,7 +6,11 @@ install()
 
 from . import env  # noqa
 from .data import *  # noqa
-from .deep import *  # noqa
+try:
+    from .deep import *  # noqa
+except ModuleNotFoundError as e:
+    if e.name != "rtdl":
+        raise
 from .env import *  # noqa
 from .metrics import *  # noqa
 from .util import *  # noqa

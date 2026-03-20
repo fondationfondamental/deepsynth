@@ -1,0 +1,20 @@
+{
+  "name": "p1_s5000_lr2e-05_t2000_clip-4.0_4.0",
+  "steps": 5000,
+  "lr": 2e-05,
+  "num_timesteps": 2000,
+  "scheduler": "cosine",
+  "sample_batch_size": 2000,
+  "clip_low": -4.0,
+  "clip_high": 4.0,
+  "sample_cats": false,
+  "sample_ords": false,
+  "cat_temp": 1.0,
+  "ord_temp": 1.0,
+  "run_dir": "exp/diffusion_search/p1_s5000_lr2e-05_t2000_clip-4.0_4.0",
+  "latent_mean_abs": 0.2461916779299474,
+  "latent_std_abs_err": 2.1180342267419063,
+  "latent_min": -5.8022588193416595,
+  "latent_max": 5.691155105829239,
+  "score": 2.3642259046718537
+}

@@ -1,0 +1,141 @@
+import argparse
+import json
+import os
+
+import numpy as np
+import torch
+
+from scripts.diffusion.sample import sample as sample_diffusion
+from scripts.diffusion.train import train
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--best_vae_json", default=None, help="JSON with best VAE run (latents_file).")
+    p.add_argument("--best_diffusion_json", default=None, help="JSON with best diffusion params.")
+    p.add_argument("--latent_npy", default="data/AllSZ_latents_test_run4.npy")
+    p.add_argument("--parent_dir", default="exp/diffusion_latent_test_run4")
+    p.add_argument("--steps", type=int, default=5000)
+    p.add_argument("--batch_size", type=int, default=256)
+    p.add_argument("--lr", type=float, default=2e-5)
+    p.add_argument("--weight_decay", type=float, default=1e-4)
+    p.add_argument("--num_timesteps", type=int, default=2000)
+    p.add_argument("--scheduler", default="cosine")
+    p.add_argument("--gaussian_loss_type", default="mse")
+    p.add_argument("--device", default=("cuda" if torch.cuda.is_available() else "cpu"))
+    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--real_data_path", default="data/higgs-small")
+    p.add_argument("--sample", action="store_true", default=True)
+    p.add_argument("--no-sample", action="store_false", dest="sample")
+    p.add_argument("--num_samples", type=int, default=None)
+    p.add_argument("--match_real_size", action="store_true", default=True)
+    p.add_argument("--no-match_real_size", action="store_false", dest="match_real_size")
+    p.add_argument("--sample_batch_size", type=int, default=2000)
+    p.add_argument("--model_path", default=None)
+    p.add_argument("--clip_low", type=float, default=-4.0)
+    p.add_argument("--clip_high", type=float, default=4.0)
+    args = p.parse_args()
+
+    if args.best_vae_json:
+        with open(args.best_vae_json, "r", encoding="utf-8") as f:
+            best_vae = json.load(f)
+        best_latents = best_vae.get("latents_file")
+        if not best_latents:
+            raise ValueError("best_vae_json must include 'latents_file'.")
+        args.latent_npy = best_latents
+
+    if args.best_diffusion_json:
+        with open(args.best_diffusion_json, "r", encoding="utf-8") as f:
+            best_diff = json.load(f)
+        if "steps" in best_diff:
+            args.steps = int(best_diff["steps"])
+        if "lr" in best_diff:
+            args.lr = float(best_diff["lr"])
+        if "num_timesteps" in best_diff:
+            args.num_timesteps = int(best_diff["num_timesteps"])
+        if "scheduler" in best_diff:
+            args.scheduler = str(best_diff["scheduler"])
+        if "clip_low" in best_diff:
+            args.clip_low = float(best_diff["clip_low"])
+        if "clip_high" in best_diff:
+            args.clip_high = float(best_diff["clip_high"])
+        if "sample_batch_size" in best_diff:
+            args.sample_batch_size = int(best_diff["sample_batch_size"])
+
+    os.makedirs(args.parent_dir, exist_ok=True)
+
+    model_params = {
+        "num_classes": 0,
+        "is_y_cond": True,
+        "rtdl_params": {
+            "d_layers": [256, 256],
+            "dropout": 0.0,
+        },
+    }
+
+    T_dict = {
+        "seed": args.seed,
+        "normalization": None,
+        "num_nan_policy": None,
+        "cat_nan_policy": None,
+        "cat_min_frequency": None,
+        "cat_encoding": None,
+        "y_policy": "default",
+    }
+
+    train(
+        parent_dir=args.parent_dir,
+        latent_npy=args.latent_npy,
+        steps=args.steps,
+        lr=args.lr,
+        weight_decay=args.weight_decay,
+        batch_size=args.batch_size,
+        model_type="mlp",
+        model_params=model_params,
+        num_timesteps=args.num_timesteps,
+        gaussian_loss_type=args.gaussian_loss_type,
+        scheduler=args.scheduler,
+        T_dict=T_dict,
+        device=torch.device(args.device),
+        seed=args.seed,
+    )
+
+    if args.sample:
+        model_path = args.model_path or os.path.join(args.parent_dir, "model_ema.pt")
+        if args.latent_npy is not None:
+            real_data_path = os.path.join(args.parent_dir, "vae_latents_dataset")
+        else:
+            real_data_path = args.real_data_path
+
+        num_samples = args.num_samples
+        if args.match_real_size or num_samples is None:
+            if args.latent_npy is not None and os.path.exists(args.latent_npy):
+                num_samples = int(np.load(args.latent_npy, mmap_mode="r").shape[0])
+            else:
+                x_num_path = os.path.join(real_data_path, "X_num_train.npy")
+                x_cat_path = os.path.join(real_data_path, "X_cat_train.npy")
+                if os.path.exists(x_num_path):
+                    num_samples = int(np.load(x_num_path, mmap_mode="r").shape[0])
+                elif os.path.exists(x_cat_path):
+                    num_samples = int(np.load(x_cat_path, mmap_mode="r").shape[0])
+                else:
+                    raise ValueError("num_samples is required when no dataset arrays are found.")
+
+        sample_diffusion(
+            parent_dir=args.parent_dir,
+            real_data_path=real_data_path,
+            batch_size=args.sample_batch_size,
+            num_samples=num_samples,
+            model_type="mlp",
+            model_params=model_params,
+            model_path=model_path,
+            num_timesteps=args.num_timesteps,
+            gaussian_loss_type=args.gaussian_loss_type,
+            scheduler=args.scheduler,
+            T_dict=T_dict,
+            device=torch.device(args.device),
+            seed=args.seed,
+        )
+
+
+if __name__ == "__main__":
+    main()

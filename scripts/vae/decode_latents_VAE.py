@@ -209,7 +209,7 @@ def main():
         if args.checkpoint is None:
             args.checkpoint = f"vae_run{run_id}_vae.pth"
         if args.latents is None:
-            args.latents = f"latents/AllSZ_latents_run{run_id}.npy"
+            args.latents = f"exp/vae/latents/AllSZ_latents_run{run_id}.npy"
     
     for path in (args.checkpoint, args.latents, args.processed):
         if not os.path.exists(path):

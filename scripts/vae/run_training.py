@@ -13,8 +13,6 @@ from vae_tabular import encode_dataset_and_save, train_vae
 from phased_search import evaluate_model
 
 
-os.makedirs("latents", exist_ok=True)
-
 def load_preprocessed_data(filename):
     """Charge un fichier CSV pré-traité avec metadata"""
     df = pd.read_csv(filename, header=None, sep=",", low_memory=False, encoding="utf-8-sig")
@@ -36,7 +34,7 @@ def load_preprocessed_data(filename):
     
     return df_data, metadata_row
 
-df_processed, metadata = load_preprocessed_data("AllSZ_processed_test.csv")
+df_processed, metadata = load_preprocessed_data("data/AllSZ_processed_test.csv")
 
 continuous_cols = metadata[metadata == "continue"].index.tolist()
 cat_cols = metadata[metadata == "cat"].index.tolist()
@@ -159,7 +157,8 @@ for run_idx in range(3):
         device="cuda" if torch.cuda.is_available() else "cpu",
     )
 
-    out_file = f"latents/AllSZ_latents_run{run_idx + 1}.npy"
+    out_file = f"exp/vae/latents/AllSZ_latents_run{run_idx + 1}.npy"
+    os.makedirs(os.path.dirname(out_file), exist_ok=True)
     encode_dataset_and_save(
         model=model,
         X_num=X_num,
@@ -189,7 +188,7 @@ for run_idx in range(3):
     })
 
 metrics_df = pd.DataFrame(metrics_rows)
-metrics_df.to_csv("AllSZ_run_metrics.csv", index=False)
+metrics_df.to_csv("exp/vae/AllSZ_run_metrics.csv", index=False)
 
 print("\n" + "="*60)
 print("SÉLECTION DU MEILLEUR RUN")

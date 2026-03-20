@@ -93,11 +93,11 @@ def decode_latents(latents: np.ndarray, model: TabVAE, device: torch.device,
         mask_num = None
         if getattr(model, "n_num", 0) > 0:
             mask_num = torch.zeros((z.size(0), model.n_num), device=device)
-        num_out, cat_logits, ord_logits, mask_num_logits, mask_ord_logits = model.decode_from_latent(z, mask_num)
+        num_out, cat_logits, ord_logits, num_mask_logits, cat_mask_logits, ord_mask_logits = model.decode_from_latent(z, mask_num)
 
         num_np = num_out.cpu().numpy()
-        if mask_num_logits is not None:
-            mask_num_probs = torch.sigmoid(mask_num_logits)
+        if num_mask_logits is not None:
+            mask_num_probs = torch.sigmoid(num_mask_logits)
             mask_num_np = torch.bernoulli(mask_num_probs).cpu().numpy().astype(np.float32)
             num_np = num_np.copy()
             num_np[mask_num_np < 0.5] = np.nan
@@ -144,9 +144,9 @@ def decode_latents(latents: np.ndarray, model: TabVAE, device: torch.device,
                     ord_cols.append(rounded)
 
             ord_np = torch.stack(ord_cols, dim=1).cpu().numpy()
-            if mask_ord_logits:
+            if ord_mask_logits:
                 ord_np = ord_np.copy()
-                for i, logits in enumerate(mask_ord_logits):
+                for i, logits in enumerate(ord_mask_logits):
                     if i >= ord_np.shape[1]:
                         break
                     probs = torch.sigmoid(logits.squeeze(1))

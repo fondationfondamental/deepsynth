@@ -36,6 +36,10 @@ def main() -> None:
     best_row = metrics.loc[metrics[score_col].idxmin()]
     payload = {k: _to_python(v) for k, v in best_row.to_dict().items()}
     payload["score_col"] = score_col
+    
+    # Add checkpoint file path
+    run_num = int(payload["run"])
+    payload["checkpoint_file"] = f"exp/vae/vae_model_run{run_num}_vae.pth"
 
     out_dir = os.path.dirname(args.out_json)
     if out_dir:

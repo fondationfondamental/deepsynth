@@ -1,8 +1,6 @@
-import argparse
-import json
-import os
 import random
 from dataclasses import dataclass
+import argparse
 
 import numpy as np
 import pandas as pd
@@ -10,7 +8,8 @@ import torch
 from sklearn.preprocessing import LabelEncoder
 from torch.utils.data import DataLoader, random_split
 
-from scripts.vae.vae_tabular import TabularDataset, train_vae, vae_loss
+from vae_tabular import TabularDataset, train_vae, vae_loss
+import json
 
 
 @dataclass
@@ -99,19 +98,18 @@ def evaluate_model(model, X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalit
             mask_ord = mask_ord.to(device)
             bs = x_num.shape[0]
 
-            num_out, cat_logits, ord_logits, mu, logvar, num_mask_logits, cat_mask_logits, ord_mask_logits = model(
+            num_out, cat_logits, ord_logits, num_mask_logits, cat_mask_logits, ord_mask_logits, mu, logvar = model(
                 x_num, x_cat, x_ord, mask_num, mask_cat, mask_ord
             )
 
-            loss, _, _, _, _ = vae_loss(
-                num_out, cat_logits, ord_logits,
+            loss, _, _, _, _, _ = vae_loss(
+                num_out, cat_logits, ord_logits, num_mask_logits, cat_mask_logits, ord_mask_logits,
                 x_num, x_cat, x_ord,
                 mask_num, mask_cat, mask_ord,
                 mu, logvar,
                 cat_cardinalities,
                 ord_cardinalities,
-                beta=1.0,
-                num_mask_logits=num_mask_logits, cat_mask_logits=cat_mask_logits, ord_mask_logits=ord_mask_logits
+                beta=1.0
             )
             val_loss += loss.item() * bs
             val_samples += bs
@@ -172,28 +170,63 @@ def _set_seed(seed):
 def train_and_eval(cfg, X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalities, device, seed=None):
     if seed is not None:
         _set_seed(seed)
-    model = train_vae(
-        X_num=X_num,
-        X_cat=X_cat,
-        X_ord=X_ord,
-        cat_cardinalities=cat_cardinalities,
-        ord_cardinalities=ord_cardinalities,
-        out_prefix="tmp_vae",
-        batch_size=cfg.batch_size,
-        epochs=cfg.epochs,
-        z_dim=cfg.z_dim,
-        val_ratio=0.2,
-        patience=8,
-        beta_init=cfg.beta_init,
-        beta_min=cfg.beta_min,
-        beta_max=cfg.beta_max,
-        target_kld=cfg.target_kld,
-        Kp=cfg.Kp,
-        Ki=cfg.Ki,
-        hidden_dim=cfg.hidden_dim,
-        nhead=cfg.nhead,
-        device=device,
-    )
+    
+    import sys
+    from io import StringIO
+    
+    class OutputCapture:
+        def __init__(self):
+            self.original_stdout = sys.stdout
+            self.captured_output = StringIO()
+            
+        def write(self, text):
+            self.original_stdout.write(text)
+            self.original_stdout.flush()
+            self.captured_output.write(text)
+            
+        def flush(self):
+            self.original_stdout.flush()
+            self.captured_output.flush()
+    
+    output_capture = OutputCapture()
+    sys.stdout = output_capture
+    
+    try:
+        model = train_vae(
+            X_num=X_num,
+            X_cat=X_cat,
+            X_ord=X_ord,
+            cat_cardinalities=cat_cardinalities,
+            ord_cardinalities=ord_cardinalities,
+            out_prefix="tmp_vae",
+            batch_size=cfg.batch_size,
+            epochs=cfg.epochs,
+            z_dim=cfg.z_dim,
+            val_ratio=0.2,
+            patience=8,
+            beta_init=cfg.beta_init,
+            beta_min=cfg.beta_min,
+            beta_max=cfg.beta_max,
+            target_kld=cfg.target_kld,
+            Kp=cfg.Kp,
+            Ki=cfg.Ki,
+            hidden_dim=cfg.hidden_dim,
+            nhead=cfg.nhead,
+            device=device,
+        )
+    finally:
+        sys.stdout = output_capture.original_stdout
+    
+
+    import re
+    beta_final = None
+    output_lines = output_capture.captured_output.getvalue().split('\n')
+    for line in reversed(output_lines):
+        if 'beta=' in line and 'Epoch' in line:
+            match = re.search(r'beta=(\d+\.\d+)', line)
+            if match:
+                beta_final = float(match.group(1))
+                break
 
     torch.save(model.state_dict(), "tmp_vae_vae.pth")
 
@@ -208,6 +241,15 @@ def train_and_eval(cfg, X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalitie
         cfg.target_kld,
         device,
     )
+    
+    beta_ok = True
+    if beta_final is not None:
+        if beta_final <= 0.001 or beta_final >= 0.49:
+            beta_ok = False
+    
+    metrics['beta_final'] = beta_final
+    metrics['beta_ok'] = beta_ok
+    
     return metrics
 
 
@@ -228,6 +270,10 @@ def run_phase(label, configs, X_num, X_cat, X_ord, cat_cardinalities, ord_cardin
     results = []
     for cfg in configs:
         metrics_runs = []
+        beta_ok_runs = []
+        
+        print(f"Testing configuration: {cfg.__dict__}")
+        
         for run_idx in range(n_runs):
             metrics = train_and_eval(
                 cfg,
@@ -240,25 +286,53 @@ def run_phase(label, configs, X_num, X_cat, X_ord, cat_cardinalities, ord_cardin
                 seed=42 + run_idx,
             )
             metrics_runs.append(metrics)
-        aggregated = _aggregate_metrics(metrics_runs)
-        results.append({"phase": label, "n_runs": n_runs, **cfg.__dict__, **aggregated})
+            beta_ok_runs.append(metrics['beta_ok'])
+            
+            beta_status = "OK" if metrics['beta_ok'] else "HORS LIMITES"
+            print(f"  Run {run_idx + 1}: beta={metrics['beta_final']:.6f} {beta_status}")
+        
+        valid_runs = sum(beta_ok_runs)
+        
+        if valid_runs == 0:
+            print(f"Configuration rejetée: tous les runs ont beta hors limites")
+            continue  
+        elif valid_runs < n_runs:
+            print(f"Configuration partielle: {valid_runs}/{n_runs} runs valides")
+        else:
+            print(f"Configuration valide: tous les runs OK")
+        
+        valid_metrics = [m for m in metrics_runs if m['beta_ok']]
+        
+        if len(valid_metrics) > 0:
+            aggregated = _aggregate_metrics(valid_metrics)
+            aggregated['valid_runs'] = len(valid_metrics)
+            aggregated['total_runs'] = n_runs
+            aggregated['beta_success_rate'] = len(valid_metrics) / n_runs
+            results.append({"phase": label, "n_runs": n_runs, **cfg.__dict__, **aggregated})
+        else:
+            print(f"Aucun run valide à agréger")
+    
     return results
 
 
 def main():
-    p = argparse.ArgumentParser()
-    p.add_argument("--processed_csv", default="data/AllSZ_processed_test.csv")
-    p.add_argument("--phases", default="phase1,phase2,phase3")
-    p.add_argument("--results_csv", default="phased_search_results.csv")
-    p.add_argument("--best_config", default="best_vae_config.json")
-    p.add_argument("--device", default=("cuda" if torch.cuda.is_available() else "cpu"))
-    args = p.parse_args()
-
-    device = args.device
+    parser = argparse.ArgumentParser(description="Phased VAE hyperparameter search")
+    parser.add_argument("--processed_csv", type=str, default="AllSZ_processed_test.csv", 
+                       help="Path to processed CSV file")
+    parser.add_argument("--phases", type=str, default="phase1,phase2,phase3,phase4",
+                       help="Comma-separated list of phases to run")
+    parser.add_argument("--results_csv", type=str, default="phased_search_results.csv",
+                       help="Output CSV file for results")
+    parser.add_argument("--best_config", type=str, default="best_vae_config.json",
+                       help="Output JSON file for best configuration")
+    
+    args = parser.parse_args()
+    
+    device = "cuda" if torch.cuda.is_available() else "cpu"
     X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalities = load_dataset(args.processed_csv)
 
     base = SearchConfig()
-    run_phases = {p.strip() for p in args.phases.split(",") if p.strip()}
+    run_phases = {phase.strip() for phase in args.phases.split(",")}
 
     phase1_configs = []
     for z_dim in [32, 64]:
@@ -268,6 +342,7 @@ def main():
     phase1_results = []
     phase2_results = []
     phase3_results = []
+    phase4_results = []
 
     if "phase1" in run_phases:
         phase1_results = run_phase(
@@ -275,73 +350,135 @@ def main():
         )
         best_phase1 = min(phase1_results, key=lambda r: r["score_mean"])
     else:
-        best_phase1 = None
+        best_phase1 = {"z_dim": 64, "target_kld": 3.0}
 
     if "phase2" in run_phases:
         if best_phase1 is None:
             raise ValueError("Phase 2 requires phase 1 results.")
         phase2_configs = []
-        for Kp in [0.01, 0.05]:
-            for Ki in [0.001, 0.002]:
-                cfg = SearchConfig(**{
-                    **base.__dict__,
-                    "z_dim": best_phase1["z_dim"],
-                    "target_kld": best_phase1["target_kld"],
-                    "Kp": Kp,
-                    "Ki": Ki,
-                })
-                phase2_configs.append(cfg)
+        for beta_max in [0.5]:
+            for Kp in [0.01, 0.05]:
+                for Ki in [0.001, 0.002]:
+                    cfg = SearchConfig(**{
+                        **base.__dict__,
+                        "z_dim": best_phase1["z_dim"],
+                        "target_kld": best_phase1["target_kld"],
+                        "beta_max": beta_max,
+                        "Kp": Kp,
+                        "Ki": Ki,
+                    })
+                    phase2_configs.append(cfg)
 
         phase2_results = run_phase(
             "phase2", phase2_configs, X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalities, device
         )
         best_phase2 = min(phase2_results, key=lambda r: r["score_mean"])
     else:
-        best_phase2 = None
+        best_phase2 = {"z_dim": 64, "target_kld": 3.0, "beta_max": 0.5, "Kp": 0.05, "Ki": 0.001}
 
     if "phase3" in run_phases:
         if best_phase2 is None:
             raise ValueError("Phase 3 requires phase 2 results.")
         phase3_configs = []
-        for batch_size in [128, 256]:
-            for epochs in [40, 60]:
-                cfg = SearchConfig(**{
-                    **base.__dict__,
-                    "z_dim": best_phase2["z_dim"],
-                    "target_kld": best_phase2["target_kld"],
-                    "Kp": best_phase2["Kp"],
-                    "Ki": best_phase2["Ki"],
-                    "batch_size": batch_size,
-                    "epochs": epochs,
-                })
-                phase3_configs.append(cfg)
+        for emb_dim in [4]:
+            for batch_size in [128, 256]:
+                for epochs in [40, 60]:
+                    cfg = SearchConfig(**{
+                        **base.__dict__,
+                        "z_dim": best_phase2["z_dim"],
+                        "target_kld": best_phase2["target_kld"],
+                        "beta_max": best_phase2["beta_max"],
+                        "Kp": best_phase2["Kp"],
+                        "Ki": best_phase2["Ki"],
+                        "emb_dim": emb_dim,
+                        "batch_size": batch_size,
+                        "epochs": epochs,
+                    })
+                    phase3_configs.append(cfg)
 
         phase3_results = run_phase(
             "phase3", phase3_configs, X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalities, device
         )
         best_phase3 = min(phase3_results, key=lambda r: r["score_mean"])
     else:
-        best_phase3 = None
+        best_phase3 = {"z_dim": 64, "target_kld": 3.0, "beta_max": 0.5, "Kp": 0.05, "Ki": 0.001, "emb_dim": 4, "batch_size": 128, "epochs": 60}
 
-    results = phase1_results + phase2_results + phase3_results
-    results_df = pd.DataFrame(results)
-    os.makedirs(os.path.dirname(args.results_csv) or ".", exist_ok=True)
-    results_df.to_csv(args.results_csv, index=False)
+    if "phase4" in run_phases:
+        if best_phase3 is None:
+            raise ValueError("Phase 4 requires phase 3 results.")
+        phase4_configs = []
+        for hidden_dim in [128, 256]:
+            for nhead in [4, 8]:
+                cfg = SearchConfig(**{
+                    **base.__dict__,
+                    "z_dim": best_phase3["z_dim"],
+                    "target_kld": best_phase3["target_kld"],
+                    "beta_max": best_phase3.get("beta_max", base.beta_max),
+                    "Kp": best_phase3.get("Kp", base.Kp),
+                    "Ki": best_phase3.get("Ki", base.Ki),
+                    "emb_dim": best_phase3.get("emb_dim", base.emb_dim),
+                    "batch_size": best_phase3.get("batch_size", base.batch_size),
+                    "epochs": best_phase3.get("epochs", base.epochs),
+                    "hidden_dim": hidden_dim,
+                    "nhead": nhead,
+                })
+                phase4_configs.append(cfg)
 
-    if "phase3" in run_phases:
-        best_cfg = best_phase3
-    elif "phase2" in run_phases:
-        best_cfg = best_phase2
+        phase4_results = run_phase(
+            "phase4", phase4_configs, X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalities, device
+        )
+        best_phase4 = min(phase4_results, key=lambda r: r["score_mean"])
     else:
-        best_cfg = best_phase1
+        best_phase4 = {"z_dim": 64, "target_kld": 3.0, "beta_max": 0.5, "Kp": 0.05, "Ki": 0.001, "emb_dim": 4, "batch_size": 128, "epochs": 60, "hidden_dim": 128, "nhead": 8}
 
-    merged_best = {**base.__dict__, **best_cfg}
-    os.makedirs(os.path.dirname(args.best_config) or ".", exist_ok=True)
-    with open(args.best_config, "w", encoding="utf-8") as f:
-        json.dump(merged_best, f, indent=2)
-
+    results = phase1_results + phase2_results + phase3_results + phase4_results
+    results_df = pd.DataFrame(results)
+    results_df.to_csv(args.results_csv, index=False)
     print(f"Results saved to {args.results_csv}")
-    print(f"Best config saved to {args.best_config}")
+    
+    if results:
+        best_config = min(results, key=lambda r: r["score_mean"])
+        
+        best_params = {
+            "emb_dim": best_config["emb_dim"],
+            "z_dim": best_config["z_dim"],
+            "batch_size": best_config["batch_size"],
+            "epochs": best_config["epochs"],
+            "hidden_dim": best_config["hidden_dim"],
+            "nhead": best_config["nhead"],
+            "target_kld": best_config["target_kld"],
+            "beta_init": best_config["beta_init"],
+            "beta_min": best_config["beta_min"],
+            "beta_max": best_config["beta_max"],
+            "Kp": best_config["Kp"],
+            "Ki": best_config["Ki"]
+        }
+        
+        with open(args.best_config, "w") as f:
+            json.dump(best_params, f, indent=2)
+        
+        print(f"Best configuration saved to {args.best_config}")
+        print(f"Best score: {best_config['score_mean']:.6f}")
+        print(f"Best phase: {best_config['phase']}")
+    else:
+        print("No results found, using default configuration")
+        default_params = {
+            "emb_dim": base.emb_dim,
+            "z_dim": base.z_dim,
+            "batch_size": base.batch_size,
+            "epochs": base.epochs,
+            "hidden_dim": base.hidden_dim,
+            "nhead": base.nhead,
+            "target_kld": base.target_kld,
+            "beta_init": base.beta_init,
+            "beta_min": base.beta_min,
+            "beta_max": base.beta_max,
+            "Kp": base.Kp,
+            "Ki": base.Ki
+        }
+        with open(args.best_config, "w") as f:
+            json.dump(default_params, f, indent=2)
+        print(f"Default configuration saved to {args.best_config}")
 
 
 if __name__ == "__main__":

@@ -5,7 +5,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from scripts.vae.vae_tabular import TabVAE, infer_missing_rates
+from vae_tabular import TabVAE
 
 
 def load_metadata_and_cardinalities(processed_path):
@@ -50,7 +50,7 @@ def load_metadata_and_cardinalities(processed_path):
             values = X_ord_df[col].dropna().to_numpy(dtype=np.float64)
             ord_values.append(np.unique(values))
 
-    missing_rates = infer_missing_rates(X_num=X_num, X_cat=X_cat, X_ord=X_ord)
+    missing_rates = (0.0, 0.0, 0.0)
 
     return (
         continuous_cols,
@@ -137,54 +137,29 @@ def decode_latents(
 
     with torch.no_grad():
         num_out, cat_logits, ord_logits, num_mask_logits, cat_mask_logits, ord_mask_logits = model.decode_from_latent(z, mask_num)
+        
+        num_mask = torch.bernoulli(torch.sigmoid(num_mask_logits)).cpu().numpy()
+        cat_mask = torch.bernoulli(torch.sigmoid(torch.cat([logit for logit in cat_mask_logits], dim=1))).cpu().numpy()
+        ord_mask = torch.bernoulli(torch.sigmoid(torch.cat([logit for logit in ord_mask_logits], dim=1))).cpu().numpy()
 
     num_np = num_out.cpu().numpy() if len(continuous_cols) > 0 else np.empty((z.shape[0], 0))
-
-    cat_np = []
-    for logits in cat_logits:
-        cat_np.append(torch.argmax(logits, dim=1).cpu().numpy())
-    cat_np = np.stack(cat_np, axis=1) if cat_np else np.empty((z.shape[0], 0), dtype=np.int64)
-
-    ord_np = []
-    for idx, logits in enumerate(ord_logits):
-        if idx >= len(ord_values) or ord_values[idx].size == 0:
-            ord_np.append(torch.argmax(logits, dim=1).cpu().numpy())
-            continue
-
-        values = ord_values[idx].astype(np.float64)
-        probs = torch.softmax(logits[:, :values.size], dim=1)
-        expected = (probs * torch.from_numpy(values).to(probs.device)).sum(dim=1)
-        expected_np = expected.cpu().numpy()
-
-        diffs = np.abs(expected_np[:, None] - values[None, :])
-        nearest_idx = diffs.argmin(axis=1)
-        ord_np.append(values[nearest_idx])
-
-    ord_np = np.stack(ord_np, axis=1) if ord_np else np.empty((z.shape[0], 0), dtype=np.float64)
-
-    with torch.no_grad():
-        num_out, cat_logits, ord_logits, num_mask_logits, cat_mask_logits, ord_mask_logits = model.decode_from_latent(z, mask_num)
-        num_mask = torch.bernoulli(torch.sigmoid(num_mask_logits)).cpu().numpy()
-        cat_mask = torch.bernoulli(torch.sigmoid(cat_mask_logits)).cpu().numpy()
-        ord_mask = torch.bernoulli(torch.sigmoid(ord_mask_logits)).cpu().numpy()
-
-    # NUM
-    num_np = num_out.cpu().numpy()
     num_np[num_mask == 0] = np.nan
 
-# CAT
     cat_np = []
     for i, logits in enumerate(cat_logits):
         preds = torch.argmax(logits, dim=1).cpu().numpy()
+        missing_token = cat_cardinalities[i]
+        preds[preds == missing_token] = -1
         preds[cat_mask[:, i] == 0] = -1
         cat_np.append(preds)
 
     cat_np = np.stack(cat_np, axis=1) if cat_np else np.empty((z.shape[0], 0), dtype=np.int64)
 
-# ORD
     ord_np = []
     for i, logits in enumerate(ord_logits):
         preds = torch.argmax(logits, dim=1).cpu().numpy()
+        missing_token = ord_cardinalities[i]
+        preds[preds == missing_token] = -1
         preds[ord_mask[:, i] == 0] = -1
         ord_np.append(preds)
 
@@ -215,12 +190,11 @@ def main():
     parser.add_argument("--nhead", type=int, default=8)
     parser.add_argument("--emb-dim", type=int, default=3)
     parser.add_argument("--device", default=None)
-    parser.add_argument("--metrics_csv", default="exp/vae_run_metrics.csv", help="Metrics CSV to find best run")
+    parser.add_argument("--metrics_csv", default="AllSZ_run_metrics.csv", help="Metrics CSV to find best run")
     parser.add_argument("--select_best", action="store_true", default=True, help="Use best run from metrics CSV")
-    parser.add_argument("--out_prefix", default="exp/vae/vae_model", help="Checkpoint prefix")
+    parser.add_argument("--out_prefix", default="vae_model", help="Checkpoint prefix")
     args = parser.parse_args()
 
-    # Auto-select best run if needed
     if args.checkpoint is None or args.latents is None:
         if not os.path.exists(args.metrics_csv):
             raise FileNotFoundError(f"Metrics CSV not found: {args.metrics_csv}")
@@ -230,12 +204,12 @@ def main():
             best_row = metrics.loc[metrics['score'].idxmin()]
             run_id = best_row['run']
         else:
-            run_id = 1  # fallback to run 1
+            run_id = 1
         
         if args.checkpoint is None:
-            args.checkpoint = f"{args.out_prefix}_run{run_id}_vae.pth"
+            args.checkpoint = f"vae_run{run_id}_vae.pth"
         if args.latents is None:
-            args.latents = f"exp/vae/latents/AllSZ_latents_run{run_id}.npy"
+            args.latents = f"latents/AllSZ_latents_run{run_id}.npy"
     
     for path in (args.checkpoint, args.latents, args.processed):
         if not os.path.exists(path):

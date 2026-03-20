@@ -12,7 +12,6 @@ Notes:
     This is intentionally lightweight and self-contained.
 """
 
-# save as vae_tabular.py
 # Requires: torch, numpy, pandas, scikit-learn
 import torch
 import torch.nn as nn
@@ -22,7 +21,23 @@ import numpy as np
 from torch.utils.data import random_split
 import pandas as pd
 
-# ------------- Simple dataset wrapper -------------
+class TransformerBlock(nn.Module):
+    def __init__(self, d_model=128, nhead=8, num_layers=2, dropout=0.1):
+        super().__init__()
+
+        encoder_layer = nn.TransformerEncoderLayer(
+            d_model=d_model,
+            nhead=nhead,
+            dim_feedforward=d_model * 4,
+            dropout=dropout,
+            batch_first=True
+        )
+
+        self.encoder = nn.TransformerEncoder(encoder_layer, num_layers)
+
+    def forward(self, x):
+        return self.encoder(x)
+
 class TabularDataset(Dataset):
     """Torch Dataset wrapping numeric and categorical arrays."""
 
@@ -93,7 +108,6 @@ class TabularDataset(Dataset):
         return num, cat, ord, mask_num, mask_cat, mask_ord
 
 
-# ---------- VAE model for mixed inputs -------------
 class TabVAE(nn.Module):
     """VAE model for mixed-type tabular data."""
 
@@ -111,25 +125,45 @@ class TabVAE(nn.Module):
             for c in self.ord_cardinalities
         ])
 
+        self.transformer = TransformerBlock(
+            d_model=hidden_dim,
+            nhead=nhead,
+            num_layers=2
+        )
 
-        # embeddings for each categorical feature
+
         self.embs = nn.ModuleList([
             nn.Embedding(c+1, min(50, emb_dim)) for c in cat_cardinalities
         ])
 
-        # encoder: map numeric + concatenated cat-embeddings -> hidden -> mu/logvar
+
+        self.num_token = nn.Linear(2, hidden_dim)
+        self.cat_token_proj = nn.ModuleList([
+            nn.Linear(e.embedding_dim + 1, hidden_dim)
+            for e in self.embs
+        ])
+        self.ord_token_proj = nn.ModuleList([
+            nn.Linear(e.embedding_dim + 1, hidden_dim)
+            for e in self.ord_embs
+        ])
+
         enc_in = (
-            self.n_num * 2
-            + sum(e.embedding_dim for e in self.embs) + self.n_cat
-            + sum(e.embedding_dim for e in self.ord_embs) + self.n_ord
+            n_num * 2 +
+            sum(e.embedding_dim for e in self.embs) +
+            self.n_cat + sum(e.embedding_dim for e in self.ord_embs)
+            + self.n_ord
         )
 
-        self.enc = nn.Linear(enc_in, hidden_dim)
+        self.enc = nn.Sequential(
+            nn.Linear(enc_in, hidden_dim),
+            nn.ReLU(),
+            nn.Linear(hidden_dim, hidden_dim),
+            nn.ReLU()
+        )
 
         self.fc_mu = nn.Linear(hidden_dim, z_dim)
         self.fc_logvar = nn.Linear(hidden_dim, z_dim)
 
-        # decoder: map z (+ mask) -> reconstruct nums and cat logits
         dec_in = z_dim + self.n_num
         self.dec_fc = nn.Sequential(
             nn.Linear(dec_in, hidden_dim),
@@ -142,7 +176,6 @@ class TabVAE(nn.Module):
             nn.ReLU(),
             nn.Linear(hidden_dim, n_num)
         )
-        # categorical heads: a linear producing logits for each categorical 
         self.dec_cat = nn.ModuleList([
             nn.Linear(hidden_dim, c+1) for c in cat_cardinalities
         ])
@@ -151,76 +184,64 @@ class TabVAE(nn.Module):
             nn.Linear(hidden_dim, c + 1)
             for c in (ord_cardinalities or [])
         ])
-        self.dec_num_mask = nn.Linear(hidden_dim, self.n_num)
-        self.dec_cat_mask = nn.Linear(hidden_dim, self.n_cat)
-        self.dec_ord_mask = nn.Linear(hidden_dim, self.n_ord)
+        
+        self.dec_mask_num = nn.Sequential(
+            nn.ReLU(),
+            nn.Linear(hidden_dim, n_num)
+        )
+        self.dec_mask_cat = nn.ModuleList([
+            nn.Linear(hidden_dim, 1) for _ in cat_cardinalities
+        ])
+        self.dec_mask_ord = nn.ModuleList([
+            nn.Linear(hidden_dim, 1) for _ in (ord_cardinalities or [])
+        ])
 
     def encode(self, x_num, x_cat, x_ord, mask_num, mask_cat, mask_ord):
-
-        inputs = []
-
-        # -------- NUM --------
+        parts = []
         if self.n_num > 0:
-            inputs.append(x_num)
-            inputs.append(mask_num)
+            parts.append(x_num)
+            parts.append(mask_num)
 
-        # -------- CAT --------
         if self.n_cat > 0:
-            for i, emb in enumerate(self.embs):
-
-                missing_token = self.cat_cardinalities[i]
-
-                x = torch.where(
+            x_cat_fixed = x_cat.clone()
+            for i, c in enumerate(self.cat_cardinalities):
+                missing_token = c
+                x_cat_fixed[:, i] = torch.where(
                     mask_cat[:, i].bool(),
                     x_cat[:, i],
                     torch.full_like(x_cat[:, i], missing_token)
                 )
 
-                e = emb(x)
+            embs = [emb(x_cat_fixed[:, i]) for i, emb in enumerate(self.embs)]
+            embs = torch.cat(embs, dim=1)
 
-                inputs.append(e)
-                inputs.append(mask_cat[:, i].unsqueeze(1))
+            parts.append(embs)
+            parts.append(mask_cat)
 
-        # -------- ORD --------
         if self.n_ord > 0:
-            for i, emb in enumerate(self.ord_embs):
 
-                missing_token = self.ord_cardinalities[i]
+            x_ord_fixed = x_ord.clone()
 
-                x = torch.where(
+            for i, c in enumerate(self.ord_cardinalities):
+                missing_token = c
+                x_ord_fixed[:, i] = torch.where(
                     mask_ord[:, i].bool(),
                     x_ord[:, i],
                     torch.full_like(x_ord[:, i], missing_token)
                 )
 
-                e = emb(x)
+            ord_embs = [emb(x_ord_fixed[:, i]) for i, emb in enumerate(self.ord_embs)]
+            ord_embs = torch.cat(ord_embs, dim=1)
 
-                inputs.append(e)
-                inputs.append(mask_ord[:, i].unsqueeze(1))
+            parts.append(ord_embs)
+            parts.append(mask_ord)
 
-        # -------- CONCAT --------
-        x = torch.cat(inputs, dim=1)
-
-        # -------- MLP (1 couche) --------
-        h = F.relu(self.enc(x))
-
-        # -------- LATENT --------
-        mu = self.fc_mu(h)
-        logvar = self.fc_logvar(h)
-
-        return mu, logvar
-
-    def decode_from_latent(self, z, mask_num=None):
-        dec_in = self._prepare_dec_input(z, mask_num)
-        h = self.dec_fc(dec_in)
-        num_out = self.dec_num(h)
-        cat_logits = [head(h) for head in self.dec_cat]
-        ord_out = [head(h) for head in self.dec_ord]
-        num_mask_logits = self.dec_num_mask(h)
-        cat_mask_logits = self.dec_cat_mask(h)
-        ord_mask_logits = self.dec_ord_mask(h)
-
-        return num_out, cat_logits, ord_out, num_mask_logits, cat_mask_logits, ord_mask_logits
+        x = torch.cat(parts, dim=1)
+        h = self.enc(x)
+        h = h.unsqueeze(1)
+        h = self.transformer(h)
+        h = h.squeeze(1)
+        return self.fc_mu(h), self.fc_logvar(h)
 
 
     def reparameterize(self, mu, logvar):
@@ -235,24 +256,34 @@ class TabVAE(nn.Module):
             return torch.cat([z, mask_num], dim=1)
         return z
 
+    def decode_from_latent(self, z, mask_num=None):
+        dec_in = self._prepare_dec_input(z, mask_num)
+        h = self.dec_fc(dec_in)
+        num_out = self.dec_num(h)
+        cat_logits = [head(h) for head in self.dec_cat]
+        ord_out = [head(h) for head in self.dec_ord]
+        
+        num_mask_logits = self.dec_mask_num(h)
+        cat_mask_logits = [head(h) for head in self.dec_mask_cat]
+        ord_mask_logits = [head(h) for head in self.dec_mask_ord]
+        
+        return num_out, cat_logits, ord_out, num_mask_logits, cat_mask_logits, ord_mask_logits
+
 
     def forward(self, x_num, x_cat, x_ord, mask_num, mask_cat, mask_ord):
 
         mu, logvar = self.encode(x_num, x_cat, x_ord, mask_num, mask_cat, mask_ord)
         z = self.reparameterize(mu, logvar)
         num_out, cat_logits, ord_out, num_mask_logits, cat_mask_logits, ord_mask_logits = self.decode_from_latent(z, mask_num)
+        return num_out, cat_logits, ord_out, num_mask_logits, cat_mask_logits, ord_mask_logits, mu, logvar
 
-        return num_out, cat_logits, ord_out, mu, logvar, num_mask_logits, cat_mask_logits, ord_mask_logits
 
-
-# ---------- Loss helpers ----------
-def vae_loss(num_out, cat_logits, ord_out,
+def vae_loss(num_out, cat_logits, ord_out, num_mask_logits, cat_mask_logits, ord_mask_logits,
              x_num, x_cat, x_ord,
              mask_num, mask_cat, mask_ord,
              mu, logvar,
              cat_cardinalities, ord_cardinalities,
-             beta=1.0,
-             num_mask_logits=None, cat_mask_logits=None, ord_mask_logits=None):
+             beta=1.0, mask_weight=0.5):
 
     device = mu.device
     rec_num = torch.tensor(0.0, device=device)
@@ -303,24 +334,35 @@ def vae_loss(num_out, cat_logits, ord_out,
                 mask_ord[:, i]
             )
         rec_ord = total / len(ord_out)
-    
-    mask_loss = torch.tensor(0.0, device=mu.device)
-
-    # NUM mask
-    if mask_num is not None and mask_num.numel() > 0 and num_mask_logits is not None:
-        mask_loss += F.binary_cross_entropy_with_logits(num_mask_logits, mask_num)
-
-    # CAT mask
-    if mask_cat is not None and mask_cat.numel() > 0 and cat_mask_logits is not None:
-        mask_loss += F.binary_cross_entropy_with_logits(cat_mask_logits, mask_cat)
-
-    # ORD mask
-    if mask_ord is not None and mask_ord.numel() > 0 and ord_mask_logits is not None:
-        mask_loss += F.binary_cross_entropy_with_logits(ord_mask_logits, mask_ord)
 
     kld = -0.5 * torch.mean(1 + logvar - mu.pow(2) - logvar.exp())
-    total_loss = rec_num + rec_cat + rec_ord + beta * kld + 0.1 * mask_loss
-    return total_loss, rec_num, rec_cat, rec_ord, kld
+    
+    mask_loss = torch.tensor(0.0, device=device)
+    
+    if num_mask_logits is not None and mask_num is not None:
+        mask_bce = F.binary_cross_entropy_with_logits(num_mask_logits, mask_num)
+        mask_loss += mask_bce
+    
+    if cat_mask_logits is not None and mask_cat is not None:
+        cat_mask_total = torch.tensor(0.0, device=device)
+        for i, logits in enumerate(cat_mask_logits):
+            cat_mask_bce = F.binary_cross_entropy_with_logits(
+                logits.squeeze(-1), mask_cat[:, i]
+            )
+            cat_mask_total += cat_mask_bce
+        mask_loss += cat_mask_total / len(cat_mask_logits)
+    
+    if ord_mask_logits is not None and mask_ord is not None:
+        ord_mask_total = torch.tensor(0.0, device=device)
+        for i, logits in enumerate(ord_mask_logits):
+            ord_mask_bce = F.binary_cross_entropy_with_logits(
+                logits.squeeze(-1), mask_ord[:, i]
+            )
+            ord_mask_total += ord_mask_bce
+        mask_loss += ord_mask_total / len(ord_mask_logits)
+    
+    total_loss = rec_num + rec_cat + rec_ord + beta * kld + mask_weight * mask_loss
+    return total_loss, rec_num, rec_cat, rec_ord, kld, mask_loss
 
 
 def ordinal_loss(logits, targets, mask):
@@ -339,7 +381,6 @@ def ordinal_loss(logits, targets, mask):
         device=logits.device
     ).float()
 
-    # Expected class value
     expected = (probs * class_ids.unsqueeze(0)).sum(dim=1)
 
     targets = targets.float()
@@ -349,8 +390,6 @@ def ordinal_loss(logits, targets, mask):
 
     return loss.sum() / (mask.sum() + 1e-8)
 
-
-# ---------- Training snippet ----------
 def train_vae(X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalities,
               out_prefix="vae_out", batch_size=64, epochs=40, z_dim=64,
               val_ratio=0.2, patience=8,
@@ -380,7 +419,7 @@ def train_vae(X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalities,
     best_val_loss = float("inf")
     wait = 0
     beta = beta_init
-    I_term = 0.0  # Terme intégral pour le PI
+    I_term = 0.0
 
     for epoch in range(epochs):
         model.train()
@@ -398,19 +437,18 @@ def train_vae(X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalities,
             mask_ord = mask_ord.to(device)
             bs = x_num.shape[0]
 
-            num_out, cat_logits, ord_logits, mu, logvar, num_mask_logits, cat_mask_logits, ord_mask_logits = model(
+            num_out, cat_logits, ord_logits, num_mask_logits, cat_mask_logits, ord_mask_logits, mu, logvar = model(
                 x_num, x_cat, x_ord, mask_num, mask_cat, mask_ord
             )
 
-            loss, rn, rc, ro, kld = vae_loss(
-                num_out, cat_logits, ord_logits,
+            loss, rn, rc, ro, kld, mask_loss = vae_loss(
+                num_out, cat_logits, ord_logits, num_mask_logits, cat_mask_logits, ord_mask_logits,
                 x_num, x_cat, x_ord,
                 mask_num, mask_cat, mask_ord, 
                 mu, logvar,
                 cat_cardinalities,
                 ord_cardinalities,
-                beta=beta,
-                num_mask_logits=num_mask_logits, cat_mask_logits=cat_mask_logits, ord_mask_logits=ord_mask_logits
+                beta=beta
             )
 
             opt.zero_grad()
@@ -426,7 +464,6 @@ def train_vae(X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalities,
         epoch_kld /= kld_batches
         train_loss /= train_samples
 
-        # Contrôleur PI pour beta
         e = target_kld - epoch_kld
         P_term = Kp * e
         if beta_min <= beta <= beta_max:
@@ -434,7 +471,6 @@ def train_vae(X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalities,
         beta = beta_min + P_term + I_term
         beta = float(np.clip(beta, beta_min, beta_max))
 
-        # Validation + métriques latentes
         model.eval()
         val_loss = 0.0
         val_samples = 0
@@ -450,21 +486,20 @@ def train_vae(X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalities,
                 mask_ord = mask_ord.to(device)
                 bs = x_num.shape[0]
 
-                num_out, cat_logits, ord_logits, mu, logvar, num_mask_logits, cat_mask_logits, ord_mask_logits = model(
+                num_out, cat_logits, ord_logits, num_mask_logits, cat_mask_logits, ord_mask_logits, mu, logvar = model(
                     x_num, x_cat, x_ord, mask_num, mask_cat, mask_ord
                 )
 
                 mu_vals.append(mu.cpu().numpy())
 
-                loss, rn_val, rc_val, ro_val, kld_val = vae_loss(
-                    num_out, cat_logits, ord_logits,
+                loss, rn_val, rc_val, ro_val, kld_val, mask_loss_val = vae_loss(
+                    num_out, cat_logits, ord_logits, num_mask_logits, cat_mask_logits, ord_mask_logits,
                     x_num, x_cat, x_ord,
                     mask_num, mask_cat, mask_ord,
                     mu, logvar,
                     cat_cardinalities,
                     ord_cardinalities,
-                    beta=beta,
-                    num_mask_logits=num_mask_logits, cat_mask_logits=cat_mask_logits, ord_mask_logits=ord_mask_logits
+                    beta=beta
                 )
 
                 val_loss += loss.item() * bs
@@ -472,14 +507,11 @@ def train_vae(X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalities,
 
         val_loss /= val_samples
 
-        # --- Calcul des métriques latentes ---
         Z_val = np.concatenate(mu_vals, axis=0)
         df_latent_val = pd.DataFrame(Z_val, columns=[f"z{i}" for i in range(Z_val.shape[1])])
 
-        # Variance moyenne des dimensions latentes
         latent_variance = df_latent_val.var(axis=0).mean()
 
-        # Indépendance des dimensions latentes (corrélation moyenne absolue)
         latent_corr = df_latent_val.corr(method='spearman')
         latent_independence = 1 - np.abs(latent_corr.values[np.triu_indices_from(latent_corr.values, k=1)]).mean()
 
@@ -489,7 +521,6 @@ def train_vae(X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalities,
             f"latent_var={latent_variance:.4f} | latent_indep={latent_independence:.4f}"
         )
 
-        # Early stopping
         if val_loss < best_val_loss:
             best_val_loss = val_loss
             best_epoch = epoch
@@ -506,9 +537,6 @@ def train_vae(X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalities,
     return model
 
 
-
-
-# ---------- Encode dataset to save latents ----------
 def encode_dataset_and_save(model, X_num, X_cat, X_ord,
         out_file="latents.npy", device='cuda' if torch.cuda.is_available() else 'cpu'):
 
@@ -580,20 +608,3 @@ def encode_dataset_and_save(model, X_num, X_cat, X_ord,
         )
 
         np.save(out_file, mu.cpu().numpy())
-
-
-def infer_missing_rates(X_num=None, X_cat=None, X_ord=None):
-    num_rates = None
-    cat_rates = None
-    ord_rates = None
-
-    if X_num is not None and X_num.size > 0:
-        num_rates = np.isnan(X_num).mean(axis=0)
-
-    if X_cat is not None and X_cat.size > 0:
-        cat_rates = (X_cat == -1).mean(axis=0)
-
-    if X_ord is not None and X_ord.size > 0:
-        ord_rates = (X_ord == -1).mean(axis=0)
-
-    return num_rates, cat_rates, ord_rates

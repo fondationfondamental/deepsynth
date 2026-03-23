@@ -97,3 +97,30 @@ Template and example:
 python scripts/eval_seeds.py --config [path_to_your_config] [n_eval_seeds] [ddpm|smote|ctabgan|ctabgan-plus|tvae] synthetic [catboost|mlp] [n_sample_seeds]
 python scripts/eval_seeds.py --config exp/churn2/ddpm_cb_best/config.toml 10 ddpm synthetic catboost 5
 ```
+
+
+### To use DVC : 
+
+```bash
+git clone <deepsynth-url>
+cd <deepsynth>
+
+pip install dvc dvc-s3
+aws configure
+nano ~/.aws/config 
+```
+ 
+You have to fill in the following fields:
+
+[default]
+region = sbg
+output = json
+endpoint_url = https://s3.sbg.io.cloud.ovh.net
+
+```bash
+export AWS_ACCESS_KEY_ID=YOUR_KEY
+export AWS_SECRET_ACCESS_KEY=YOUR_SECRET
+export AWS_DEFAULT_REGION=sbg
+
+dvc pull
+```

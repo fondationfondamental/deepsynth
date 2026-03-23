@@ -39,7 +39,7 @@ def main() -> None:
     
     # Add checkpoint file path
     run_num = int(payload["run"])
-    payload["checkpoint_file"] = f"exp/vae/vae_model_run{run_num}_vae.pth"
+    payload["checkpoint_file"] = f"vae_run{run_num}_vae.pth"
 
     out_dir = os.path.dirname(args.out_json)
     if out_dir:

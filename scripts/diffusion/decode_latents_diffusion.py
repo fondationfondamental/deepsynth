@@ -92,7 +92,7 @@ def decode_latents(latents: np.ndarray, model: TabVAE, device: torch.device,
         z = torch.from_numpy(latents.astype(np.float32)).to(device)
         mask_num = None
         if getattr(model, "n_num", 0) > 0:
-            mask_num = torch.zeros((z.size(0), model.n_num), device=device)
+            mask_num = torch.ones((z.size(0), model.n_num), device=device)
         num_out, cat_logits, ord_logits, num_mask_logits, cat_mask_logits, ord_mask_logits = model.decode_from_latent(z, mask_num)
 
         num_np = num_out.cpu().numpy()
@@ -117,6 +117,12 @@ def decode_latents(latents: np.ndarray, model: TabVAE, device: torch.device,
                     if i >= cat_np.shape[1]:
                         break
                     cat_np[:, i] = np.where(cat_np[:, i] == card, -1, cat_np[:, i])
+            if cat_mask_logits:
+                cat_np = cat_np.copy()
+                mask_logits = torch.cat([logit for logit in cat_mask_logits], dim=1)
+                mask_np = torch.bernoulli(torch.sigmoid(mask_logits)).cpu().numpy().astype(np.float32)
+                if mask_np.shape[1] == cat_np.shape[1]:
+                    cat_np[mask_np < 0.5] = -1
         else:
             cat_np = np.empty((num_np.shape[0], 0), dtype=np.int64)
 

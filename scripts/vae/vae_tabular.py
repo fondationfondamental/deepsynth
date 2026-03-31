@@ -278,7 +278,7 @@ class TabVAE(nn.Module):
         return num_out, cat_logits, ord_out, num_mask_logits, cat_mask_logits, ord_mask_logits, mu, logvar
 
 
-def vae_loss(num_out, cat_logits, ord_out, num_mask_logits, cat_mask_logits, ord_mask_logits,
+def vae_loss(num_out, cat_logits, ord_logits, num_mask_logits, cat_mask_logits, ord_mask_logits,
              x_num, x_cat, x_ord,
              mask_num, mask_cat, mask_ord,
              mu, logvar,
@@ -288,7 +288,7 @@ def vae_loss(num_out, cat_logits, ord_out, num_mask_logits, cat_mask_logits, ord
     device = mu.device
     rec_num = torch.tensor(0.0, device=device)
 
-    if x_num.numel() > 0:
+    if x_num.numel() > 0 and num_out.numel() > 0:
         mse = (num_out - x_num) ** 2
         rec_num = (mse * mask_num).sum() / (mask_num.sum() + 1e-8)
 
@@ -316,10 +316,10 @@ def vae_loss(num_out, cat_logits, ord_out, num_mask_logits, cat_mask_logits, ord
 
     rec_ord = torch.tensor(0.0, device=device)
 
-    if len(ord_out) > 0:
+    if len(ord_logits) > 0:
 
         total = torch.tensor(0.0, device=device)
-        for i, logits in enumerate(ord_out):
+        for i, logits in enumerate(ord_logits):
 
             targets = x_ord[:, i]
             missing_token = ord_cardinalities[i]
@@ -333,17 +333,17 @@ def vae_loss(num_out, cat_logits, ord_out, num_mask_logits, cat_mask_logits, ord
                 targets,
                 mask_ord[:, i]
             )
-        rec_ord = total / len(ord_out)
+        rec_ord = total / len(ord_logits)
 
     kld = -0.5 * torch.mean(1 + logvar - mu.pow(2) - logvar.exp())
     
     mask_loss = torch.tensor(0.0, device=device)
     
-    if num_mask_logits is not None and mask_num is not None:
+    if num_mask_logits is not None and mask_num is not None and mask_num.numel() > 0 and num_mask_logits.numel() > 0:
         mask_bce = F.binary_cross_entropy_with_logits(num_mask_logits, mask_num)
         mask_loss += mask_bce
     
-    if cat_mask_logits is not None and mask_cat is not None:
+    if cat_mask_logits is not None and mask_cat is not None and len(cat_mask_logits) > 0:
         cat_mask_total = torch.tensor(0.0, device=device)
         for i, logits in enumerate(cat_mask_logits):
             cat_mask_bce = F.binary_cross_entropy_with_logits(
@@ -352,7 +352,7 @@ def vae_loss(num_out, cat_logits, ord_out, num_mask_logits, cat_mask_logits, ord
             cat_mask_total += cat_mask_bce
         mask_loss += cat_mask_total / len(cat_mask_logits)
     
-    if ord_mask_logits is not None and mask_ord is not None:
+    if ord_mask_logits is not None and mask_ord is not None and len(ord_mask_logits) > 0:
         ord_mask_total = torch.tensor(0.0, device=device)
         for i, logits in enumerate(ord_mask_logits):
             ord_mask_bce = F.binary_cross_entropy_with_logits(
@@ -360,41 +360,39 @@ def vae_loss(num_out, cat_logits, ord_out, num_mask_logits, cat_mask_logits, ord
             )
             ord_mask_total += ord_mask_bce
         mask_loss += ord_mask_total / len(ord_mask_logits)
-    
-    total_loss = rec_num + rec_cat + rec_ord + beta * kld + mask_weight * mask_loss
+
+    total_loss = rec_num + rec_cat  + rec_ord + beta * kld + mask_weight * mask_loss
     return total_loss, rec_num, rec_cat, rec_ord, kld, mask_loss
 
 
 def ordinal_loss(logits, targets, mask):
-    """
-    Ordinal regression loss based on expected value distance.
-    logits: (B, C)
-    targets: (B,)
-    mask: (B,)
-    """
-
-    probs = F.softmax(logits, dim=1)
-    n_classes = logits.size(1)
-
-    class_ids = torch.arange(
-        n_classes,
-        device=logits.device
-    ).float()
-
-    expected = (probs * class_ids.unsqueeze(0)).sum(dim=1)
-
-    targets = targets.float()
-
-    loss = (expected - targets) ** 2
+    B, C = logits.shape
+    
+    # Cumulative probabilities P(y <= k) pour k = 0..C-2
+    cum_probs = torch.cumsum(F.softmax(logits, dim=1), dim=1)[:, :-1]  # (B, C-1)
+    
+    # Pour chaque seuil k : label binaire = 1 si target <= k
+    k = torch.arange(C - 1, device=logits.device).unsqueeze(0)  # (1, C-1)
+    targets_exp = targets.unsqueeze(1).float()                   # (B, 1)
+    binary_labels = (targets_exp <= k).float()                   # (B, C-1)
+    
+    # BCE sur chaque seuil
+    eps = 1e-6
+    cum_probs = cum_probs.clamp(eps, 1 - eps)
+    bce = -(binary_labels * torch.log(cum_probs) + 
+            (1 - binary_labels) * torch.log(1 - cum_probs))  # (B, C-1)
+    
+    # Moyenne sur les seuils, masquée
+    loss = bce.mean(dim=1)  # (B,)
     loss = loss * mask
-
     return loss.sum() / (mask.sum() + 1e-8)
+
 
 def train_vae(X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalities,
               out_prefix="vae_out", batch_size=64, epochs=40, z_dim=64,
               val_ratio=0.2, patience=8,
               beta_init=0.1, beta_min=0.0, beta_max=0.5, target_kld=2.0,
-              Kp=0.01, Ki=0.001, hidden_dim=64, nhead=8,
+              Kp=0.01, Ki=0.001, hidden_dim=64, nhead=8, emb_dim=3,
               device='cuda' if torch.cuda.is_available() else 'cpu'):
 
     full_ds = TabularDataset(X_num, X_cat, X_ord)
@@ -409,6 +407,7 @@ def train_vae(X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalities,
         n_num=X_num.shape[1] if X_num is not None else 0,
         cat_cardinalities=cat_cardinalities,
         ord_cardinalities=ord_cardinalities,
+        emb_dim=emb_dim,
         z_dim=z_dim,
         hidden_dim=hidden_dim,
         nhead=nhead,

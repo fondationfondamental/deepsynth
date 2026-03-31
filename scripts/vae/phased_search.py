@@ -12,9 +12,30 @@ from vae_tabular import TabularDataset, train_vae, vae_loss
 import json
 
 
+def get_config_key(cfg):
+    key_parts = [
+        cfg.z_dim,
+        cfg.target_kld,
+        cfg.beta_max,
+        cfg.Kp,
+        cfg.Ki,
+        cfg.emb_dim,
+        cfg.batch_size,
+        cfg.epochs,
+        cfg.hidden_dim,
+        cfg.nhead,
+        cfg.beta_init,
+        cfg.beta_min,
+    ]
+    return tuple(key_parts)
+
+
+config_cache = {}
+
+
 @dataclass
 class SearchConfig:
-    emb_dim: int = 4
+    emb_dim: int = 3
     z_dim: int = 32
     batch_size: int = 128
     epochs: int = 40
@@ -67,7 +88,7 @@ def load_dataset(csv_path):
 
     X_cat, cat_cardinalities = encode_categorical(df, cat_cols)
     X_ord, ord_cardinalities = encode_categorical(df, ord_cols)
-    X_num = df[continuous_cols].to_numpy(dtype=np.float32)
+    X_num = None
 
     return X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalities
 
@@ -212,6 +233,7 @@ def train_and_eval(cfg, X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalitie
             Ki=cfg.Ki,
             hidden_dim=cfg.hidden_dim,
             nhead=cfg.nhead,
+            emb_dim=cfg.emb_dim,
             device=device,
         )
     finally:
@@ -267,8 +289,18 @@ def _aggregate_metrics(metrics_list):
 
 
 def run_phase(label, configs, X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalities, device, n_runs=3):
+    global config_cache
     results = []
     for cfg in configs:
+        config_key = get_config_key(cfg)
+        
+        if config_key in config_cache:
+            print(f"Configuration déjà testée, récupération des résultats depuis le cache: {cfg.__dict__}")
+            cached_result = config_cache[config_key]
+            results.append(cached_result)
+            print(f"  Score moyen (cache): {cached_result['score_mean']:.4f}")
+            continue
+        
         metrics_runs = []
         beta_ok_runs = []
         
@@ -308,7 +340,11 @@ def run_phase(label, configs, X_num, X_cat, X_ord, cat_cardinalities, ord_cardin
             aggregated['valid_runs'] = len(valid_metrics)
             aggregated['total_runs'] = n_runs
             aggregated['beta_success_rate'] = len(valid_metrics) / n_runs
-            results.append({"phase": label, "n_runs": n_runs, **cfg.__dict__, **aggregated})
+            result = {"phase": label, "n_runs": n_runs, **cfg.__dict__, **aggregated}
+            results.append(result)
+            
+            config_cache[config_key] = result
+            print(f"  Résultats sauvegardés dans le cache")
         else:
             print(f"Aucun run valide à agréger")
     
@@ -380,7 +416,7 @@ def main():
         if best_phase2 is None:
             raise ValueError("Phase 3 requires phase 2 results.")
         phase3_configs = []
-        for emb_dim in [4]:
+        for emb_dim in [3, 4]:
             for batch_size in [128, 256]:
                 for epochs in [40, 60]:
                     cfg = SearchConfig(**{

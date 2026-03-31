@@ -4,10 +4,17 @@ from functools import reduce
 import numpy as np
 import pandas as pd
 import torch
-#from sklearn.preprocessing import LabelEncoder, StandardScaler
+from sklearn.preprocessing import LabelEncoder, StandardScaler
 
-from phased_search import evaluate_model
-from scripts.vae_tabular import encode_dataset_and_save, train_vae
+try:
+    from scripts.vae.phased_search import evaluate_model
+    from scripts.vae.vae_tabular import encode_dataset_and_save, train_vae
+except ImportError:
+    import sys
+    import os
+    sys.path.append(os.path.join(os.path.dirname(__file__), '..'))
+    from vae.phased_search import evaluate_model
+    from vae.vae_tabular import encode_dataset_and_save, train_vae
 
 
 # LECTURE DES FICHIERS CSV + METADATA 
@@ -142,11 +149,16 @@ for col in continuous_cols:
         errors="coerce"
     )
 
-#scaler = StandardScaler()
-#X_num = scaler.fit_transform(df_merged[continuous_cols].to_numpy(dtype=np.float32))
-
-# Standardisation (avec gestion nan)
 X_num_raw = df_merged[continuous_cols].to_numpy(dtype=np.float32)
+for i in range(X_num_raw.shape[1]):
+    col_data = X_num_raw[:, i]
+    valid_mask = ~np.isnan(col_data)
+    if valid_mask.sum() > 0:
+        q98 = np.nanpercentile(col_data, 98)
+        q2 = np.nanpercentile(col_data, 2)
+        X_num_raw[:, i] = np.clip(col_data, q2, q98)
+
+
 non_missing = ~np.isnan(X_num_raw)
 count = non_missing.sum(axis=0)
 sum_vals = np.nansum(X_num_raw, axis=0)
@@ -248,7 +260,7 @@ for col in time_feature_names:
 df_export = pd.concat([meta_row, df_processed], ignore_index=True)
 
 df_export.to_csv("data/AllSZ_processed_test.csv", index=False, quoting=csv.QUOTE_MINIMAL, encoding="utf-8-sig")
-
+print("Dataset saved to data/AllSZ_processed_test.csv")
 
 
 def set_seed(seed):
@@ -271,7 +283,6 @@ best_cfg = dict(
     emb_dim=3,
     hidden_dim=128,
     nhead=8,
-    missing_weight=1.0,
 )
 
 metrics_rows = []
@@ -294,10 +305,8 @@ for run_idx in range(5):
         target_kld=best_cfg["target_kld"],
         Kp=best_cfg["Kp"],
         Ki=best_cfg["Ki"],
-        emb_dim=best_cfg["emb_dim"],
         hidden_dim=best_cfg["hidden_dim"],
         nhead=best_cfg["nhead"],
-        missing_weight=best_cfg["missing_weight"],
     )
 
     ckpt_path = f"vae_test_run{run_idx + 1}_vae.pth"

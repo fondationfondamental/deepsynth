@@ -90,6 +90,14 @@ def prepare_processed(out_csv: str) -> None:
         )
 
     X_num_raw = df_merged[continuous_cols].to_numpy(dtype=np.float32)
+    for i in range(X_num_raw.shape[1]):
+        col_data = X_num_raw[:, i]
+        valid_mask = ~np.isnan(col_data)
+        if valid_mask.sum() > 0:
+            q98 = np.nanpercentile(col_data, 98)
+            q2 = np.nanpercentile(col_data, 2)
+            X_num_raw[:, i] = np.clip(col_data, q2, q98)
+
     non_missing = ~np.isnan(X_num_raw)
     count = non_missing.sum(axis=0)
     sum_vals = np.nansum(X_num_raw, axis=0)

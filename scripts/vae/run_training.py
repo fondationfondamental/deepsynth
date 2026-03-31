@@ -15,29 +15,34 @@ from phased_search import evaluate_model
 
 def load_preprocessed_data(filename):
     """Charge un fichier CSV pré-traité avec metadata"""
-    df = pd.read_csv(filename, header=None, sep=",", low_memory=False, encoding="utf-8-sig")
-    
+    df = pd.read_csv(
+        filename, header=None, sep=",", low_memory=False, encoding="utf-8-sig"
+    )
+
     column_names = df.iloc[0].astype(str).str.strip()
-    
+
     metadata_row = df.iloc[1].astype(str).str.strip()
     metadata_row.index = column_names
-    
+
     df_data = df.iloc[2:].copy()
     df_data.columns = column_names
-    
+
     for col in df_data.columns:
         metadata_type = metadata_row[col]
         if metadata_type == "continue":
-            df_data[col] = pd.to_numeric(df_data[col], errors="coerce").astype(np.float32)
+            df_data[col] = pd.to_numeric(df_data[col], errors="coerce").astype(
+                np.float32
+            )
         elif metadata_type in ["cat", "ord"]:
             df_data[col] = pd.to_numeric(df_data[col], errors="coerce").astype(np.int64)
-    
+
     return df_data, metadata_row
+
 
 df_processed, metadata = load_preprocessed_data("data/AllSZ_processed_test.csv")
 
-#continuous_cols = metadata[metadata == "continue"].index.tolist()
-continuous_cols = []
+continuous_cols = metadata[metadata == "continue"].index.tolist()
+# continuous_cols = []
 cat_cols = metadata[metadata == "cat"].index.tolist()
 ord_cols = metadata[metadata == "ord"].index.tolist()
 time_cols = metadata[metadata == "heure"].index.tolist()
@@ -47,14 +52,31 @@ cat_cols = [col for col in cat_cols if col != "usubjid"]
 ord_cols = [col for col in ord_cols if col != "usubjid"]
 time_cols = [col for col in time_cols if col != "usubjid"]
 
-X_num = df_processed[continuous_cols].to_numpy(dtype=np.float32) if continuous_cols else np.empty((len(df_processed), 0), dtype=np.float32)
-X_cat = df_processed[cat_cols].to_numpy(dtype=np.int64) if cat_cols else np.empty((len(df_processed), 0), dtype=np.int64)
-X_ord = df_processed[ord_cols].to_numpy(dtype=np.int64) if ord_cols else np.empty((len(df_processed), 0), dtype=np.int64)
+X_num = (
+    df_processed[continuous_cols].to_numpy(dtype=np.float32)
+    if continuous_cols
+    else np.empty((len(df_processed), 0), dtype=np.float32)
+)
+X_cat = (
+    df_processed[cat_cols].to_numpy(dtype=np.int64)
+    if cat_cols
+    else np.empty((len(df_processed), 0), dtype=np.int64)
+)
+X_ord = (
+    df_processed[ord_cols].to_numpy(dtype=np.int64)
+    if ord_cols
+    else np.empty((len(df_processed), 0), dtype=np.int64)
+)
+
 
 def get_cardinalities(X):
     if X.shape[1] == 0:
         return []
-    return [int(np.max(X[:, col][X[:, col] != -1]) + 1) if np.any(X[:, col] != -1) else 0 for col in range(X.shape[1])]
+    return [
+        int(np.max(X[:, col][X[:, col] != -1]) + 1) if np.any(X[:, col] != -1) else 0
+        for col in range(X.shape[1])
+    ]
+
 
 cat_cardinalities = get_cardinalities(X_cat)
 ord_cardinalities = get_cardinalities(X_ord)
@@ -65,7 +87,6 @@ print(f"Variables catégorielles: {len(cat_cols)}")
 print(f"Variables ordinales: {len(ord_cols)}")
 
 
-
 def set_seed(seed):
     np.random.seed(seed)
     torch.manual_seed(seed)
@@ -74,6 +95,7 @@ def set_seed(seed):
 
 
 import json
+
 try:
     with open("exp/vae/best_vae_config.json", "r") as f:
         best_cfg = json.load(f)
@@ -101,24 +123,24 @@ for run_idx in range(3):
     set_seed(seed)
 
     from io import StringIO
-    
+
     class OutputCapture:
         def __init__(self):
             self.original_stdout = sys.stdout
             self.captured_output = StringIO()
-            
+
         def write(self, text):
             self.original_stdout.write(text)
             self.original_stdout.flush()
             self.captured_output.write(text)
-            
+
         def flush(self):
             self.original_stdout.flush()
             self.captured_output.flush()
-    
+
     output_capture = OutputCapture()
     sys.stdout = output_capture
-    
+
     try:
         model = train_vae(
             X_num=X_num,
@@ -141,13 +163,14 @@ for run_idx in range(3):
         )
     finally:
         sys.stdout = output_capture.original_stdout
-    
+
     import re
+
     beta_final = None
-    output_lines = output_capture.captured_output.getvalue().split('\n')
+    output_lines = output_capture.captured_output.getvalue().split("\n")
     for line in reversed(output_lines):
-        if 'beta=' in line and 'Epoch' in line:
-            match = re.search(r'beta=(\d+\.\d+)', line)
+        if "beta=" in line and "Epoch" in line:
+            match = re.search(r"beta=(\d+\.\d+)", line)
             if match:
                 beta_final = float(match.group(1))
                 break
@@ -184,17 +207,20 @@ for run_idx in range(3):
     else:
         print(f"Run {run_idx + 1}: beta inconnu")
 
-    metrics_rows.append({
-        "run": run_idx + 1,
-        "seed": seed,
-        "latents_file": out_file,
-        "beta_final": beta_final,
-        "beta_ok": beta_ok,
-        **best_cfg,
-        **metrics,
-    })
+    metrics_rows.append(
+        {
+            "run": run_idx + 1,
+            "seed": seed,
+            "latents_file": out_file,
+            "beta_final": beta_final,
+            "beta_ok": beta_ok,
+            **best_cfg,
+            **metrics,
+        }
+    )
 
 import json
+
 os.makedirs("exp/vae", exist_ok=True)
 config = {
     "continuous_cols": continuous_cols,
@@ -207,11 +233,11 @@ with open("exp/vae/train_config.json", "w") as f:
 metrics_df = pd.DataFrame(metrics_rows)
 metrics_df.to_csv("exp/vae/AllSZ_run_metrics.csv", index=False)
 
-print("\n" + "="*60)
+print("\n" + "=" * 60)
 print("SÉLECTION DU MEILLEUR RUN")
-print("="*60)
+print("=" * 60)
 
-valid_runs = metrics_df[metrics_df['beta_ok'] == True]
+valid_runs = metrics_df[metrics_df["beta_ok"] == True]
 
 if len(valid_runs) == 0:
     print("Aucun run avec beta acceptable trouvé")
@@ -219,9 +245,9 @@ if len(valid_runs) == 0:
     print("Essaye d'ajuster les paramètres Kp, Ki ou les limites beta")
 else:
     print(f"{len(valid_runs)} run(s) valides trouvés sur {len(metrics_df)} total")
-    
-    best_run = valid_runs.loc[valid_runs['score'].idxmin()]
-    
+
+    best_run = valid_runs.loc[valid_runs["score"].idxmin()]
+
     print(f"MEILLEUR RUN SÉLECTIONNÉ:")
     print(f"Run {best_run['run']} (seed {best_run['seed']})")
     print(f"Score: {best_run['score']:.4f}")
@@ -230,11 +256,11 @@ else:
     print(f"Latent variance: {best_run['latent_var']:.4f}")
     print(f"Latent independence: {best_run['latent_indep']:.4f}")
     print(f"Dead dims: {int(best_run['dead_dims'])}")
-    
-    excluded_runs = metrics_df[metrics_df['beta_ok'] == False]
+
+    excluded_runs = metrics_df[metrics_df["beta_ok"] == False]
     if len(excluded_runs) > 0:
         print(f"\n RUNS EXCLUS (beta hors limites):")
         for _, run in excluded_runs.iterrows():
             print(f"   Run {run['run']}: beta={run['beta_final']:.6f}")
 
-print("\n" + "="*60)
+print("\n" + "=" * 60)

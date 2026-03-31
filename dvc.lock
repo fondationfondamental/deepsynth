@@ -40,28 +40,28 @@ stages:
       size: 1401481
     - path: exp/vae/best_vae_config.json
       hash: md5
-      md5: afb612f180c6c10428aff4dcdbf87e50
-      size: 213
+      md5: 96f1eb7f7f4650dff978bc69163861da
+      size: 237
     - path: scripts/vae/phased_search.py
       hash: md5
-      md5: 3fc0964057c4b1e4c7d543e17bb0cefc
-      size: 18770
+      md5: 4af894a2e006c9c1f2f6771e02644b8f
+      size: 18355
     - path: scripts/vae/run_training.py
       hash: md5
-      md5: 25b5297427a96f678387c0987f98bb81
-      size: 8068
+      md5: 96f702e8ca19767c2d5f1cd435ee19a8
+      size: 8018
     - path: scripts/vae/vae_tabular.py
       hash: md5
-      md5: dea6767f229d98be216da86008e569a7
-      size: 20397
+      md5: d81fa5cc103ea9613dbf324f73b2666b
+      size: 21313
     outs:
     - path: exp/vae/AllSZ_run_metrics.csv
       hash: md5
-      md5: ea52452cf42d36560f9626afba203dce
-      size: 767
+      md5: 68a452d25706c88a08cac25960317f37
+      size: 766
     - path: exp/vae/latents
       hash: md5
-      md5: c9444c10daaa11310884c9622d074907.dir
+      md5: 95f21c3b6a1960d870e8bf857ee61d3b.dir
       size: 3787392
       nfiles: 3
   decode_latents:
@@ -75,21 +75,21 @@ stages:
       size: 1401481
     - path: exp/vae/AllSZ_run_metrics.csv
       hash: md5
-      md5: ea52452cf42d36560f9626afba203dce
-      size: 767
+      md5: 68a452d25706c88a08cac25960317f37
+      size: 766
     - path: scripts/vae/decode_latents_VAE.py
       hash: md5
       md5: 223ed98e52a3f2ffe6cd5d6cafe1348a
       size: 8654
     - path: scripts/vae/vae_tabular.py
       hash: md5
-      md5: dea6767f229d98be216da86008e569a7
-      size: 20397
+      md5: d81fa5cc103ea9613dbf324f73b2666b
+      size: 21313
     outs:
     - path: exp/vae/synth_vae_best_encoded.csv
       hash: md5
-      md5: 30be509965eb1f1bd1e16de39ed148c5
-      size: 1226500
+      md5: 6414c38e1099b9d88037b7d820cd4744
+      size: 1593789
   prepare_processed:
     cmd: PYTHONPATH=. python scripts/preprocessing/prepare_processed.py 
       --out_csv data/AllSZ_processed.csv

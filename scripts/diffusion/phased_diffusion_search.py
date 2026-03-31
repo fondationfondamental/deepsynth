@@ -232,7 +232,7 @@ def main() -> None:
         "y_policy": "default",
     }
 
-    phases = {"phase2"}
+    phases = {"phase1", "phase2", "phase3"}
     os.makedirs(args.parent_root, exist_ok=True)
 
     results = []

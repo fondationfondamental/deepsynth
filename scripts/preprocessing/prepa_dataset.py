@@ -4,7 +4,7 @@ from sklearn.preprocessing import OrdinalEncoder
 import json
 
 # fichiers
-INPUT_CSV = "data/BP_biologique_new.csv"
+INPUT_CSV = "data/Data_new/BP_biologique_new.csv"
 OUTPUT_CSV = "data/Training_VAE/BP_biologique_vae.csv"
 OUTPUT_META = "data/Training_VAE/BP_biologique_metadata.json"
 

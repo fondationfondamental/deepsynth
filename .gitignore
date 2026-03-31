@@ -26,6 +26,7 @@ data/AllSZ_processed*.csv
 
 configs/
 data/
+data/**
 junk/
 RF/
 exps/

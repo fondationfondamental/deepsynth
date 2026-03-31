@@ -241,6 +241,23 @@ def main():
     latents_path = _resolve_latents(args.parent_dir, args.latent_dir, args.split, args.latents)
     latents = np.load(latents_path)
 
+    # Check if we have hybrid latent+continuous data
+    stats_path = os.path.join(args.parent_dir, "latent_stats.npz")
+    n_continuous = 0
+    X_continuous_synth = None
+    
+    if os.path.exists(stats_path):
+        stats = np.load(stats_path)
+        n_continuous = int(stats.get("n_continuous", 0))
+        
+        if n_continuous > 0:
+            # Separate latents from continuous variables
+            n_latent = latents.shape[1] - n_continuous
+            latents_only = latents[:, :n_latent]
+            X_continuous_synth = latents[:, n_latent:]
+            latents = latents_only
+            print(f"[INFO] Separated {n_latent} latent dims from {n_continuous} continuous vars")
+
     cat_cardinalities = _parse_int_list(args.cat_cardinalities)
     ord_cardinalities = _parse_int_list(args.ord_cardinalities)
 
@@ -295,10 +312,18 @@ def main():
     columns = []
     parts = []
 
-    if num_np.shape[1] > 0:
+    # Add continuous variables from diffusion (if present)
+    if X_continuous_synth is not None and X_continuous_synth.shape[1] > 0:
+        use_cols = cont_cols[:X_continuous_synth.shape[1]] if cont_cols else [f"num_{i}" for i in range(X_continuous_synth.shape[1])]
+        columns += use_cols
+        parts.append(X_continuous_synth[:, :len(use_cols)])
+        print(f"[INFO] Added {X_continuous_synth.shape[1]} continuous variables from diffusion")
+    elif num_np.shape[1] > 0:
+        # Legacy: continuous from VAE decoder (should be empty when using hybrid approach)
         use_cols = cont_cols[:num_np.shape[1]] if cont_cols else [f"num_{i}" for i in range(num_np.shape[1])]
         columns += use_cols
         parts.append(num_np[:, :len(use_cols)])
+    
     if cat_np.shape[1] > 0:
         use_cols = cat_cols[:cat_np.shape[1]] if cat_cols else [f"cat_{i}" for i in range(cat_np.shape[1])]
         columns += use_cols

@@ -13,6 +13,7 @@ def main():
     p.add_argument("--best_vae_json", default=None, help="JSON with best VAE run (latents_file).")
     p.add_argument("--best_diffusion_json", default=None, help="JSON with best diffusion params.")
     p.add_argument("--latent_npy", default="data/AllSZ_latents_test_run4.npy")
+    p.add_argument("--continuous_npy", default=None, help="Path to continuous variables .npy to concatenate with latents")
     p.add_argument("--parent_dir", default="exp/diffusion_latent_test_run4")
     p.add_argument("--steps", type=int, default=5000)
     p.add_argument("--batch_size", type=int, default=256)
@@ -85,6 +86,7 @@ def main():
     train(
         parent_dir=args.parent_dir,
         latent_npy=args.latent_npy,
+        continuous_npy=args.continuous_npy,
         steps=args.steps,
         lr=args.lr,
         weight_decay=args.weight_decay,

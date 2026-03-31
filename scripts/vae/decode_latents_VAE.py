@@ -88,16 +88,24 @@ def decode_latents(
     if device is None:
         device = "cuda" if torch.cuda.is_available() else "cpu"
 
+    import json
+    config_path = "exp/vae/train_config.json"
+    with open(config_path) as f:
+        cfg = json.load(f)
+    continuous_cols = cfg["continuous_cols"]
+    cat_cols = cfg["cat_cols"]
+    ord_cols = cfg["ord_cols"]
+
     (
-        continuous_cols,
-        cat_cols,
-        ord_cols,
-        cat_cardinalities,
-        ord_cardinalities,
-        meta_row,
-        missing_rates,
-        ord_values,
-    ) = load_metadata_and_cardinalities(processed_path)
+    _,
+    _,
+    _,
+    cat_cardinalities,
+    ord_cardinalities,
+    meta_row,
+    missing_rates,
+    ord_values,
+) = load_metadata_and_cardinalities(processed_path)
     num_missing_rates, cat_missing_rates, ord_missing_rates = missing_rates
 
     latents = np.load(latents_path)

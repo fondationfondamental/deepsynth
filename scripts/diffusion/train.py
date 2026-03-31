@@ -126,13 +126,36 @@ class Trainer:
 
 def _prepare_latent_dataset_dir(latents_path: str, parent_dir: str, seed: int = 0,
                                 val_frac: float = 0.1, test_frac: float = 0.1,
-                                cat_npy: str | None = None, ord_npy: str | None = None) -> str:
-    """Create a dataset folder compatible with make_dataset from latent + cat/ord arrays."""
+                                cat_npy: str | None = None, ord_npy: str | None = None,
+                                continuous_npy: str | None = None) -> str:
+    """Create a dataset folder compatible with make_dataset from latent + cat/ord arrays.
+    
+    If continuous_npy is provided, continuous variables are concatenated with latents
+    so diffusion learns correlations between latent space (cat/ord) and continuous variables.
+    """
     latents = np.load(latents_path)
-    mean = latents.mean(axis=0, keepdims=True)
-    std = latents.std(axis=0, keepdims=True)
-    std = np.where(std < 1e-6, 1.0, std)
-    latents = (latents - mean) / std
+    mean_latent = latents.mean(axis=0, keepdims=True)
+    std_latent = latents.std(axis=0, keepdims=True)
+    std_latent = np.where(std_latent < 1e-6, 1.0, std_latent)
+    latents = (latents - mean_latent) / std_latent
+    
+    # Concatenate continuous variables with latents if provided
+    if continuous_npy is not None:
+        X_continuous = np.load(continuous_npy)
+        if X_continuous.shape[0] != latents.shape[0]:
+            raise ValueError("continuous_npy rows must match latents rows")
+        # Standardize continuous variables
+        mean_cont = X_continuous.mean(axis=0, keepdims=True)
+        std_cont = X_continuous.std(axis=0, keepdims=True)
+        std_cont = np.where(std_cont < 1e-6, 1.0, std_cont)
+        X_continuous = (X_continuous - mean_cont) / std_cont
+        # Concatenate [latents | continuous]
+        latents = np.concatenate([latents, X_continuous], axis=1)
+        n_continuous = X_continuous.shape[1]
+    else:
+        mean_cont = None
+        std_cont = None
+        n_continuous = 0
     X_cat = np.load(cat_npy) if cat_npy is not None else None
     X_ord = np.load(ord_npy) if ord_npy is not None else None
     if X_cat is not None and X_cat.shape[0] != latents.shape[0]:
@@ -157,7 +180,13 @@ def _prepare_latent_dataset_dir(latents_path: str, parent_dir: str, seed: int = 
     np.save(os.path.join(out_dir, "X_num_test.npy"), latents[test_idx])
 
     stats_path = os.path.join(parent_dir, "latent_stats.npz")
-    np.savez(stats_path, mean=mean, std=std)
+    if mean_cont is not None:
+        np.savez(stats_path, 
+                 mean_latent=mean_latent, std_latent=std_latent,
+                 mean_cont=mean_cont, std_cont=std_cont,
+                 n_continuous=n_continuous)
+    else:
+        np.savez(stats_path, mean_latent=mean_latent, std_latent=std_latent, n_continuous=0)
 
     if X_cat is not None or X_ord is not None:
         cat_parts = []
@@ -200,6 +229,7 @@ def train(
     parent_dir,
     real_data_path = 'data/higgs-small',
     latent_npy = None,
+    continuous_npy = None,
     latent_val_frac = 0.1,
     latent_test_frac = 0.1,
     steps = 1000,
@@ -247,6 +277,7 @@ def train(
             seed=seed,
             val_frac=latent_val_frac,
             test_frac=latent_test_frac,
+            continuous_npy=continuous_npy,
         )
     real_data_path = os.path.normpath(real_data_path)
     parent_dir = os.path.normpath(parent_dir)

@@ -16,6 +16,14 @@ catboost_info/
 exp/**/**/results_catboost.json
 exp/**/**/results_mlp.json
 
+# VAE specific outputs
+exp/vae/*.json
+exp/vae/*.npy
+exp/vae/*.pth
+exp/vae/*.csv
+exp/vae/latents/
+data/AllSZ_processed*.csv
+
 configs/
 data/
 junk/

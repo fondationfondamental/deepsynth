@@ -18,7 +18,7 @@ stages:
       - exp/vae/best_vae_config.json
 
   vae_train:
-    cmd: PYTHONPATH=. python scripts/vae/run_training.py --processed_csv data/AllSZ_processed_test.csv --best_config exp/vae/best_vae_config.json --out_prefix exp/vae/vae_model --latents_out exp/vae/AllSZ_latents_run{run}.npy --metrics_csv exp/vae/AllSZ_run_metrics.csv --runs 5
+    cmd: PYTHONPATH=. python scripts/vae/run_training.py --processed_csv data/AllSZ_processed_test.csv --best_config exp/vae/best_vae_config.json --out_prefix exp/vae/vae_model --latents_out exp/vae/AllSZ_latents_run{run}.npy --metrics_csv exp/vae/AllSZ_run_metrics.csv --runs 2
     deps:
       - scripts/vae/run_training.py
       - scripts/vae/vae_tabular.py

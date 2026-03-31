@@ -171,20 +171,49 @@ def sample(
 
     X_gen = np.clip(X_gen, clip_low, clip_high)
     stats_path = os.path.join(parent_dir, "latent_stats.npz")
+    
+    # Check if we have hybrid latent+continuous data
+    n_continuous = 0
     if os.path.exists(stats_path):
         stats = np.load(stats_path)
-        mean = stats.get("mean")
-        std = stats.get("std")
-        if mean is not None and std is not None:
-            if mean.shape[1] == X_gen.shape[1]:
-                X_gen = X_gen * std + mean
-            elif mean.shape[1] == X_gen.shape[1] - 1:
-                X_gen = X_gen.copy()
-                X_gen[:, 1:] = X_gen[:, 1:] * std + mean
-            else:
-                print(
-                    f"[WARNING] latent_stats shape {mean.shape} does not match sampled latents {X_gen.shape}; skipping denorm."
-                )
+        n_continuous = int(stats.get("n_continuous", 0))
+        
+        # Separate denormalization for latents and continuous variables
+        if n_continuous > 0:
+            mean_latent = stats.get("mean_latent")
+            std_latent = stats.get("std_latent")
+            mean_cont = stats.get("mean_cont")
+            std_cont = stats.get("std_cont")
+            
+            n_latent = X_gen.shape[1] - n_continuous
+            X_latent = X_gen[:, :n_latent]
+            X_continuous = X_gen[:, n_latent:]
+            
+            # Denormalize latents
+            if mean_latent is not None and std_latent is not None:
+                X_latent = X_latent * std_latent + mean_latent
+            
+            # Denormalize continuous variables
+            if mean_cont is not None and std_cont is not None:
+                X_continuous = X_continuous * std_cont + mean_cont
+            
+            # Recombine
+            X_gen = np.concatenate([X_latent, X_continuous], axis=1)
+            print(f"[INFO] Separated and denormalized: {n_latent} latent dims + {n_continuous} continuous vars")
+        else:
+            # Legacy path: no continuous variables
+            mean = stats.get("mean_latent", stats.get("mean"))
+            std = stats.get("std_latent", stats.get("std"))
+            if mean is not None and std is not None:
+                if mean.shape[1] == X_gen.shape[1]:
+                    X_gen = X_gen * std + mean
+                elif mean.shape[1] == X_gen.shape[1] - 1:
+                    X_gen = X_gen.copy()
+                    X_gen[:, 1:] = X_gen[:, 1:] * std + mean
+                else:
+                    print(
+                        f"[WARNING] latent_stats shape {mean.shape} does not match sampled latents {X_gen.shape}; skipping denorm."
+                    )
     else:
         print("[WARNING] latent_stats.npz not found; keeping normalized latents after clipping.")
 

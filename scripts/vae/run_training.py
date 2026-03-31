@@ -36,7 +36,8 @@ def load_preprocessed_data(filename):
 
 df_processed, metadata = load_preprocessed_data("data/AllSZ_processed_test.csv")
 
-continuous_cols = metadata[metadata == "continue"].index.tolist()
+#continuous_cols = metadata[metadata == "continue"].index.tolist()
+continuous_cols = []
 cat_cols = metadata[metadata == "cat"].index.tolist()
 ord_cols = metadata[metadata == "ord"].index.tolist()
 time_cols = metadata[metadata == "heure"].index.tolist()
@@ -51,7 +52,6 @@ X_cat = df_processed[cat_cols].to_numpy(dtype=np.int64) if cat_cols else np.empt
 X_ord = df_processed[ord_cols].to_numpy(dtype=np.int64) if ord_cols else np.empty((len(df_processed), 0), dtype=np.int64)
 
 def get_cardinalities(X):
-    """Calcule les cardinalités pour chaque colonne (max + 1 pour gérer les valeurs -1)"""
     if X.shape[1] == 0:
         return []
     return [int(np.max(X[:, col][X[:, col] != -1]) + 1) if np.any(X[:, col] != -1) else 0 for col in range(X.shape[1])]
@@ -73,20 +73,27 @@ def set_seed(seed):
         torch.cuda.manual_seed_all(seed)
 
 
-best_cfg = dict(
-    batch_size=128,
-    epochs=60,
-    z_dim=64,
-    beta_init=0.1,
-    beta_min=0.0,
-    beta_max=0.5,
-    target_kld=3.0,
-    Kp=0.05,
-    Ki=0.001,
-    emb_dim=4,
-    hidden_dim=128,
-    nhead=8,
-)
+import json
+try:
+    with open("exp/vae/best_vae_config.json", "r") as f:
+        best_cfg = json.load(f)
+    print(f"Configuration chargée depuis best_vae_config.json: {best_cfg}")
+except FileNotFoundError:
+    print("best_vae_config.json non trouvé, utilisation de la configuration par défaut")
+    best_cfg = {
+        "batch_size": 128,
+        "epochs": 60,
+        "z_dim": 64,
+        "beta_init": 0.1,
+        "beta_min": 0.0,
+        "beta_max": 0.5,
+        "target_kld": 3.0,
+        "Kp": 0.05,
+        "Ki": 0.001,
+        "emb_dim": 4,
+        "hidden_dim": 128,
+        "nhead": 8,
+    }
 
 metrics_rows = []
 for run_idx in range(3):
@@ -169,7 +176,7 @@ for run_idx in range(3):
 
     beta_ok = True
     if beta_final is not None:
-        if beta_final <= 0.001 or beta_final >= 0.49:
+        if beta_final <= 0.001 or beta_final >= best_cfg["beta_max"]:
             beta_ok = False
             print(f"Run {run_idx + 1}: beta={beta_final:.6f} HORS LIMITES - exclusion")
         else:
@@ -187,6 +194,16 @@ for run_idx in range(3):
         **metrics,
     })
 
+import json
+os.makedirs("exp/vae", exist_ok=True)
+config = {
+    "continuous_cols": continuous_cols,
+    "cat_cols": cat_cols,
+    "ord_cols": ord_cols,
+}
+with open("exp/vae/train_config.json", "w") as f:
+    json.dump(config, f)
+
 metrics_df = pd.DataFrame(metrics_rows)
 metrics_df.to_csv("exp/vae/AllSZ_run_metrics.csv", index=False)
 
@@ -198,7 +215,7 @@ valid_runs = metrics_df[metrics_df['beta_ok'] == True]
 
 if len(valid_runs) == 0:
     print("Aucun run avec beta acceptable trouvé")
-    print("Tous les runs ont beta <= 0.001 ou beta >= 0.49")
+    print("Tous les runs ont beta <= 0.001 ou beta >= beta_max")
     print("Essaye d'ajuster les paramètres Kp, Ki ou les limites beta")
 else:
     print(f"{len(valid_runs)} run(s) valides trouvés sur {len(metrics_df)} total")
@@ -221,4 +238,3 @@ else:
             print(f"   Run {run['run']}: beta={run['beta_final']:.6f}")
 
 print("\n" + "="*60)
-

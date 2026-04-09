@@ -36,6 +36,15 @@ heure_cols = metadata[metadata == "heure"].index.tolist()
 
 # continuous variables
 def clean_continuous(series):
+    """
+    Clean continuous variables by replacing "Ne sais pas" with NaN and converting special characters.
+
+    Args:
+        series: pd.Series containing continuous data
+
+    Returns:
+        pd.Series with cleaned data
+    """
     series = series.replace("Ne sais pas", np.nan)
 
     def convert_special(val):

@@ -14,11 +14,12 @@ import torch
 import os
 import numpy as np
 import zero
-from tab_ddpm.gaussian_multinomial_diffusion import GaussianMultinomialDiffusion
+from tab_ddpm.gaussian_multinomial_diffsuion import GaussianMultinomialDiffusion
 from scripts.utils.utils_train import get_model, make_dataset, update_ema
 import lib
 import json
 import pandas as pd
+
 
 class Trainer:
     """Small training loop wrapper for the diffusion model.
@@ -27,7 +28,15 @@ class Trainer:
     optimization, EMA updates, and loss logging.
     """
 
-    def __init__(self, diffusion, train_iter, lr, weight_decay, steps, device=torch.device('cuda:1')):
+    def __init__(
+        self,
+        diffusion,
+        train_iter,
+        lr,
+        weight_decay,
+        steps,
+        device=torch.device("cuda:1"),
+    ):
         """Initialize the trainer.
 
         Args:
@@ -46,14 +55,16 @@ class Trainer:
         self.train_iter = train_iter
         self.steps = steps
         self.init_lr = lr
-        self.optimizer = torch.optim.AdamW(self.diffusion.parameters(), lr=lr, weight_decay=weight_decay)
+        self.optimizer = torch.optim.AdamW(
+            self.diffusion.parameters(), lr=lr, weight_decay=weight_decay
+        )
         self.device = device
-        self.loss_history = pd.DataFrame(columns=['step', 'mloss', 'gloss', 'loss'])
+        self.loss_history = pd.DataFrame(columns=["step", "mloss", "gloss", "loss"])
         self.log_every = 100
         self.print_every = 500
         self.ema_every = 1000
 
-# diminue le learning rate au fil des itérations
+    # diminue le learning rate au fil des itérations
     def _anneal_lr(self, step):
         """Anneal the learning rate.
 
@@ -65,7 +76,7 @@ class Trainer:
         for param_group in self.optimizer.param_groups:
             param_group["lr"] = lr
 
-# bruite + essaie de reconstruire les données + calcul erreur + corrige modèle
+    # bruite + essaie de reconstruire les données + calcul erreur + corrige modèle
     def _run_step(self, x, out_dict):
         """Run a single optimization step.
 
@@ -89,7 +100,7 @@ class Trainer:
 
         return loss_multi, loss_gauss
 
-# boucle d'entraînement
+    # boucle d'entraînement
     def run_loop(self):
         """Run the training loop."""
         step = 0
@@ -99,7 +110,7 @@ class Trainer:
         curr_count = 0
         while step < self.steps:
             x, out_dict = next(self.train_iter)
-            out_dict = {'y': out_dict}
+            out_dict = {"y": out_dict}
             batch_loss_multi, batch_loss_gauss = self._run_step(x, out_dict)
 
             self._anneal_lr(step)
@@ -112,24 +123,39 @@ class Trainer:
                 mloss = np.around(curr_loss_multi / curr_count, 4)
                 gloss = np.around(curr_loss_gauss / curr_count, 4)
                 if (step + 1) % self.print_every == 0:
-                    print(f'Step {(step + 1)}/{self.steps} MLoss: {mloss} GLoss: {gloss} Sum: {mloss + gloss}')
-                self.loss_history.loc[len(self.loss_history)] =[step + 1, mloss, gloss, mloss + gloss]
+                    print(
+                        f"Step {(step + 1)}/{self.steps} MLoss: {mloss} GLoss: {gloss} Sum: {mloss + gloss}"
+                    )
+                self.loss_history.loc[len(self.loss_history)] = [
+                    step + 1,
+                    mloss,
+                    gloss,
+                    mloss + gloss,
+                ]
                 curr_count = 0
                 curr_loss_gauss = 0.0
                 curr_loss_multi = 0.0
 
-        # moyenne glissante des poids
-            update_ema(self.ema_model.parameters(), self.diffusion._denoise_fn.parameters())
+            # moyenne glissante des poids
+            update_ema(
+                self.ema_model.parameters(), self.diffusion._denoise_fn.parameters()
+            )
 
             step += 1
 
 
-def _prepare_latent_dataset_dir(latents_path: str, parent_dir: str, seed: int = 0,
-                                val_frac: float = 0.1, test_frac: float = 0.1,
-                                cat_npy: str | None = None, ord_npy: str | None = None,
-                                continuous_npy: str | None = None) -> str:
+def _prepare_latent_dataset_dir(
+    latents_path: str,
+    parent_dir: str,
+    seed: int = 0,
+    val_frac: float = 0.1,
+    test_frac: float = 0.1,
+    cat_npy: str | None = None,
+    ord_npy: str | None = None,
+    continuous_npy: str | None = None,
+) -> str:
     """Create a dataset folder compatible with make_dataset from latent + cat/ord arrays.
-    
+
     If continuous_npy is provided, continuous variables are concatenated with latents
     so diffusion learns correlations between latent space (cat/ord) and continuous variables.
     """
@@ -138,7 +164,7 @@ def _prepare_latent_dataset_dir(latents_path: str, parent_dir: str, seed: int = 
     std_latent = latents.std(axis=0, keepdims=True)
     std_latent = np.where(std_latent < 1e-6, 1.0, std_latent)
     latents = (latents - mean_latent) / std_latent
-    
+
     # Concatenate continuous variables with latents if provided
     if continuous_npy is not None:
         X_continuous = np.load(continuous_npy)
@@ -169,8 +195,8 @@ def _prepare_latent_dataset_dir(latents_path: str, parent_dir: str, seed: int = 
     n_val = int(n * val_frac)
     n_train = n - n_val - n_test
     train_idx = perm[:n_train]
-    val_idx = perm[n_train:n_train + n_val]
-    test_idx = perm[n_train + n_val:]
+    val_idx = perm[n_train : n_train + n_val]
+    test_idx = perm[n_train + n_val :]
 
     out_dir = os.path.join(parent_dir, "vae_latents_dataset")
     os.makedirs(out_dir, exist_ok=True)
@@ -181,12 +207,18 @@ def _prepare_latent_dataset_dir(latents_path: str, parent_dir: str, seed: int = 
 
     stats_path = os.path.join(parent_dir, "latent_stats.npz")
     if mean_cont is not None:
-        np.savez(stats_path, 
-                 mean_latent=mean_latent, std_latent=std_latent,
-                 mean_cont=mean_cont, std_cont=std_cont,
-                 n_continuous=n_continuous)
+        np.savez(
+            stats_path,
+            mean_latent=mean_latent,
+            std_latent=std_latent,
+            mean_cont=mean_cont,
+            std_cont=std_cont,
+            n_continuous=n_continuous,
+        )
     else:
-        np.savez(stats_path, mean_latent=mean_latent, std_latent=std_latent, n_continuous=0)
+        np.savez(
+            stats_path, mean_latent=mean_latent, std_latent=std_latent, n_continuous=0
+        )
 
     if X_cat is not None or X_ord is not None:
         cat_parts = []
@@ -194,7 +226,9 @@ def _prepare_latent_dataset_dir(latents_path: str, parent_dir: str, seed: int = 
             cat_parts.append(X_cat.astype(np.int64, copy=False))
         if X_ord is not None:
             cat_parts.append(X_ord.astype(np.int64, copy=False))
-        X_cat_all = np.concatenate(cat_parts, axis=1) if len(cat_parts) > 1 else cat_parts[0]
+        X_cat_all = (
+            np.concatenate(cat_parts, axis=1) if len(cat_parts) > 1 else cat_parts[0]
+        )
         np.save(os.path.join(out_dir, "X_cat_train.npy"), X_cat_all[train_idx])
         np.save(os.path.join(out_dir, "X_cat_val.npy"), X_cat_all[val_idx])
         np.save(os.path.join(out_dir, "X_cat_test.npy"), X_cat_all[test_idx])
@@ -225,27 +259,28 @@ def _prepare_latent_dataset_dir(latents_path: str, parent_dir: str, seed: int = 
 
     return out_dir
 
+
 def train(
     parent_dir,
-    real_data_path = 'data/higgs-small',
-    latent_npy = None,
-    continuous_npy = None,
-    latent_val_frac = 0.1,
-    latent_test_frac = 0.1,
-    steps = 1000,
-    lr = 0.002,
-    weight_decay = 1e-4,
-    batch_size = 1024,
-    model_type = 'mlp',
-    model_params = None,
-    num_timesteps = 1000,
-    gaussian_loss_type = 'mse',
-    scheduler = 'cosine',
-    T_dict = None,
-    num_numerical_features = 0,
-    device = torch.device('cuda:1'),
-    seed = 0,
-    change_val = False
+    real_data_path="data/higgs-small",
+    latent_npy=None,
+    continuous_npy=None,
+    latent_val_frac=0.1,
+    latent_test_frac=0.1,
+    steps=1000,
+    lr=0.002,
+    weight_decay=1e-4,
+    batch_size=1024,
+    model_type="mlp",
+    model_params=None,
+    num_timesteps=1000,
+    gaussian_loss_type="mse",
+    scheduler="cosine",
+    T_dict=None,
+    num_numerical_features=0,
+    device=torch.device("cuda:1"),
+    seed=0,
+    change_val=False,
 ) -> None:
     """Train a diffusion model and write checkpoints/losses under `parent_dir`.
 
@@ -289,34 +324,36 @@ def train(
     dataset = make_dataset(
         real_data_path,
         T,
-        num_classes=model_params['num_classes'],
-        is_y_cond=model_params['is_y_cond'],
-        change_val=change_val
+        num_classes=model_params["num_classes"],
+        is_y_cond=model_params["is_y_cond"],
+        change_val=change_val,
     )
 
-    K = np.array(dataset.get_category_sizes('train'))
-    if len(K) == 0 or T_dict['cat_encoding'] == 'one-hot':
+    K = np.array(dataset.get_category_sizes("train"))
+    if len(K) == 0 or T_dict["cat_encoding"] == "one-hot":
         K = np.array([0])
     print(K)
 
-    num_numerical_features = dataset.X_num['train'].shape[1] if dataset.X_num is not None else 0
+    num_numerical_features = (
+        dataset.X_num["train"].shape[1] if dataset.X_num is not None else 0
+    )
     d_in = np.sum(K) + num_numerical_features
-    model_params['d_in'] = d_in
+    model_params["d_in"] = d_in
     print(d_in)
-    
+
     print(model_params)
     model = get_model(
         model_type,
         model_params,
         num_numerical_features,
-        category_sizes=dataset.get_category_sizes('train')
+        category_sizes=dataset.get_category_sizes("train"),
     )
     model.to(device)
 
     # train_loader = lib.prepare_beton_loader(dataset, split='train', batch_size=batch_size)
-    train_loader = lib.prepare_fast_dataloader(dataset, split='train', batch_size=batch_size)
-
-
+    train_loader = lib.prepare_fast_dataloader(
+        dataset, split="train", batch_size=batch_size
+    )
 
     diffusion = GaussianMultinomialDiffusion(
         num_classes=K,
@@ -325,7 +362,7 @@ def train(
         gaussian_loss_type=gaussian_loss_type,
         num_timesteps=num_timesteps,
         scheduler=scheduler,
-        device=device
+        device=device,
     )
     diffusion.to(device)
     diffusion.train()
@@ -336,10 +373,10 @@ def train(
         lr=lr,
         weight_decay=weight_decay,
         steps=steps,
-        device=device
+        device=device,
     )
     trainer.run_loop()
 
-    trainer.loss_history.to_csv(os.path.join(parent_dir, 'loss.csv'), index=False)
-    torch.save(diffusion._denoise_fn.state_dict(), os.path.join(parent_dir, 'model.pt'))
-    torch.save(trainer.ema_model.state_dict(), os.path.join(parent_dir, 'model_ema.pt'))
+    trainer.loss_history.to_csv(os.path.join(parent_dir, "loss.csv"), index=False)
+    torch.save(diffusion._denoise_fn.state_dict(), os.path.join(parent_dir, "model.pt"))
+    torch.save(trainer.ema_model.state_dict(), os.path.join(parent_dir, "model_ema.pt"))

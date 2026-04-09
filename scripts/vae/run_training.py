@@ -1,69 +1,151 @@
-import csv
-from functools import reduce
+"""scripts/vae/run_training.py
+
+Train a TabVAE on preprocessed tabular data, run it N times with different
+seeds, evaluate each run, and select the best one based on a composite score.
+
+Pipeline:
+    CSV  →  load_preprocessed_data()
+         →  train_vae()  (repeated N times)
+         →  evaluate_model()
+         →  encode_dataset_and_save()
+         →  select_best_run()
+         →  exp/vae/latents/AllSZ_latents_run<k>.npy
+
+Output files:
+    exp/vae/AllSZ_run_metrics.csv   Per-run metrics + config.
+    exp/vae/train_config.json       Column lists used during training.
+    exp/vae/latents/*.npy           Latent vectors for each run.
+"""
+
+import json
 import os
 import sys
 import numpy as np
 import pandas as pd
 import torch
-import random
-from sklearn.preprocessing import LabelEncoder
-from torch.utils.data import DataLoader, random_split
+import re
+from io import StringIO
 
 from vae_tabular import encode_dataset_and_save, train_vae
 from phased_search import evaluate_model
 
+# ---------------------------------------------------------------------------
+# Data loading
+# ---------------------------------------------------------------------------
+
 
 def load_preprocessed_data(filename):
-    """Charge un fichier CSV pré-traité avec metadata"""
-    df = pd.read_csv(filename, header=None, sep=",", low_memory=False, encoding="utf-8-sig")
-    
+    """Load and parse a preprocessed CSV file with a two-row header.
+
+    The file format is expected to be:
+        Row 0 : column names
+        Row 1 : metadata type per column ("continue", "cat" or "ord")
+        Row 2+: real data
+
+    Continuous columns -> float32
+    Categorical and ordinal columns -> int64
+    Unknown / unparseable values become NaN (float).
+
+    Args:
+        filename (str): Path to the preprocessed CSV file.
+
+    Returns:
+        df_data (pd.DataFrame): Data rows with typed columns.
+        metadata_row (pd.Series): Mapping from column name to its type tag.
+    """
+    df = pd.read_csv(
+        filename, header=None, sep=",", low_memory=False, encoding="utf-8-sig"
+    )
+
     column_names = df.iloc[0].astype(str).str.strip()
-    
+
     metadata_row = df.iloc[1].astype(str).str.strip()
     metadata_row.index = column_names
-    
+
     df_data = df.iloc[2:].copy()
     df_data.columns = column_names
-    
+
     for col in df_data.columns:
         metadata_type = metadata_row[col]
         if metadata_type == "continue":
-            df_data[col] = pd.to_numeric(df_data[col], errors="coerce").astype(np.float32)
+            df_data[col] = pd.to_numeric(df_data[col], errors="coerce").astype(
+                np.float32
+            )
         elif metadata_type in ["cat", "ord"]:
             df_data[col] = pd.to_numeric(df_data[col], errors="coerce").astype(np.int64)
-    
+
     return df_data, metadata_row
 
-df_processed, metadata = load_preprocessed_data("data/AllSZ_processed_test.csv")
 
-#continuous_cols = metadata[metadata == "continue"].index.tolist()
+# ---------------------------------------------------------------------------
+# Dataset preparation
+# ---------------------------------------------------------------------------
+
+df_processed, metadata = load_preprocessed_data("data/AllSZ_processed_test2.csv")
+
+# Continuous columns are disabled for this experiment (kept as an empty list).
+# To re-enable them, uncomment the first assignment.
+
+# continuous_cols = metadata[metadata == "continue"].index.tolist()
 continuous_cols = []
 cat_cols = metadata[metadata == "cat"].index.tolist()
 ord_cols = metadata[metadata == "ord"].index.tolist()
-time_cols = metadata[metadata == "heure"].index.tolist()
 
+# Remove the patient identifier from every feature group so it is never
+# passed as a training feature
 continuous_cols = [col for col in continuous_cols if col != "usubjid"]
 cat_cols = [col for col in cat_cols if col != "usubjid"]
 ord_cols = [col for col in ord_cols if col != "usubjid"]
-time_cols = [col for col in time_cols if col != "usubjid"]
 
-X_num = df_processed[continuous_cols].to_numpy(dtype=np.float32) if continuous_cols else np.empty((len(df_processed), 0), dtype=np.float32)
-X_cat = df_processed[cat_cols].to_numpy(dtype=np.int64) if cat_cols else np.empty((len(df_processed), 0), dtype=np.int64)
-X_ord = df_processed[ord_cols].to_numpy(dtype=np.int64) if ord_cols else np.empty((len(df_processed), 0), dtype=np.int64)
+# Build numpy arrays for each feature type
+X_num = (
+    df_processed[continuous_cols].to_numpy(dtype=np.float32)
+    if continuous_cols
+    else np.empty((len(df_processed), 0), dtype=np.float32)
+)
+X_cat = (
+    df_processed[cat_cols].to_numpy(dtype=np.int64)
+    if cat_cols
+    else np.empty((len(df_processed), 0), dtype=np.int64)
+)
+X_ord = (
+    df_processed[ord_cols].to_numpy(dtype=np.int64)
+    if ord_cols
+    else np.empty((len(df_processed), 0), dtype=np.int64)
+)
+
+# ---------------------------------------------------------------------------
+# Cardinality helpers
+# ---------------------------------------------------------------------------
+
 
 def get_cardinalities(X):
+    """Compute the number of unique categories for each column in X.
+
+    Missing values are encoded as -1 and excluded from the count.
+
+    Args:
+        X (np.ndarray): Integer array of shape (n_samples, n_features).
+
+    Returns:
+        list[int]: Cardinality for each column. Empty list if X has no columns.
+    """
     if X.shape[1] == 0:
         return []
-    return [int(np.max(X[:, col][X[:, col] != -1]) + 1) if np.any(X[:, col] != -1) else 0 for col in range(X.shape[1])]
+    return [
+        int(np.max(X[:, col][X[:, col] != -1]) + 1) if np.any(X[:, col] != -1) else 0
+        for col in range(X.shape[1])
+    ]
 
+
+# Cardinalities are required by the embedding layers inside the VAE
 cat_cardinalities = get_cardinalities(X_cat)
 ord_cardinalities = get_cardinalities(X_ord)
 
-print(f"Données chargées: {len(df_processed)} patients")
-print(f"Variables continues: {len(continuous_cols)}")
-print(f"Variables catégorielles: {len(cat_cols)}")
-print(f"Variables ordinales: {len(ord_cols)}")
-
+print(f"Dataset loaded: {len(df_processed)} patients")
+print(f"Continuous variables: {len(continuous_cols)}")
+print(f"Categorical variables: {len(cat_cols)}")
+print(f"Ordinal variables: {len(ord_cols)}")
 
 
 def set_seed(seed):
@@ -73,53 +155,68 @@ def set_seed(seed):
         torch.cuda.manual_seed_all(seed)
 
 
-import json
+# ---------------------------------------------------------------------------
+# Hyperparameter configuration
+# ---------------------------------------------------------------------------
+
+# Try to load the best configuration found by a previous hyperparameter search.
+# If none exists, fall back to sensible defaults so the script can still run.
 try:
     with open("exp/vae/best_vae_config.json", "r") as f:
         best_cfg = json.load(f)
-    print(f"Configuration chargée depuis best_vae_config.json: {best_cfg}")
+    print(f"Configuration loaded from best_vae_config.json: {best_cfg}")
 except FileNotFoundError:
-    print("best_vae_config.json non trouvé, utilisation de la configuration par défaut")
+    print("best_vae_config.json not found, using default configuration")
     best_cfg = {
         "batch_size": 128,
+        "batch_size": 128,
         "epochs": 60,
-        "z_dim": 64,
-        "beta_init": 0.1,
-        "beta_min": 0.0,
-        "beta_max": 0.5,
-        "target_kld": 3.0,
-        "Kp": 0.05,
-        "Ki": 0.001,
-        "emb_dim": 4,
-        "hidden_dim": 128,
-        "nhead": 8,
+        "z_dim": 64,  # dimensionality of the latent space
+        "beta_init": 0.1,  # initial KL weight (β-VAE style)
+        "beta_min": 0.0,  # lower bound for the adaptive β controller
+        "beta_max": 0.5,  # upper bound for the adaptive β controller
+        "target_kld": 3.0,  # target KL divergence for the PI controller
+        "Kp": 0.05,  # proportional gain of the β PI controller
+        "Ki": 0.001,  # integral gain of the β PI controller
+        "emb_dim": 4,  # embedding dimension for categorical inputs
+        "hidden_dim": 128,  # width of the transformer / MLP hidden layers
+        "nhead": 8,  # number of attention heads in the transformer
     }
+
+# ---------------------------------------------------------------------------
+# Multi-run training loop
+# ---------------------------------------------------------------------------
 
 metrics_rows = []
 for run_idx in range(3):
     seed = 42 + run_idx
     set_seed(seed)
 
-    from io import StringIO
-    
     class OutputCapture:
+        """Tee stdout to both the terminal and an in-memory buffer.
+
+        This allows us to let training progress messages appear while also
+        being able to extract the final beta value from training log lines.
+        """
+
         def __init__(self):
             self.original_stdout = sys.stdout
             self.captured_output = StringIO()
-            
+
         def write(self, text):
             self.original_stdout.write(text)
             self.original_stdout.flush()
             self.captured_output.write(text)
-            
+
         def flush(self):
             self.original_stdout.flush()
             self.captured_output.flush()
-    
+
     output_capture = OutputCapture()
     sys.stdout = output_capture
-    
+
     try:
+        # Train the VAE for this run; the model is returned for evaluation
         model = train_vae(
             X_num=X_num,
             X_cat=X_cat,
@@ -140,17 +237,26 @@ for run_idx in range(3):
             nhead=best_cfg["nhead"],
         )
     finally:
+        # Always restore stdout even if training raises an exception
         sys.stdout = output_capture.original_stdout
-    
-    import re
+
+    # ------------------------------------------------------------------
+    # Parse the final beta value from the captured training logs.
+    # ------------------------------------------------------------------
     beta_final = None
-    output_lines = output_capture.captured_output.getvalue().split('\n')
+    output_lines = output_capture.captured_output.getvalue().split("\n")
     for line in reversed(output_lines):
-        if 'beta=' in line and 'Epoch' in line:
-            match = re.search(r'beta=(\d+\.\d+)', line)
+        if "beta=" in line and "Epoch" in line:
+            match = re.search(r"beta=(\d+\.\d+)", line)
             if match:
                 beta_final = float(match.group(1))
                 break
+
+    # ------------------------------------------------------------------
+    # Model evaluation
+    # Compute a composite quality score + diagnostic metrics
+    # (KLD, latent variance, independence, dead dimensions, …).
+    # ------------------------------------------------------------------
 
     metrics = evaluate_model(
         model=model,
@@ -164,6 +270,10 @@ for run_idx in range(3):
         device="cuda" if torch.cuda.is_available() else "cpu",
     )
 
+    # ------------------------------------------------------------------
+    # Save the latent representations
+    # ------------------------------------------------------------------
+
     out_file = f"exp/vae/latents/AllSZ_latents_run{run_idx + 1}.npy"
     os.makedirs(os.path.dirname(out_file), exist_ok=True)
     encode_dataset_and_save(
@@ -173,6 +283,11 @@ for run_idx in range(3):
         X_ord=X_ord,
         out_file=out_file,
     )
+
+    # ----------------------------------------------------------------------
+    # beta validity check
+    # A well-converged run should have beta strictly between 0 and beta_max.
+    # ----------------------------------------------------------------------
 
     beta_ok = True
     if beta_final is not None:
@@ -184,17 +299,19 @@ for run_idx in range(3):
     else:
         print(f"Run {run_idx + 1}: beta inconnu")
 
-    metrics_rows.append({
-        "run": run_idx + 1,
-        "seed": seed,
-        "latents_file": out_file,
-        "beta_final": beta_final,
-        "beta_ok": beta_ok,
-        **best_cfg,
-        **metrics,
-    })
+    metrics_rows.append(
+        {
+            "run": run_idx + 1,
+            "seed": seed,
+            "latents_file": out_file,
+            "beta_final": beta_final,
+            "beta_ok": beta_ok,
+            **best_cfg,
+            **metrics,
+        }
+    )
 
-import json
+
 os.makedirs("exp/vae", exist_ok=True)
 config = {
     "continuous_cols": continuous_cols,
@@ -207,22 +324,26 @@ with open("exp/vae/train_config.json", "w") as f:
 metrics_df = pd.DataFrame(metrics_rows)
 metrics_df.to_csv("exp/vae/AllSZ_run_metrics.csv", index=False)
 
-print("\n" + "="*60)
-print("SÉLECTION DU MEILLEUR RUN")
-print("="*60)
 
-valid_runs = metrics_df[metrics_df['beta_ok'] == True]
+# ---------------------------------------------------------------------------
+# Best run selection
+# ---------------------------------------------------------------------------
+
+print("\n" + "=" * 60)
+print("BEST RUN SELECTION")
+print("=" * 60)
+
+valid_runs = metrics_df[metrics_df["beta_ok"] == True]
 
 if len(valid_runs) == 0:
-    print("Aucun run avec beta acceptable trouvé")
-    print("Tous les runs ont beta <= 0.001 ou beta >= beta_max")
-    print("Essaye d'ajuster les paramètres Kp, Ki ou les limites beta")
+    print("No valid runs found - all runs have beta outside acceptable range")
+    print("All runs have beta <= 0.001 or beta >= beta_max")
 else:
-    print(f"{len(valid_runs)} run(s) valides trouvés sur {len(metrics_df)} total")
-    
-    best_run = valid_runs.loc[valid_runs['score'].idxmin()]
-    
-    print(f"MEILLEUR RUN SÉLECTIONNÉ:")
+    print(f"{len(valid_runs)} valid run(s) found out of {len(metrics_df)} total")
+
+    best_run = valid_runs.loc[valid_runs["score"].idxmin()]
+
+    print(f"BEST RUN SELECTED:")
     print(f"Run {best_run['run']} (seed {best_run['seed']})")
     print(f"Score: {best_run['score']:.4f}")
     print(f"Beta final: {best_run['beta_final']:.6f}")
@@ -230,11 +351,11 @@ else:
     print(f"Latent variance: {best_run['latent_var']:.4f}")
     print(f"Latent independence: {best_run['latent_indep']:.4f}")
     print(f"Dead dims: {int(best_run['dead_dims'])}")
-    
-    excluded_runs = metrics_df[metrics_df['beta_ok'] == False]
+
+    excluded_runs = metrics_df[metrics_df["beta_ok"] == False]
     if len(excluded_runs) > 0:
-        print(f"\n RUNS EXCLUS (beta hors limites):")
+        print(f"\n EXCLUDED RUNS (beta out of bounds):")
         for _, run in excluded_runs.iterrows():
             print(f"   Run {run['run']}: beta={run['beta_final']:.6f}")
 
-print("\n" + "="*60)
+print("\n" + "=" * 60)

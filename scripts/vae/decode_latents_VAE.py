@@ -1,14 +1,48 @@
+"""scripts/vae/decode_latents_VAE.py
+
+Decode latent vectors back to tabular data using a trained TabVAE.
+
+Pipeline:
+    .pth checkpoint + .npy latents + processed CSV
+        → TabVAE.decode()
+        → post-process predictions (argmax, mask NaN)
+        → output CSV  (same format as the input: metadata row + data rows)
+"""
+
 import argparse
 import os
-
+import json
 import numpy as np
 import pandas as pd
 import torch
 
 from vae_tabular import TabVAE
 
+# ---------------------------------------------------------------------------
+# 1. Metadata and cardinality extraction
+# ---------------------------------------------------------------------------
+
 
 def load_metadata_and_cardinalities(processed_path):
+    """Parse a preprocessed CSV to recover column types and category counts.
+
+    Args:
+        processed_path (str): Path to the preprocessed CSV file.
+
+    Returns:
+        tuple:
+            continuous_cols (list[str])      : Names of continuous columns.
+            cat_cols (list[str])             : Names of categorical columns.
+            ord_cols (list[str])             : Names of ordinal columns.
+            cat_cardinalities (list[int])    : Number of classes per cat. col.
+            ord_cardinalities (list[int])    : Number of levels per ord. col.
+            meta_row (pd.Series)             : Type tag per column (indexed by column name).
+            missing_rates (tuple[float,...]) : Placeholder (all zeros) for num / cat / ord missing rates.
+            ord_values (list[np.ndarray])    : Unique observed values per ord colums.
+
+    Raises:
+        ValueError: If the dataset is empty after reading.
+    """
     df = pd.read_csv(processed_path, sep=",", low_memory=False, encoding="utf-8-sig")
     if df.empty:
         raise ValueError(f"Processed dataset is empty: {processed_path}")
@@ -36,7 +70,13 @@ def load_metadata_and_cardinalities(processed_path):
     cat_cardinalities = infer_cardinalities(cat_cols)
     ord_cardinalities = infer_cardinalities(ord_cols)
 
-    X_num = data[continuous_cols].apply(pd.to_numeric, errors="coerce").to_numpy(dtype=np.float32) if continuous_cols else None
+    X_num = (
+        data[continuous_cols]
+        .apply(pd.to_numeric, errors="coerce")
+        .to_numpy(dtype=np.float32)
+        if continuous_cols
+        else None
+    )
     X_cat = None
     if cat_cols:
         X_cat = data[cat_cols].apply(pd.to_numeric, errors="coerce")
@@ -64,7 +104,18 @@ def load_metadata_and_cardinalities(processed_path):
     )
 
 
+# ---------------------------------------------------------------------------
+# 2. Safe checkpoint loading
+# ---------------------------------------------------------------------------
+
+
 def load_state_dict_safe(model: torch.nn.Module, state: dict) -> None:
+    """Load a checkpoint while skipping shape-mismatched keys.
+
+    Args:
+        model (torch.nn.Module): The model to load weights into.
+        state (dict): Raw state dict loaded from a .pth file.
+    """
     model_state = model.state_dict()
     filtered = {}
     for key, value in state.items():
@@ -72,7 +123,14 @@ def load_state_dict_safe(model: torch.nn.Module, state: dict) -> None:
             filtered[key] = value
     missing, unexpected = model.load_state_dict(filtered, strict=False)
     if missing or unexpected:
-        print(f"Warning: checkpoint load mismatch. Missing={missing}, unexpected={unexpected}")
+        print(
+            f"Warning: checkpoint load mismatch. Missing={missing}, unexpected={unexpected}"
+        )
+
+
+# ---------------------------------------------------------------------------
+# 3. Core decoding pipeline
+# ---------------------------------------------------------------------------
 
 
 def decode_latents(
@@ -85,10 +143,40 @@ def decode_latents(
     emb_dim=3,
     device=None,
 ):
+    """Decode a .npy latents file back to a tabular CSV using a trained TabVAE.
+
+    Steps:
+        1. Load column configuration from exp/vae/train_config.json.
+        2. Parse the processed CSV to recover cardinalities and metadata.
+        3. Load the latent vectors from the .npy file.
+        4. Infer model hyperparameters (hidden_dim, emb_dim, z_dim) from the
+           checkpoint so the architecture matches exactly.
+        5. Run TabVAE.decode_from_latent() on the full latent matrix.
+        6. Post-process each modality:
+              - Numeric  : apply stochastic mask (missing → NaN).
+              - Cat/Ord  : argmax over logits; sentinel or masked → -1.
+        7. Reassemble a DataFrame with the same column order as the input and
+           prepend the type-metadata row before saving.
+
+    Args:
+        checkpoint_path (str) : Path to the .pth model checkpoint.
+        latents_path (str)    : Path to the .npy latent vectors (N, z_dim).
+        processed_path (str)  : Path to the preprocessed CSV (for metadata).
+        output_csv (str)      : Destination path for the decoded CSV.
+        hidden_dim (int)      : Fallback hidden dimension (overridden by
+                                checkpoint introspection when possible).
+        nhead (int)           : Number of transformer attention heads.
+        emb_dim (int)         : Fallback embedding dimension (overridden by
+                                checkpoint introspection when possible).
+        device (str | None)   : Torch device; auto-detected when None.
+    """
     if device is None:
         device = "cuda" if torch.cuda.is_available() else "cpu"
 
-    import json
+    # Step 1: load the column lists saved at training time
+    # Using train_config.json guarantees that the column order here matches
+    # the order seen by the encoder during training.
+
     config_path = "exp/vae/train_config.json"
     with open(config_path) as f:
         cfg = json.load(f)
@@ -96,22 +184,25 @@ def decode_latents(
     cat_cols = cfg["cat_cols"]
     ord_cols = cfg["ord_cols"]
 
+    # Step 2: recover cardinalities from the processed CSV
     (
-    _,
-    _,
-    _,
-    cat_cardinalities,
-    ord_cardinalities,
-    meta_row,
-    missing_rates,
-    ord_values,
-) = load_metadata_and_cardinalities(processed_path)
+        _,
+        _,
+        _,
+        cat_cardinalities,
+        ord_cardinalities,
+        meta_row,
+        missing_rates,
+        ord_values,
+    ) = load_metadata_and_cardinalities(processed_path)
     num_missing_rates, cat_missing_rates, ord_missing_rates = missing_rates
 
+    # Step 3: load latent vectors
     latents = np.load(latents_path)
     if latents.ndim != 2:
         raise ValueError(f"Expected 2D latents array, got shape {latents.shape}")
 
+    # Step 4: introspect the checkpoint to infer parameters
     state = torch.load(checkpoint_path, map_location=device)
 
     inferred_hidden_dim = hidden_dim
@@ -125,6 +216,7 @@ def decode_latents(
         inferred_emb_dim = int(state["cat_token_proj.0.weight"].shape[1] - 1)
 
     z_dim = latents.shape[1]
+    # Reconstruct the model with the inferred architecture
     model = TabVAE(
         n_num=len(continuous_cols),
         cat_cardinalities=cat_cardinalities,
@@ -138,19 +230,42 @@ def decode_latents(
     load_state_dict_safe(model, state)
     model.eval()
 
+    # Step 5: decode latent vectors
     z = torch.from_numpy(latents.astype(np.float32)).to(device)
     mask_num = None
     if len(continuous_cols) > 0:
         mask_num = torch.ones((z.shape[0], len(continuous_cols)), device=device)
 
     with torch.no_grad():
-        num_out, cat_logits, ord_logits, num_mask_logits, cat_mask_logits, ord_mask_logits = model.decode_from_latent(z, mask_num)
-        
-        num_mask = torch.bernoulli(torch.sigmoid(num_mask_logits)).cpu().numpy()
-        cat_mask = torch.bernoulli(torch.sigmoid(torch.cat([logit for logit in cat_mask_logits], dim=1))).cpu().numpy()
-        ord_mask = torch.bernoulli(torch.sigmoid(torch.cat([logit for logit in ord_mask_logits], dim=1))).cpu().numpy()
+        (
+            num_out,
+            cat_logits,
+            ord_logits,
+            num_mask_logits,
+            cat_mask_logits,
+            ord_mask_logits,
+        ) = model.decode_from_latent(z, mask_num)
 
-    num_np = num_out.cpu().numpy() if len(continuous_cols) > 0 else np.empty((z.shape[0], 0))
+        num_mask = torch.bernoulli(torch.sigmoid(num_mask_logits)).cpu().numpy()
+        cat_mask = (
+            torch.bernoulli(
+                torch.sigmoid(torch.cat([logit for logit in cat_mask_logits], dim=1))
+            )
+            .cpu()
+            .numpy()
+        )
+        ord_mask = (
+            torch.bernoulli(
+                torch.sigmoid(torch.cat([logit for logit in ord_mask_logits], dim=1))
+            )
+            .cpu()
+            .numpy()
+        )
+
+    # Step 6: post-process each modality
+    num_np = (
+        num_out.cpu().numpy() if len(continuous_cols) > 0 else np.empty((z.shape[0], 0))
+    )
     num_np[num_mask == 0] = np.nan
 
     cat_np = []
@@ -161,7 +276,11 @@ def decode_latents(
         preds[cat_mask[:, i] == 0] = -1
         cat_np.append(preds)
 
-    cat_np = np.stack(cat_np, axis=1) if cat_np else np.empty((z.shape[0], 0), dtype=np.int64)
+    cat_np = (
+        np.stack(cat_np, axis=1)
+        if cat_np
+        else np.empty((z.shape[0], 0), dtype=np.int64)
+    )
 
     ord_np = []
     for i, logits in enumerate(ord_logits):
@@ -173,7 +292,7 @@ def decode_latents(
 
     ord_np = np.stack(ord_np, axis=1) if ord_np else np.empty((z.shape[0], 0))
 
-
+    # Step 7: reassemble and save
     df_out = pd.concat(
         [
             pd.DataFrame(num_np, columns=continuous_cols),
@@ -190,35 +309,52 @@ def decode_latents(
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--checkpoint", default=None, help="Path to .pth checkpoint (auto-selected if not provided)")
-    parser.add_argument("--latents", default=None, help="Path to .npy latents file (auto-selected if not provided)")
-    parser.add_argument("--processed", default="data/AllSZ_processed_test.csv")
-    parser.add_argument("--output", default="AllSZ_synthetic_best.csv")
+    parser.add_argument(
+        "--checkpoint",
+        default=None,
+        help="Path to .pth checkpoint (auto-selected if not provided)",
+    )
+    parser.add_argument(
+        "--latents",
+        default=None,
+        help="Path to .npy latents file (auto-selected if not provided)",
+    )
+    parser.add_argument("--processed", default="data/AllSZ_processed_test2.csv")
+    parser.add_argument("--output", default="exp/vae/synth_vae_best_encoded.csv")
     parser.add_argument("--hidden-dim", type=int, default=256)
     parser.add_argument("--nhead", type=int, default=8)
     parser.add_argument("--emb-dim", type=int, default=3)
     parser.add_argument("--device", default=None)
-    parser.add_argument("--metrics_csv", default="AllSZ_run_metrics.csv", help="Metrics CSV to find best run")
-    parser.add_argument("--select_best", action="store_true", default=True, help="Use best run from metrics CSV")
+    parser.add_argument(
+        "--metrics_csv",
+        default="AllSZ_run_metrics.csv",
+        help="Metrics CSV to find best run",
+    )
+    parser.add_argument(
+        "--select_best",
+        action="store_true",
+        default=True,
+        help="Use best run from metrics CSV",
+    )
     parser.add_argument("--out_prefix", default="vae_model", help="Checkpoint prefix")
     args = parser.parse_args()
 
     if args.checkpoint is None or args.latents is None:
         if not os.path.exists(args.metrics_csv):
             raise FileNotFoundError(f"Metrics CSV not found: {args.metrics_csv}")
-        
+
         metrics = pd.read_csv(args.metrics_csv)
         if args.select_best:
-            best_row = metrics.loc[metrics['score'].idxmin()]
-            run_id = best_row['run']
+            best_row = metrics.loc[metrics["score"].idxmin()]
+            run_id = best_row["run"]
         else:
             run_id = 1
-        
+
         if args.checkpoint is None:
             args.checkpoint = f"vae_run{run_id}_vae.pth"
         if args.latents is None:
             args.latents = f"exp/vae/latents/AllSZ_latents_run{run_id}.npy"
-    
+
     for path in (args.checkpoint, args.latents, args.processed):
         if not os.path.exists(path):
             raise FileNotFoundError(path)
@@ -234,13 +370,6 @@ def main():
         device=args.device,
     )
 
-    syn = pd.read_csv(args.output, sep=",", low_memory=False, encoding="utf-8-sig")
-    for col in ["bdhi32", "bdhi59"]:
-        if col not in syn.columns:
-            print(f"Diagnostic skip: {col} not found in synth columns")
-            continue
-        print(f"syn {col}:")
-        print(syn[col].value_counts(dropna=False))
 
 if __name__ == "__main__":
     main()

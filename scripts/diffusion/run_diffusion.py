@@ -8,19 +8,28 @@ import torch
 from scripts.diffusion.sample import sample as sample_diffusion
 from scripts.diffusion.train import train
 
+
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--best_vae_json", default=None, help="JSON with best VAE run (latents_file).")
-    p.add_argument("--best_diffusion_json", default=None, help="JSON with best diffusion params.")
-    p.add_argument("--latent_npy", default="data/AllSZ_latents_test_run4.npy")
-    p.add_argument("--continuous_npy", default=None, help="Path to continuous variables .npy to concatenate with latents")
+    p.add_argument(
+        "--best_vae_json", default=None, help="JSON with best VAE run (latents_file)."
+    )
+    p.add_argument(
+        "--best_diffusion_json", default=None, help="JSON with best diffusion params."
+    )
+    p.add_argument("--latent_npy", default="data/processed_latents_test_run4.npy")
+    p.add_argument(
+        "--continuous_npy",
+        default=None,
+        help="Path to continuous variables .npy to concatenate with latents",
+    )
     p.add_argument("--parent_dir", default="exp/diffusion_latent_test_run4")
-    p.add_argument("--steps", type=int, default=5000)
+    p.add_argument("--steps", type=int, default=20000)
     p.add_argument("--batch_size", type=int, default=256)
-    p.add_argument("--lr", type=float, default=2e-5)
+    p.add_argument("--lr", type=float, default=1e-5)
     p.add_argument("--weight_decay", type=float, default=1e-4)
     p.add_argument("--num_timesteps", type=int, default=2000)
-    p.add_argument("--scheduler", default="cosine")
+    p.add_argument("--scheduler", default="linear")
     p.add_argument("--gaussian_loss_type", default="mse")
     p.add_argument("--device", default=("cuda" if torch.cuda.is_available() else "cpu"))
     p.add_argument("--seed", type=int, default=0)
@@ -43,6 +52,12 @@ def main():
         if not best_latents:
             raise ValueError("best_vae_json must include 'latents_file'.")
         args.latent_npy = best_latents
+
+        # Get continuous variables path from JSON
+        continuous_npy = best_vae.get("continuous_npy", None)
+        if continuous_npy and os.path.exists(continuous_npy):
+            args.continuous_npy = continuous_npy
+            print(f"[INFO] Using continuous variables from: {args.continuous_npy}")
 
     if args.best_diffusion_json:
         with open(args.best_diffusion_json, "r", encoding="utf-8") as f:
@@ -68,8 +83,8 @@ def main():
         "num_classes": 0,
         "is_y_cond": True,
         "rtdl_params": {
-            "d_layers": [256, 256],
-            "dropout": 0.0,
+            "d_layers": [256, 256],  # Same as diffusion_search
+            "dropout": 0.0,  # Same as diffusion_search
         },
     }
 
@@ -120,7 +135,9 @@ def main():
                 elif os.path.exists(x_cat_path):
                     num_samples = int(np.load(x_cat_path, mmap_mode="r").shape[0])
                 else:
-                    raise ValueError("num_samples is required when no dataset arrays are found.")
+                    raise ValueError(
+                        "num_samples is required when no dataset arrays are found."
+                    )
 
         sample_diffusion(
             parent_dir=args.parent_dir,

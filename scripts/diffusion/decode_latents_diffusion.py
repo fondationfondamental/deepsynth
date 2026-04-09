@@ -14,7 +14,7 @@ DEFAULT_PARENT_DIR = "exp/diffusion_latent_test_run4"
 DEFAULT_LATENT_DIR = "exp/diffusion_latent_test_run4/vae_latents_dataset"
 DEFAULT_CHECKPOINT = "vae_test_run4_vae.pth"
 DEFAULT_OUT_CSV = "exp/Face_BP/synth_diffusion_run4_encoded.csv"
-DEFAULT_PROCESSED = "data/AllSZ_processed_test.csv"
+DEFAULT_PROCESSED = "data/AllSZ_processed_test2.csv"
 
 
 def _parse_int_list(value: str) -> List[int]:
@@ -50,7 +50,11 @@ def infer_schema_from_processed(csv_path: str):
     continuous_cols = metadata[metadata == "continue"].index.tolist()
     cat_cols = metadata[metadata == "cat"].index.tolist()
     ord_cols = metadata[metadata == "ord"].index.tolist()
-    return len(continuous_cols), _cardinalities(data, cat_cols), _cardinalities(data, ord_cols)
+    return (
+        len(continuous_cols),
+        _cardinalities(data, cat_cols),
+        _cardinalities(data, ord_cols),
+    )
 
 
 def infer_allowed_ord_values(csv_path: str):
@@ -70,7 +74,9 @@ def load_state_dict_safe(model: torch.nn.Module, state: dict) -> None:
             filtered[key] = value
     missing, unexpected = model.load_state_dict(filtered, strict=False)
     if missing or unexpected:
-        print(f"Warning: checkpoint load mismatch. Missing={missing}, unexpected={unexpected}")
+        print(
+            f"Warning: checkpoint load mismatch. Missing={missing}, unexpected={unexpected}"
+        )
 
 
 def get_column_names_from_processed(csv_path: str):
@@ -83,22 +89,38 @@ def get_column_names_from_processed(csv_path: str):
     return continuous_cols, cat_cols, ord_cols
 
 
-def decode_latents(latents: np.ndarray, model: TabVAE, device: torch.device,
-                   cat_cardinalities=None, ord_cardinalities=None,
-                   sample_cats: bool = False, sample_ords: bool = False,
-                   cat_temp: float = 1.0, ord_temp: float = 1.0):
+def decode_latents(
+    latents: np.ndarray,
+    model: TabVAE,
+    device: torch.device,
+    cat_cardinalities=None,
+    ord_cardinalities=None,
+    sample_cats: bool = False,
+    sample_ords: bool = False,
+    cat_temp: float = 1.0,
+    ord_temp: float = 1.0,
+):
     model.eval()
     with torch.no_grad():
         z = torch.from_numpy(latents.astype(np.float32)).to(device)
         mask_num = None
         if getattr(model, "n_num", 0) > 0:
             mask_num = torch.ones((z.size(0), model.n_num), device=device)
-        num_out, cat_logits, ord_logits, num_mask_logits, cat_mask_logits, ord_mask_logits = model.decode_from_latent(z, mask_num)
+        (
+            num_out,
+            cat_logits,
+            ord_logits,
+            num_mask_logits,
+            cat_mask_logits,
+            ord_mask_logits,
+        ) = model.decode_from_latent(z, mask_num)
 
         num_np = num_out.cpu().numpy()
         if num_mask_logits is not None:
             mask_num_probs = torch.sigmoid(num_mask_logits)
-            mask_num_np = torch.bernoulli(mask_num_probs).cpu().numpy().astype(np.float32)
+            mask_num_np = (
+                torch.bernoulli(mask_num_probs).cpu().numpy().astype(np.float32)
+            )
             num_np = num_np.copy()
             num_np[mask_num_np < 0.5] = np.nan
         if cat_logits:
@@ -109,9 +131,13 @@ def decode_latents(latents: np.ndarray, model: TabVAE, device: torch.device,
                     cat_cols.append(torch.multinomial(probs, num_samples=1).squeeze(1))
                 cat_np = torch.stack(cat_cols, dim=1).cpu().numpy()
             else:
-                cat_np = torch.stack(
-                    [torch.argmax(logits, dim=1) for logits in cat_logits], dim=1
-                ).cpu().numpy()
+                cat_np = (
+                    torch.stack(
+                        [torch.argmax(logits, dim=1) for logits in cat_logits], dim=1
+                    )
+                    .cpu()
+                    .numpy()
+                )
             if cat_cardinalities:
                 for i, card in enumerate(cat_cardinalities):
                     if i >= cat_np.shape[1]:
@@ -120,7 +146,12 @@ def decode_latents(latents: np.ndarray, model: TabVAE, device: torch.device,
             if cat_mask_logits:
                 cat_np = cat_np.copy()
                 mask_logits = torch.cat([logit for logit in cat_mask_logits], dim=1)
-                mask_np = torch.bernoulli(torch.sigmoid(mask_logits)).cpu().numpy().astype(np.float32)
+                mask_np = (
+                    torch.bernoulli(torch.sigmoid(mask_logits))
+                    .cpu()
+                    .numpy()
+                    .astype(np.float32)
+                )
                 if mask_np.shape[1] == cat_np.shape[1]:
                     cat_np[mask_np < 0.5] = -1
         else:
@@ -142,7 +173,9 @@ def decode_latents(latents: np.ndarray, model: TabVAE, device: torch.device,
                     sampled = torch.multinomial(valid_probs, num_samples=1).squeeze(1)
                     ord_cols.append(sampled)
                 else:
-                    class_ids = torch.arange(valid_probs.size(1), device=logits.device).float()
+                    class_ids = torch.arange(
+                        valid_probs.size(1), device=logits.device
+                    ).float()
                     expected = (valid_probs * class_ids.unsqueeze(0)).sum(dim=1)
                     rounded = torch.round(expected).to(torch.int64)
                     if ord_cardinalities and i < len(ord_cardinalities):
@@ -181,13 +214,21 @@ def _resolve_latents(
         )
     if latent_dir:
         return os.path.join(latent_dir, f"X_num_{split}.npy")
-    raise ValueError("No latent path found; provide --latents, --parent_dir, or --latent_dir.")
+    raise ValueError(
+        "No latent path found; provide --latents, --parent_dir, or --latent_dir."
+    )
 
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("--best_vae_json", default=None, help="JSON with best VAE run (checkpoint/params).")
-    p.add_argument("--best_diffusion_json", default=None, help="JSON with best diffusion params.")
+    p.add_argument(
+        "--best_vae_json",
+        default=None,
+        help="JSON with best VAE run (checkpoint/params).",
+    )
+    p.add_argument(
+        "--best_diffusion_json", default=None, help="JSON with best diffusion params."
+    )
     p.add_argument("--parent_dir", default=DEFAULT_PARENT_DIR)
     p.add_argument("--latent_dir", default=DEFAULT_LATENT_DIR)
     p.add_argument("--split", default="test", choices=["train", "val", "test"])
@@ -202,11 +243,33 @@ def main():
     p.add_argument("--hidden_dim", type=int, default=128)
     p.add_argument("--nhead", type=int, default=8)
     p.add_argument("--emb_dim", type=int, default=3)
-    p.add_argument("--allow_unseen_ord", action="store_true", help="Allow ordinal categories not present in real data")
-    p.add_argument("--sample_cats", action="store_true", help="Sample categorical outputs from softmax instead of argmax")
-    p.add_argument("--sample_ords", action="store_true", help="Sample ordinal outputs from softmax instead of expected-value rounding")
-    p.add_argument("--cat_temp", type=float, default=1.5, help="Softmax temperature for categorical sampling")
-    p.add_argument("--ord_temp", type=float, default=1.5, help="Softmax temperature for ordinal sampling")
+    p.add_argument(
+        "--allow_unseen_ord",
+        action="store_true",
+        help="Allow ordinal categories not present in real data",
+    )
+    p.add_argument(
+        "--sample_cats",
+        action="store_true",
+        help="Sample categorical outputs from softmax instead of argmax",
+    )
+    p.add_argument(
+        "--sample_ords",
+        action="store_true",
+        help="Sample ordinal outputs from softmax instead of expected-value rounding",
+    )
+    p.add_argument(
+        "--cat_temp",
+        type=float,
+        default=1.5,
+        help="Softmax temperature for categorical sampling",
+    )
+    p.add_argument(
+        "--ord_temp",
+        type=float,
+        default=1.5,
+        help="Softmax temperature for ordinal sampling",
+    )
     p.add_argument("--device", default=("cuda" if torch.cuda.is_available() else "cpu"))
     args = p.parse_args()
 
@@ -238,33 +301,20 @@ def main():
         if best_diff.get("ord_temp") is not None:
             args.ord_temp = float(best_diff["ord_temp"])
 
-    latents_path = _resolve_latents(args.parent_dir, args.latent_dir, args.split, args.latents)
+    latents_path = _resolve_latents(
+        args.parent_dir, args.latent_dir, args.split, args.latents
+    )
     latents = np.load(latents_path)
-
-    # Check if we have hybrid latent+continuous data
-    stats_path = os.path.join(args.parent_dir, "latent_stats.npz")
-    n_continuous = 0
-    X_continuous_synth = None
-    
-    if os.path.exists(stats_path):
-        stats = np.load(stats_path)
-        n_continuous = int(stats.get("n_continuous", 0))
-        
-        if n_continuous > 0:
-            # Separate latents from continuous variables
-            n_latent = latents.shape[1] - n_continuous
-            latents_only = latents[:, :n_latent]
-            X_continuous_synth = latents[:, n_latent:]
-            latents = latents_only
-            print(f"[INFO] Separated {n_latent} latent dims from {n_continuous} continuous vars")
 
     cat_cardinalities = _parse_int_list(args.cat_cardinalities)
     ord_cardinalities = _parse_int_list(args.ord_cardinalities)
 
     if args.n_num is None or not cat_cardinalities and not ord_cardinalities:
-        n_num, cat_inferred, ord_inferred = infer_schema_from_processed(args.processed_csv)
+        n_num, cat_inferred, ord_inferred = infer_schema_from_processed(
+            args.processed_csv
+        )
         if args.n_num is None:
-            args.n_num = n_num
+            args.n_num = 0
         if not cat_cardinalities:
             cat_cardinalities = cat_inferred
         if not ord_cardinalities:
@@ -312,26 +362,30 @@ def main():
     columns = []
     parts = []
 
-    # Add continuous variables from diffusion (if present)
-    if X_continuous_synth is not None and X_continuous_synth.shape[1] > 0:
-        use_cols = cont_cols[:X_continuous_synth.shape[1]] if cont_cols else [f"num_{i}" for i in range(X_continuous_synth.shape[1])]
+    if num_np.shape[1] > 0:
+        use_cols = (
+            cont_cols[: num_np.shape[1]]
+            if cont_cols
+            else [f"num_{i}" for i in range(num_np.shape[1])]
+        )
         columns += use_cols
-        parts.append(X_continuous_synth[:, :len(use_cols)])
-        print(f"[INFO] Added {X_continuous_synth.shape[1]} continuous variables from diffusion")
-    elif num_np.shape[1] > 0:
-        # Legacy: continuous from VAE decoder (should be empty when using hybrid approach)
-        use_cols = cont_cols[:num_np.shape[1]] if cont_cols else [f"num_{i}" for i in range(num_np.shape[1])]
-        columns += use_cols
-        parts.append(num_np[:, :len(use_cols)])
-    
+        parts.append(num_np[:, : len(use_cols)])
     if cat_np.shape[1] > 0:
-        use_cols = cat_cols[:cat_np.shape[1]] if cat_cols else [f"cat_{i}" for i in range(cat_np.shape[1])]
+        use_cols = (
+            cat_cols[: cat_np.shape[1]]
+            if cat_cols
+            else [f"cat_{i}" for i in range(cat_np.shape[1])]
+        )
         columns += use_cols
-        parts.append(cat_np[:, :len(use_cols)])
+        parts.append(cat_np[:, : len(use_cols)])
     if ord_np.shape[1] > 0:
-        use_cols = ord_cols[:ord_np.shape[1]] if ord_cols else [f"ord_{i}" for i in range(ord_np.shape[1])]
+        use_cols = (
+            ord_cols[: ord_np.shape[1]]
+            if ord_cols
+            else [f"ord_{i}" for i in range(ord_np.shape[1])]
+        )
         columns += use_cols
-        parts.append(ord_np[:, :len(use_cols)])
+        parts.append(ord_np[:, : len(use_cols)])
 
     data = np.concatenate(parts, axis=1) if parts else np.empty((latents.shape[0], 0))
     df = pd.DataFrame(data, columns=columns)
@@ -344,6 +398,7 @@ def main():
 
     df_reel = pd.read_csv(args.processed_csv)
     print(len(df_reel))
+
 
 if __name__ == "__main__":
     main()

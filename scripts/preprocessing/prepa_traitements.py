@@ -33,6 +33,16 @@ df["concat_med_psy_cmtrt"] = df["concat_med_psy_cmtrt"].apply(parse_list)
 
 # normalize treatments' names
 def normalize_treatment(name):
+    """
+    Normalize treatment names, removing special characters,
+    and extracting the base treatment name.
+
+    Args:
+        name: str, treatment name to normalize
+
+    Returns:
+        str, normalized treatment name
+    """
     if not isinstance(name, str):
         return None
 
@@ -75,6 +85,15 @@ treatment_cols = [f"traitement_{t}" for t in treatment_list]
 
 # encode
 def encode_row(row):
+    """
+    Encode a row of categorical variables into numerical format.
+
+    Args:
+        row: pd.Series or dictionary containing categorical values
+
+    Returns:
+        List of encoded numerical values (1 if treatment present, 0 otherwise)
+    """
     if row is None:
         return [None] * len(treatment_list)
     return [1 if t in row else 0 for t in treatment_list]

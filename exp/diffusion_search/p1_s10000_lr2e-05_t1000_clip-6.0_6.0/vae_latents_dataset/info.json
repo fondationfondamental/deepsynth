@@ -1,9 +1,0 @@
-{
-  "task_type": "regression",
-  "n_classes": null,
-  "train_size": 3945,
-  "val_size": 493,
-  "test_size": 493,
-  "n_num_features": 64,
-  "n_cat_features": 0
-}

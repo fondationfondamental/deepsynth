@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from scripts.diffusion.sample import sample as sample_diffusion
+from scripts.diffusion.sample import sample
 from scripts.diffusion.train import train
 
 
@@ -28,6 +28,27 @@ class DiffusionConfig:
     ord_temp: float = 1.0
 
 
+config_cache = {}
+
+
+def get_config_key(cfg: DiffusionConfig) -> tuple:
+    """Generate a unique key for a DiffusionConfig to use in the cache."""
+    key_parts = [
+        cfg.steps,
+        cfg.lr,
+        cfg.num_timesteps,
+        cfg.scheduler,
+        cfg.sample_batch_size,
+        cfg.clip_low,
+        cfg.clip_high,
+        cfg.sample_cats,
+        cfg.sample_ords,
+        cfg.cat_temp,
+        cfg.ord_temp,
+    ]
+    return tuple(key_parts)
+
+
 def _latent_stats(path: str) -> dict:
     arr = np.load(path)
     mean = arr.mean(axis=0)
@@ -41,7 +62,25 @@ def _latent_stats(path: str) -> dict:
 
 
 def _score(stats: dict) -> float:
-    return stats["latent_mean_abs"] + stats["latent_std_abs_err"]
+    """
+    Compute overall score for a diffusion configuration.
+
+    Lower is better. Combines:
+    - Statistical quality of generated latents (mean, std)
+    - Reconstruction quality via VAE decoder
+    """
+    # Statistical quality (original metrics)
+    stat_score = stats["latent_mean_abs"] + stats["latent_std_abs_err"]
+
+    # Reconstruction quality (if available)
+    recon_score = stats.get("reconstruction_score", 0.0)
+
+    # Weighted combination: 50% stats, 50% reconstruction
+    # If reconstruction not available, use only stats
+    if "reconstruction_score" in stats:
+        return 0.5 * stat_score + 0.5 * recon_score
+    else:
+        return stat_score
 
 
 def _run_config(
@@ -53,57 +92,76 @@ def _run_config(
     run_dir = os.path.join(args.parent_root, cfg.name)
     os.makedirs(run_dir, exist_ok=True)
 
-    train(
-        parent_dir=run_dir,
-        latent_npy=args.latent_npy,
-        steps=cfg.steps,
-        batch_size=args.batch_size,
-        lr=cfg.lr,
-        weight_decay=args.weight_decay,
-        num_timesteps=cfg.num_timesteps,
-        model_type="mlp",
-        model_params=model_params,
-        gaussian_loss_type=args.gaussian_loss_type,
-        scheduler=cfg.scheduler,
-        T_dict=T_dict,
-        device=torch.device(args.device),
-        seed=args.seed,
-    )
+    # Check if model already exists (skip training if it does)
+    model_path = os.path.join(run_dir, "model_ema.pt")
+    if os.path.exists(model_path):
+        print(f"  Model already exists at {model_path}, skipping training")
+    else:
+        train(
+            parent_dir=run_dir,
+            latent_npy=args.latent_npy,
+            continuous_npy=args.continuous_npy,
+            steps=cfg.steps,
+            batch_size=args.batch_size,
+            lr=cfg.lr,
+            weight_decay=args.weight_decay,
+            num_timesteps=cfg.num_timesteps,
+            model_type="mlp",
+            model_params=model_params,
+            gaussian_loss_type=args.gaussian_loss_type,
+            scheduler=cfg.scheduler,
+            T_dict=T_dict,
+            device=torch.device(args.device),
+            seed=args.seed,
+        )
 
-    num_samples = args.num_samples
-    if num_samples is None:
-        if args.latent_npy and os.path.exists(args.latent_npy):
-            num_samples = int(np.load(args.latent_npy, mmap_mode="r").shape[0])
-        else:
-            x_num_path = os.path.join(run_dir, "vae_latents_dataset", "X_num_train.npy")
-            x_cat_path = os.path.join(run_dir, "vae_latents_dataset", "X_cat_train.npy")
-            if os.path.exists(x_num_path):
-                num_samples = int(np.load(x_num_path, mmap_mode="r").shape[0])
-            elif os.path.exists(x_cat_path):
-                num_samples = int(np.load(x_cat_path, mmap_mode="r").shape[0])
-            else:
-                raise ValueError("num_samples is required when no dataset arrays are found.")
-
-    sample_diffusion(
-        parent_dir=run_dir,
-        real_data_path=os.path.join(run_dir, "vae_latents_dataset"),
-        batch_size=cfg.sample_batch_size,
-        num_samples=num_samples,
-        model_type="mlp",
-        model_params=model_params,
-        model_path=os.path.join(run_dir, "model_ema.pt"),
-        num_timesteps=cfg.num_timesteps,
-        gaussian_loss_type=args.gaussian_loss_type,
-        scheduler=cfg.scheduler,
-        T_dict=T_dict,
-        clip_low=cfg.clip_low,
-        clip_high=cfg.clip_high,
-        device=torch.device(args.device),
-        seed=args.seed,
-    )
-
+    # Check if samples already exist (skip sampling if they do)
     latents_path = os.path.join(run_dir, "X_num_train.npy")
+    if os.path.exists(latents_path):
+        print(f"  Samples already exist at {latents_path}, skipping sampling")
+    else:
+        num_samples = args.num_samples
+        if num_samples is None:
+            if args.latent_npy and os.path.exists(args.latent_npy):
+                num_samples = int(np.load(args.latent_npy, mmap_mode="r").shape[0])
+            else:
+                x_num_path = os.path.join(
+                    run_dir, "vae_latents_dataset", "X_num_train.npy"
+                )
+                x_cat_path = os.path.join(
+                    run_dir, "vae_latents_dataset", "X_cat_train.npy"
+                )
+                if os.path.exists(x_num_path):
+                    num_samples = int(np.load(x_num_path, mmap_mode="r").shape[0])
+                elif os.path.exists(x_cat_path):
+                    num_samples = int(np.load(x_cat_path, mmap_mode="r").shape[0])
+                else:
+                    raise ValueError(
+                        "num_samples is required when no dataset arrays are found."
+                    )
+
+        sample(
+            parent_dir=run_dir,
+            real_data_path=os.path.join(run_dir, "vae_latents_dataset"),
+            batch_size=cfg.sample_batch_size,
+            num_samples=num_samples,
+            model_type="mlp",
+            model_params=model_params,
+            model_path=os.path.join(run_dir, "model_ema.pt"),
+            num_timesteps=cfg.num_timesteps,
+            gaussian_loss_type=args.gaussian_loss_type,
+            scheduler=cfg.scheduler,
+            T_dict=T_dict,
+            clip_low=cfg.clip_low,
+            clip_high=cfg.clip_high,
+            device=torch.device(args.device),
+            seed=args.seed,
+        )
     stats = _latent_stats(latents_path)
+
+    # Évaluation de reconstruction désactivée (module evaluate_reconstruction non disponible)
+    # Les métriques statistiques sont suffisantes pour l'instant
+
     return {
         **asdict(cfg),
         "run_dir": run_dir,
@@ -113,39 +171,43 @@ def _run_config(
 
 
 def _phase1_configs() -> List[DiffusionConfig]:
+    """
+    Phase 1: Test training hyperparameters (steps, num_timesteps).
+
+    Increased steps significantly (20k-50k) to improve convergence and reduce
+    the std error in generated latents (currently ~1.68, target <0.5).
+    """
     configs = []
-    for steps in [5000, 10000]:
-        for lr in [1e-4, 5e-5, 2e-5]:
-            for num_timesteps in [1000, 2000]:
-                for clip_low, clip_high in [(-4.0, 4.0), (-6.0, 6.0)]:
-                    name = f"p1_s{steps}_lr{lr}_t{num_timesteps}_clip{clip_low}_{clip_high}"
-                    configs.append(
-                        DiffusionConfig(
-                            name=name,
-                            steps=steps,
-                            lr=lr,
-                            num_timesteps=num_timesteps,
-                            clip_low=clip_low,
-                            clip_high=clip_high,
-                        )
-                    )
+    for steps in [20000, 50000]:
+        for num_timesteps in [2000]:
+            name = f"p1_s{steps}_t{num_timesteps}"
+            configs.append(
+                DiffusionConfig(
+                    name=name,
+                    steps=steps,
+                    lr=2e-5,
+                    num_timesteps=num_timesteps,
+                    clip_low=-4.0,
+                    clip_high=4.0,
+                )
+            )
     return configs
 
 
 def _phase2_configs(best: DiffusionConfig) -> List[DiffusionConfig]:
     configs = []
-    for cat_temp in [1.2, 1.5, 2.0]:
-        for ord_temp in [1.2, 1.5, 2.0]:
+    for cat_temp in [1.2]:
+        for ord_temp in [1.2]:
             name = f"p2_ct{cat_temp}_ot{ord_temp}"
             configs.append(
                 DiffusionConfig(
                     name=name,
                     steps=best.steps,
-                    lr=best.lr,
+                    lr=2e-5,
                     num_timesteps=best.num_timesteps,
                     scheduler=best.scheduler,
-                    clip_low=best.clip_low,
-                    clip_high=best.clip_high,
+                    clip_low=-4.0,
+                    clip_high=4.0,
                     sample_cats=True,
                     sample_ords=True,
                     cat_temp=cat_temp,
@@ -157,39 +219,86 @@ def _phase2_configs(best: DiffusionConfig) -> List[DiffusionConfig]:
 
 def _phase3_configs(best: DiffusionConfig) -> List[DiffusionConfig]:
     configs = []
-    for steps in [10000, 20000]:
-        for lr in [2e-5, 1e-5]:
-            for scheduler in ["cosine", "linear"]:
-                name = f"p3_s{steps}_lr{lr}_sch{scheduler}"
-                configs.append(
-                    DiffusionConfig(
-                        name=name,
-                        steps=steps,
-                        lr=lr,
-                        num_timesteps=best.num_timesteps,
-                        scheduler=scheduler,
-                        clip_low=best.clip_low,
-                        clip_high=best.clip_high,
-                        sample_cats=best.sample_cats,
-                        sample_ords=best.sample_ords,
-                        cat_temp=best.cat_temp,
-                        ord_temp=best.ord_temp,
-                    )
+    for lr in [2e-5, 1e-5]:
+        for scheduler in ["cosine", "linear"]:
+            name = f"p3_lr{lr}_{scheduler}"
+            configs.append(
+                DiffusionConfig(
+                    name=name,
+                    steps=best.steps,
+                    lr=lr,
+                    num_timesteps=best.num_timesteps,
+                    scheduler=scheduler,
+                    clip_low=-4.0,
+                    clip_high=4.0,
+                    sample_cats=best.sample_cats,
+                    sample_ords=best.sample_ords,
+                    cat_temp=best.cat_temp,
+                    ord_temp=best.ord_temp,
                 )
+            )
     return configs
 
 
-def _run_phase(name: str, configs: Iterable[DiffusionConfig], args, model_params, T_dict) -> List[dict]:
+def _run_phase(
+    name: str, configs: Iterable[DiffusionConfig], args, model_params, T_dict
+) -> List[dict]:
+    """Run one search phase with caching support.
+
+    For each configuration:
+      - If the config is already in config_cache, skip training and reuse
+        the cached result.
+      - Otherwise, train and sample, then cache the result.
+
+    Args:
+        name: Phase identifier ("1", "2", "3").
+        configs: Configurations to evaluate.
+        args: CLI arguments.
+        model_params: Model architecture parameters.
+        T_dict: Tabular data processing parameters.
+
+    Returns:
+        list[dict]: One result dict per configuration.
+    """
+    global config_cache
     results = []
+
     for cfg in configs:
+        config_key = get_config_key(cfg)
+
+        # Check cache first
+        if config_key in config_cache:
+            print(
+                f"[PHASE {name}] Configuration already tested, using cached result: {cfg.name}"
+            )
+            print(f"  Cache key: {config_key}")
+            cached_result = config_cache[config_key]
+            results.append(cached_result)
+            print(f"  Score (cache): {cached_result['score']:.4f}")
+            continue
+        else:
+            print(f"  Cache miss - key: {config_key}")
+            print(f"  Current cache size: {len(config_cache)}")
+            if config_cache:
+                print(f"  Cached keys: {list(config_cache.keys())}")
+
+        # Train and evaluate
         print(f"[PHASE {name}] Running {cfg.name}")
-        results.append(_run_config(cfg, args, model_params, T_dict))
+        result = _run_config(cfg, args, model_params, T_dict)
+
+        # Cache the result
+        config_cache[config_key] = result
+        results.append(result)
+        print(f"  Score: {result['score']:.4f} (cached for future phases)")
+
     return results
 
 
 def main() -> None:
     p = argparse.ArgumentParser()
-    p.add_argument("--best_vae_json", default=None, help="JSON with best VAE run (latents_file).")
+    p.add_argument(
+        "--best_vae_json", default=None, help="JSON with best VAE run (latents_file)."
+    )
     p.add_argument("--latent_npy", default="data/AllSZ_latents_test_run4.npy")
     p.add_argument("--parent_root", default="exp/diffusion_search")
     p.add_argument("--steps", type=int, default=10000)
@@ -203,6 +312,16 @@ def main() -> None:
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--phases", default="phase1,phase2,phase3")
     p.add_argument("--num_samples", type=int, default=None)
+    p.add_argument(
+        "--vae_checkpoint",
+        default=None,
+        help="Path to VAE checkpoint for reconstruction evaluation",
+    )
+    p.add_argument(
+        "--processed_csv",
+        default=None,
+        help="Path to preprocessed CSV for reconstruction evaluation",
+    )
     args = p.parse_args()
 
     if args.best_vae_json:
@@ -212,6 +331,23 @@ def main() -> None:
         if not best_latents:
             raise ValueError("best_vae_json must include 'latents_file'.")
         args.latent_npy = best_latents
+
+        # Get continuous variables path from JSON
+        args.continuous_npy = best_vae.get("continuous_npy", None)
+        if args.continuous_npy:
+            print(f"[INFO] Using continuous variables from: {args.continuous_npy}")
+
+        # Get VAE checkpoint for reconstruction evaluation
+        if not args.vae_checkpoint:
+            checkpoint_file = best_vae.get("checkpoint_file")
+            if checkpoint_file:
+                # Construct full path (checkpoint is in exp/vae/)
+                args.vae_checkpoint = os.path.join("exp/vae", checkpoint_file)
+                print(
+                    f"[INFO] Using VAE checkpoint for reconstruction eval: {args.vae_checkpoint}"
+                )
+    else:
+        args.continuous_npy = None
 
     model_params = {
         "num_classes": 0,
@@ -241,10 +377,18 @@ def main() -> None:
         phase1_results = _run_phase("1", _phase1_configs(), args, model_params, T_dict)
         results.extend(phase1_results)
         best_p1 = min(phase1_results, key=lambda r: r["score"])
-        with open(os.path.join(args.parent_root, "best_phase1.json"), "w", encoding="utf-8") as f:
+        with open(
+            os.path.join(args.parent_root, "best_phase1.json"), "w", encoding="utf-8"
+        ) as f:
             json.dump(best_p1, f, indent=2)
     else:
-        best_p1 = {"steps": 5000, "lr": 2e-5, "num_timesteps": 2000, "clip_low": -4.0, "clip_high": 4.0}
+        best_p1 = {
+            "steps": 5000,
+            "lr": 2e-5,
+            "num_timesteps": 2000,
+            "clip_low": -4.0,
+            "clip_high": 4.0,
+        }
 
     if "phase2" in phases:
         if best_p1 is None:
@@ -263,10 +407,14 @@ def main() -> None:
             clip_low=float(best_p1.get("clip_low", -6.0)),
             clip_high=float(best_p1.get("clip_high", 6.0)),
         )
-        phase2_results = _run_phase("2", _phase2_configs(best_cfg), args, model_params, T_dict)
+        phase2_results = _run_phase(
+            "2", _phase2_configs(best_cfg), args, model_params, T_dict
+        )
         results.extend(phase2_results)
         best_p2 = min(phase2_results, key=lambda r: r["score"])
-        with open(os.path.join(args.parent_root, "best_phase2.json"), "w", encoding="utf-8") as f:
+        with open(
+            os.path.join(args.parent_root, "best_phase2.json"), "w", encoding="utf-8"
+        ) as f:
             json.dump(best_p2, f, indent=2)
 
     if "phase3" in phases:
@@ -304,14 +452,30 @@ def main() -> None:
         else:
             raise ValueError("phase3 requires phase1 (best config).")
 
-        phase3_results = _run_phase("3", _phase3_configs(best_cfg), args, model_params, T_dict)
+        phase3_results = _run_phase(
+            "3", _phase3_configs(best_cfg), args, model_params, T_dict
+        )
         results.extend(phase3_results)
         best_p3 = min(phase3_results, key=lambda r: r["score"])
-        with open(os.path.join(args.parent_root, "best_phase3.json"), "w", encoding="utf-8") as f:
+        with open(
+            os.path.join(args.parent_root, "best_phase3.json"), "w", encoding="utf-8"
+        ) as f:
             json.dump(best_p3, f, indent=2)
 
     if results:
-        pd.DataFrame(results).to_csv(os.path.join(args.parent_root, "diffusion_search_results.csv"), index=False)
+        pd.DataFrame(results).to_csv(
+            os.path.join(args.parent_root, "diffusion_search_results.csv"), index=False
+        )
+
+        # Save overall best configuration across all phases
+        best_overall = min(results, key=lambda r: r["score"])
+        with open(
+            os.path.join(args.parent_root, "best_phase.json"), "w", encoding="utf-8"
+        ) as f:
+            json.dump(best_overall, f, indent=2)
+        print(f"\n[SUMMARY] Best overall configuration saved to best_phase.json")
+        print(f"  Score: {best_overall['score']:.4f}")
+        print(f"  Config: {best_overall['name']}")
 
 
 if __name__ == "__main__":

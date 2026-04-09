@@ -14,10 +14,11 @@ import torch
 import numpy as np
 import zero
 import os
-from tab_ddpm.gaussian_multinomial_diffusion import GaussianMultinomialDiffusion
+from tab_ddpm.gaussian_multinomial_diffsuion import GaussianMultinomialDiffusion
 from scripts.utils.utils_train import get_model, make_dataset
 from lib import round_columns
 import lib
+
 
 # converti proba en catégorie
 # valeur avec la + grande proba devient 1 et les autres deviennent 0
@@ -34,30 +35,31 @@ def to_good_ohe(ohe, X: np.ndarray) -> np.ndarray:
     indices = np.cumsum([0] + ohe._n_features_outs)
     Xres = []
     for i in range(1, len(indices)):
-        x_ = np.max(X[:, indices[i - 1]:indices[i]], axis=1)
-        t = X[:, indices[i - 1]:indices[i]] - x_.reshape(-1, 1)
+        x_ = np.max(X[:, indices[i - 1] : indices[i]], axis=1)
+        t = X[:, indices[i - 1] : indices[i]] - x_.reshape(-1, 1)
         Xres.append(np.where(t >= 0, 1, 0))
     return np.hstack(Xres)
 
+
 def sample(
     parent_dir,
-    real_data_path = 'data/higgs-small',
-    batch_size = 2000,
-    num_samples = 0,
-    model_type = 'mlp',
-    model_params = None,
-    model_path = None,
-    num_timesteps = 1000,
-    gaussian_loss_type = 'mse',
-    scheduler = 'cosine',
-    T_dict = None,
-    num_numerical_features = 0,
-    disbalance = None,
+    real_data_path="data/higgs-small",
+    batch_size=2000,
+    num_samples=0,
+    model_type="mlp",
+    model_params=None,
+    model_path=None,
+    num_timesteps=1000,
+    gaussian_loss_type="mse",
+    scheduler="cosine",
+    T_dict=None,
+    num_numerical_features=0,
+    disbalance=None,
     clip_low: float = -6.0,
     clip_high: float = 6.0,
-    device = torch.device('cuda:1'),
-    seed = 0,
-    change_val = False
+    device=torch.device("cuda:1"),
+    seed=0,
+    change_val=False,
 ) -> None:
     """Sample synthetic rows and persist them under `parent_dir`.
 
@@ -88,54 +90,65 @@ def sample(
     D = make_dataset(
         real_data_path,
         T,
-        num_classes=model_params['num_classes'],
-        is_y_cond=model_params['is_y_cond'],
-        change_val=change_val
+        num_classes=model_params["num_classes"],
+        is_y_cond=model_params["is_y_cond"],
+        change_val=change_val,
     )
 
-    K = np.array(D.get_category_sizes('train'))
-    if len(K) == 0 or T_dict['cat_encoding'] == 'one-hot':
+    K = np.array(D.get_category_sizes("train"))
+    if len(K) == 0 or T_dict["cat_encoding"] == "one-hot":
         # For one-hot encoding, categorical size bookkeeping is handled differently.
         K = np.array([0])
 
-    num_numerical_features_ = D.X_num['train'].shape[1] if D.X_num is not None else 0
+    num_numerical_features_ = D.X_num["train"].shape[1] if D.X_num is not None else 0
     d_in = np.sum(K) + num_numerical_features_
-    model_params['d_in'] = int(d_in)
+    model_params["d_in"] = int(d_in)
     model = get_model(
         model_type,
         model_params,
         num_numerical_features_,
-        category_sizes=D.get_category_sizes('train')
+        category_sizes=D.get_category_sizes("train"),
     )
 
-    model.load_state_dict(
-        torch.load(model_path, map_location="cpu")
-    )
+    model.load_state_dict(torch.load(model_path, map_location="cpu"))
 
     diffusion = GaussianMultinomialDiffusion(
         K,
         num_numerical_features=num_numerical_features_,
-        denoise_fn=model, num_timesteps=num_timesteps, 
-        gaussian_loss_type=gaussian_loss_type, scheduler=scheduler, device=device
+        denoise_fn=model,
+        num_timesteps=num_timesteps,
+        gaussian_loss_type=gaussian_loss_type,
+        scheduler=scheduler,
+        device=device,
     )
 
     diffusion.to(device)
     diffusion.eval()
-    
-    _, empirical_class_dist = torch.unique(torch.from_numpy(D.y['train']), return_counts=True)
+
+    _, empirical_class_dist = torch.unique(
+        torch.from_numpy(D.y["train"]), return_counts=True
+    )
     if empirical_class_dist.numel() == 0:
         empirical_class_dist = torch.tensor([1.0])
     else:
         empirical_class_dist = empirical_class_dist.float()
-        if not torch.isfinite(empirical_class_dist).all() or empirical_class_dist.sum() <= 0:
+        if (
+            not torch.isfinite(empirical_class_dist).all()
+            or empirical_class_dist.sum() <= 0
+        ):
             empirical_class_dist = torch.tensor([1.0])
     # empirical_class_dist = empirical_class_dist.float() + torch.tensor([-5000., 10000.]).float()
-    if disbalance == 'fix':
+    if disbalance == "fix":
         # Swap class proportions (binary-only) to test robustness.
-        empirical_class_dist[0], empirical_class_dist[1] = empirical_class_dist[1], empirical_class_dist[0]
-        x_gen, y_gen = diffusion.sample_all(num_samples, batch_size, empirical_class_dist.float(), ddim=False)
+        empirical_class_dist[0], empirical_class_dist[1] = (
+            empirical_class_dist[1],
+            empirical_class_dist[0],
+        )
+        x_gen, y_gen = diffusion.sample_all(
+            num_samples, batch_size, empirical_class_dist.float(), ddim=False
+        )
 
-    elif disbalance == 'fill':
+    elif disbalance == "fill":
         # Oversample minority classes to match majority class count.
         ix_major = empirical_class_dist.argmax().item()
         val_major = empirical_class_dist[ix_major].item()
@@ -146,16 +159,19 @@ def sample(
             distrib = torch.zeros_like(empirical_class_dist)
             distrib[i] = 1
             num_samples = val_major - empirical_class_dist[i].item()
-            x_temp, y_temp = diffusion.sample_all(num_samples, batch_size, distrib.float(), ddim=False)
+            x_temp, y_temp = diffusion.sample_all(
+                num_samples, batch_size, distrib.float(), ddim=False
+            )
             x_gen.append(x_temp)
             y_gen.append(y_temp)
-        
+
         x_gen = torch.cat(x_gen, dim=0)
         y_gen = torch.cat(y_gen, dim=0)
 
     else:
-        x_gen, y_gen = diffusion.sample_all(num_samples, batch_size, empirical_class_dist.float(), ddim=False)
-
+        x_gen, y_gen = diffusion.sample_all(
+            num_samples, batch_size, empirical_class_dist.float(), ddim=False
+        )
 
     # try:
     # except FoundNANsError as ex:
@@ -171,35 +187,37 @@ def sample(
 
     X_gen = np.clip(X_gen, clip_low, clip_high)
     stats_path = os.path.join(parent_dir, "latent_stats.npz")
-    
+
     # Check if we have hybrid latent+continuous data
     n_continuous = 0
     if os.path.exists(stats_path):
         stats = np.load(stats_path)
         n_continuous = int(stats.get("n_continuous", 0))
-        
+
         # Separate denormalization for latents and continuous variables
         if n_continuous > 0:
             mean_latent = stats.get("mean_latent")
             std_latent = stats.get("std_latent")
             mean_cont = stats.get("mean_cont")
             std_cont = stats.get("std_cont")
-            
+
             n_latent = X_gen.shape[1] - n_continuous
             X_latent = X_gen[:, :n_latent]
             X_continuous = X_gen[:, n_latent:]
-            
+
             # Denormalize latents
             if mean_latent is not None and std_latent is not None:
                 X_latent = X_latent * std_latent + mean_latent
-            
+
             # Denormalize continuous variables
             if mean_cont is not None and std_cont is not None:
                 X_continuous = X_continuous * std_cont + mean_cont
-            
+
             # Recombine
             X_gen = np.concatenate([X_latent, X_continuous], axis=1)
-            print(f"[INFO] Separated and denormalized: {n_latent} latent dims + {n_continuous} continuous vars")
+            print(
+                f"[INFO] Separated and denormalized: {n_latent} latent dims + {n_continuous} continuous vars"
+            )
         else:
             # Legacy path: no continuous variables
             mean = stats.get("mean_latent", stats.get("mean"))
@@ -215,7 +233,9 @@ def sample(
                         f"[WARNING] latent_stats shape {mean.shape} does not match sampled latents {X_gen.shape}; skipping denorm."
                     )
     else:
-        print("[WARNING] latent_stats.npz not found; keeping normalized latents after clipping.")
+        print(
+            "[WARNING] latent_stats.npz not found; keeping normalized latents after clipping."
+        )
 
     ###
     # X_num_unnorm = X_gen[:, :num_numerical_features]
@@ -231,13 +251,14 @@ def sample(
     X_num_ = X_gen
     if num_numerical_features < X_gen.shape[1]:
         # Inverse categorical transform back to original category tokens.
-        np.save(os.path.join(parent_dir, 'X_cat_unnorm'), X_gen[:, num_numerical_features:])
+        np.save(
+            os.path.join(parent_dir, "X_cat_unnorm"), X_gen[:, num_numerical_features:]
+        )
         # _, _, cat_encoder = lib.cat_encode({'train': X_cat_real}, T_dict['cat_encoding'], y_real, T_dict['seed'], True)
         if D.cat_transform is not None:
-            if T_dict['cat_encoding'] == 'one-hot':
+            if T_dict["cat_encoding"] == "one-hot":
                 X_gen[:, num_numerical_features:] = to_good_ohe(
-                    D.cat_transform.steps[0][1],
-                    X_num_[:, num_numerical_features:]
+                    D.cat_transform.steps[0][1], X_num_[:, num_numerical_features:]
                 )
             X_cat = D.cat_transform.inverse_transform(X_gen[:, num_numerical_features:])
         else:
@@ -246,25 +267,47 @@ def sample(
     if num_numerical_features_ != 0:
         # Inverse numeric normalization back to the original feature scale.
         # _, normalize = lib.normalize({'train' : X_num_real}, T_dict['normalization'], T_dict['seed'], True)
-        print(f"[DEBUG] Before inverse: X_gen[:, :num_numerical_features] shape = {X_gen[:, :num_numerical_features].shape}")
-        print(f"[DEBUG] num_numerical_features = {num_numerical_features}, num_numerical_features_ = {num_numerical_features_}")
-        print(f"[DEBUG] X_gen normalized stats: min={X_gen[:, :num_numerical_features].min():.4f}, max={X_gen[:, :num_numerical_features].max():.4f}, mean={X_gen[:, :num_numerical_features].mean():.4f}")
+        print(
+            f"[DEBUG] Before inverse: X_gen[:, :num_numerical_features] shape = {X_gen[:, :num_numerical_features].shape}"
+        )
+        print(
+            f"[DEBUG] num_numerical_features = {num_numerical_features}, num_numerical_features_ = {num_numerical_features_}"
+        )
+        print(
+            f"[DEBUG] X_gen normalized stats: min={X_gen[:, :num_numerical_features].min():.4f}, max={X_gen[:, :num_numerical_features].max():.4f}, mean={X_gen[:, :num_numerical_features].mean():.4f}"
+        )
         print(f"[DEBUG] Scaler type: {type(D.num_transform)}")
-        if hasattr(D.num_transform, 'mean_'):
-            print(f"[DEBUG] Scaler mean shape: {D.num_transform.mean_.shape}, first 3 values: {D.num_transform.mean_[:3]}")
-            print(f"[DEBUG] Scaler scale shape: {D.num_transform.scale_.shape}, first 3 values: {D.num_transform.scale_[:3]}")
-        np.save(os.path.join(parent_dir, 'X_num_unnorm'), X_gen[:, :num_numerical_features])
+        if hasattr(D.num_transform, "mean_"):
+            print(
+                f"[DEBUG] Scaler mean shape: {D.num_transform.mean_.shape}, first 3 values: {D.num_transform.mean_[:3]}"
+            )
+            print(
+                f"[DEBUG] Scaler scale shape: {D.num_transform.scale_.shape}, first 3 values: {D.num_transform.scale_[:3]}"
+            )
+        np.save(
+            os.path.join(parent_dir, "X_num_unnorm"), X_gen[:, :num_numerical_features]
+        )
         if D.num_transform is not None:
-            X_num_ = D.num_transform.inverse_transform(X_gen[:, :num_numerical_features])
+            X_num_ = D.num_transform.inverse_transform(
+                X_gen[:, :num_numerical_features]
+            )
             print(f"[DEBUG] After inverse: X_num_ shape = {X_num_.shape}")
-            print(f"[DEBUG] X_num_ stats: min={X_num_.min():.2f}, max={X_num_.max():.2f}, mean={X_num_.mean():.2f}")
+            print(
+                f"[DEBUG] X_num_ stats: min={X_num_.min():.2f}, max={X_num_.max():.2f}, mean={X_num_.mean():.2f}"
+            )
         else:
-            print("[DEBUG] No numeric normalizer present; skipping inverse_transform and using generated values as-is.")
+            print(
+                "[DEBUG] No numeric normalizer present; skipping inverse_transform and using generated values as-is."
+            )
             X_num_ = X_gen[:, :num_numerical_features]
         X_num = X_num_[:, :num_numerical_features]
 
-        X_num_real = np.load(os.path.join(real_data_path, "X_num_train.npy"), allow_pickle=True)
-        print(f"[DEBUG] X_num_real shape = {X_num_real.shape}, stats: min={X_num_real.min():.2f}, max={X_num_real.max():.2f}")
+        X_num_real = np.load(
+            os.path.join(real_data_path, "X_num_train.npy"), allow_pickle=True
+        )
+        print(
+            f"[DEBUG] X_num_real shape = {X_num_real.shape}, stats: min={X_num_real.min():.2f}, max={X_num_real.max():.2f}"
+        )
         disc_cols = []
         for col in range(X_num_real.shape[1]):
             uniq_vals = np.unique(X_num_real[:, col])
@@ -272,17 +315,21 @@ def sample(
                 disc_cols.append(col)
         print("Discrete cols:", disc_cols)
         removed_first_col = False
-        if model_params['num_classes'] == 0:
+        if model_params["num_classes"] == 0:
             # Only manipulate first column when NOT conditioning on y
-            if not model_params['is_y_cond']:
-                print(f"[DEBUG] Unconditional mode: X_num shape before removing y = {X_num.shape}")
+            if not model_params["is_y_cond"]:
+                print(
+                    f"[DEBUG] Unconditional mode: X_num shape before removing y = {X_num.shape}"
+                )
                 y_gen = np.zeros(X_num.shape[0])
                 X_num = X_num[:, 1:]
                 removed_first_col = True
                 print(f"[DEBUG] After removing y: X_num shape = {X_num.shape}")
             else:
                 # is_y_cond = True (latent setup) -> keep all latent dims intact
-                print("[DEBUG] Conditional regression on latents: keeping all latent dimensions; not treating first column as y.")
+                print(
+                    "[DEBUG] Conditional regression on latents: keeping all latent dimensions; not treating first column as y."
+                )
         if len(disc_cols):
             # Adjust indices only if we actually removed first column
             if removed_first_col:
@@ -294,7 +341,7 @@ def sample(
 
     if num_numerical_features != 0:
         print("Num shape: ", X_num.shape)
-        np.save(os.path.join(parent_dir, 'X_num_train'), X_num)
+        np.save(os.path.join(parent_dir, "X_num_train"), X_num)
     if num_numerical_features < X_gen.shape[1]:
-        np.save(os.path.join(parent_dir, 'X_cat_train'), X_cat)
-    np.save(os.path.join(parent_dir, 'y_train'), y_gen)
+        np.save(os.path.join(parent_dir, "X_cat_train"), X_cat)
+    np.save(os.path.join(parent_dir, "y_train"), y_gen)

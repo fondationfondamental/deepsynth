@@ -319,7 +319,7 @@ def main():
         default=None,
         help="Path to .npy latents file (auto-selected if not provided)",
     )
-    parser.add_argument("--processed", default="data/AllSZ_processed_test.csv")
+    parser.add_argument("--processed", default="data/AllSZ_processed_test2.csv")
     parser.add_argument("--output", default="exp/vae/synth_vae_best_encoded.csv")
     parser.add_argument("--hidden-dim", type=int, default=256)
     parser.add_argument("--nhead", type=int, default=8)

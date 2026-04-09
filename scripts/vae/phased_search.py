@@ -615,7 +615,7 @@ def main():
     parser.add_argument(
         "--processed_csv",
         type=str,
-        default="AllSZ_processed_test.csv",
+        default="AllSZ_processed_test2.csv",
         help="Path to processed CSV file",
     )
     parser.add_argument(

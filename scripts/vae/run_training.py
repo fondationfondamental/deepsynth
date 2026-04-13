@@ -86,8 +86,8 @@ df_processed, metadata = load_preprocessed_data("data/AllSZ_processed_test2.csv"
 # Continuous columns are disabled for this experiment (kept as an empty list).
 # To re-enable them, uncomment the first assignment.
 
-# continuous_cols = metadata[metadata == "continue"].index.tolist()
-continuous_cols = []
+continuous_cols = metadata[metadata == "continue"].index.tolist()
+# continuous_cols = []
 cat_cols = metadata[metadata == "cat"].index.tolist()
 ord_cols = metadata[metadata == "ord"].index.tolist()
 

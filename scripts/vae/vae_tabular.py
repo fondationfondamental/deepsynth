@@ -21,6 +21,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import Dataset, DataLoader, random_split
+from scipy.stats import wasserstein_distance
 
 # ---------------------------------------------------------------------------
 # 1. Transformer encoder
@@ -628,8 +629,23 @@ def vae_loss(
     # Numeric reconstruction (masked MSE)
     rec_num = torch.tensor(0.0, device=device)
     if x_num.numel() > 0 and num_out.numel() > 0:
-        mse = (num_out - x_num) ** 2
-        rec_num = (mse * mask_num).sum() / (mask_num.sum() + 1e-8)
+        huber = F.huber_loss(
+            num_out * mask_num, x_num * mask_num, reduction="none", delta=1.0
+        )
+        rec_num = (huber * mask_num).sum() / (mask_num.sum() + 1e-8)
+
+        # Add variance matching penalty for observed values
+        if mask_num.sum() > 0:
+            observed_mask = mask_num.bool()
+            if observed_mask.sum() > 1:  # Need at least 2 values for variance
+                x_var = torch.var(x_num[observed_mask], unbiased=False)
+                pred_var = torch.var(num_out[observed_mask], unbiased=False)
+                if x_var > 1e-6:  # Avoid division by very small numbers
+                    var_ratio = pred_var / x_var
+                    var_penalty = 0.1 * torch.abs(
+                        var_ratio - 1.0
+                    )  # Encourage var_ratio ~ 1
+                    rec_num += var_penalty
 
     # Categorical reconstruction (masked cross-entropy)
     rec_cat = torch.tensor(0.0, device=device)
@@ -671,7 +687,16 @@ def vae_loss(
         and num_mask_logits.numel() > 0
     ):
         mask_bce = F.binary_cross_entropy_with_logits(num_mask_logits, mask_num)
-        mask_loss += mask_bce
+        mask_loss += 0.05 * mask_bce  # Équilibre : 5x moins qu'origine
+
+        # Add NaN ratio penalty with reduced weight
+        predicted_mask = torch.sigmoid(num_mask_logits)
+        actual_nan_ratio = 1 - predicted_mask.mean()
+        target_nan_ratio = 0.3  # Target 30% NaN like real data
+        nan_ratio_penalty = 2.0 * torch.abs(
+            actual_nan_ratio - target_nan_ratio
+        )  # 5x moins
+        mask_loss += nan_ratio_penalty
 
     if (
         cat_mask_logits is not None
@@ -729,6 +754,7 @@ def train_vae(
     hidden_dim=64,
     nhead=8,
     emb_dim=3,
+    w1_weight=0.1,  # Weight for W1 distance in training loss
     device="cuda" if torch.cuda.is_available() else "cpu",
 ):
     """Train a TabVAE with adaptive β scheduling via a PI controller.
@@ -757,6 +783,7 @@ def train_vae(
         hidden_dim (int): Hidden layer width.
         nhead (int): Number of transformer attention heads.
         emb_dim (int): Base embedding dimension for cat/ord features.
+        w1_weight (float): Weight for W1 distance penalty in training loss.
         device (str): Torch device string ("cuda" or "cpu").
 
     Returns:
@@ -838,6 +865,22 @@ def train_vae(
                 ord_cardinalities,
                 beta=beta,
             )
+
+            # Add W1 distance penalty for continuous variables
+            if w1_weight > 0 and X_num is not None and X_num.shape[1] > 0:
+                observed_mask = mask_num.bool()
+                if observed_mask.sum() > 1:  # Need at least 2 values for W1
+                    # Get observed values
+                    real_observed = x_num[observed_mask]
+                    synthetic_observed = num_out[observed_mask]
+
+                    # Calculate W1 distance on this batch
+                    w1_batch = wasserstein_distance(
+                        real_observed.detach().cpu().numpy(),
+                        synthetic_observed.detach().cpu().numpy(),
+                    )
+                    # Add W1 penalty to loss
+                    loss += w1_weight * w1_batch
 
             opt.zero_grad()
             loss.backward()

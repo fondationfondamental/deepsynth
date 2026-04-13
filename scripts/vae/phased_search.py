@@ -39,6 +39,7 @@ import numpy as np
 import pandas as pd
 import torch
 from torch.utils.data import DataLoader, random_split
+from scipy.stats import wasserstein_distance
 
 from vae_tabular import TabularDataset, train_vae, vae_loss
 
@@ -60,7 +61,7 @@ class SearchConfig:
     """
 
     # Latent space
-    z_dim: int = 32
+    z_dim: int = 128
 
     # β PI-controller
     beta_init: float = 0.1
@@ -70,14 +71,17 @@ class SearchConfig:
     Kp: float = 0.01
     Ki: float = 0.001
 
+    # W1 distance weighting (reduced to maintain accuracy)
+    w1_weight: float = 0.05
+
     # Embeddings and data
     emb_dim: int = 3
     batch_size: int = 128
-    epochs: int = 40
+    epochs: int = 60
 
     # Transformer architecture
-    hidden_dim: int = 256
-    nhead: int = 4
+    hidden_dim: int = 512
+    nhead: int = 8
 
 
 # ---------------------------------------------------------------------------
@@ -88,15 +92,15 @@ class SearchConfig:
 def load_dataset(csv_path):
     """Load the preprocessed dataset for hyperparameter search.
 
-    The CSV is expected to already contain integer-encoded categorical and
-    ordinal variables (0, 1, 2, ...) with -1 for missing values.
+    The CSV is expected to contain continuous variables (float), and integer-encoded
+    categorical and ordinal variables (0, 1, 2, ...) with -1 for missing values.
 
     Args:
         csv_path (str): Path to the preprocessed CSV.
 
     Returns:
         tuple:
-            X_num (None)                  : Reserved; always None for now.
+            X_num (np.ndarray)            : Continuous array (N, n_num); NaN = missing.
             X_cat (np.ndarray)            : Categorical array (N, n_cat); -1 = missing.
             X_ord (np.ndarray)            : Ordinal array (N, n_ord); -1 = missing.
             cat_cardinalities (list[int]) : Classes per categorical column.
@@ -113,15 +117,24 @@ def load_dataset(csv_path):
     df = raw.iloc[2:].copy()
     df.columns = column_names
 
-    cat_cols = [c for c in metadata[metadata == "cat"].index if c != "usubjid"]
-    ord_cols = [c for c in metadata[metadata == "ord"].index if c != "usubjid"]
+    cont_cols = [c for c in metadata[metadata == "continue"].index if c != "usubjid"]
+    # cat_cols = [c for c in metadata[metadata == "cat"].index if c != "usubjid"]
+    # ord_cols = [c for c in metadata[metadata == "ord"].index if c != "usubjid"]
+    cat_cols = []
+    ord_cols = []
 
-    # Convert to numeric (already encoded integers in the CSV)
+    # Convert to numeric
+    for col in cont_cols:
+        df[col] = pd.to_numeric(df[col], errors="coerce").astype(np.float32)
     for col in cat_cols + ord_cols:
         df[col] = pd.to_numeric(df[col], errors="coerce").astype(np.int64)
 
     N = len(df)
-    X_num = None  # continuous features excluded from training
+    X_num = (
+        df[cont_cols].to_numpy(dtype=np.float32)
+        if cont_cols
+        else np.empty((N, 0), dtype=np.float32)
+    )
 
     X_cat = (
         df[cat_cols].to_numpy(dtype=np.int64)
@@ -210,6 +223,10 @@ def evaluate_model(
     kld_total = 0.0
     kld_batches = 0
 
+    # Collect data for W1 distance calculation
+    real_num_vals = []
+    synthetic_num_vals = []
+
     with torch.no_grad():
         for x_num, x_cat, x_ord, mask_num, mask_cat, mask_ord in val_dl:
             x_num = x_num.to(device)
@@ -230,6 +247,18 @@ def evaluate_model(
                 mu,
                 logvar,
             ) = model(x_num, x_cat, x_ord, mask_num, mask_cat, mask_ord)
+
+            # Collect values for W1 calculation (only observed values)
+            if X_num is not None and X_num.shape[1] > 0:
+                observed_mask = mask_num.bool()
+                if observed_mask.sum() > 0:
+                    # Real values (observed only)
+                    real_observed = x_num[observed_mask]
+                    real_num_vals.append(real_observed.cpu().numpy())
+
+                    # Synthetic values (corresponding positions)
+                    synthetic_observed = num_out[observed_mask]
+                    synthetic_num_vals.append(synthetic_observed.cpu().numpy())
 
             # β=1 gives the standard ELBO for a fair cross-config comparison
             loss, _, _, _, _, _ = vae_loss(
@@ -262,6 +291,16 @@ def evaluate_model(
     val_loss /= val_samples
     kld_mean = kld_total / max(kld_batches, 1)
 
+    # Calculate W1 distance for continuous variables
+    w1_distance = 0.0
+    if real_num_vals and synthetic_num_vals:
+        # Concatenate all batches
+        all_real = np.concatenate(real_num_vals, axis=0)
+        all_synthetic = np.concatenate(synthetic_num_vals, axis=0)
+
+        # Calculate W1 distance
+        w1_distance = wasserstein_distance(all_real, all_synthetic)
+
     # Latent-space diagnostics
     mu_np = np.concatenate(mu_vals, axis=0)
     logvar_np = np.concatenate(logvar_vals, axis=0)
@@ -289,12 +328,16 @@ def evaluate_model(
     latent_var_norm = latent_var / (latent_var + 1.0)
     latent_indep_norm = latent_indep
 
+    # Normalize W1 distance (typical range 0-2 for normalized data)
+    w1_norm = min(w1_distance / 2.0, 1.0)  # Cap at 1.0
+
     score = (
         1.0 * val_loss
         + 0.5 * kld_gap
         + 0.5 * dead_ratio
         + 0.3 * (1.0 - latent_var_norm)
         + 0.3 * (1.0 - latent_indep_norm)
+        + 0.4 * w1_norm  # Add W1 distance to composite score
     )
 
     return {
@@ -303,6 +346,7 @@ def evaluate_model(
         "latent_var": latent_var,
         "latent_indep": latent_indep,
         "dead_dims": dead_dims,
+        "w1_distance": w1_distance,
         "score": score,
     }
 
@@ -385,6 +429,7 @@ def train_and_eval(
             hidden_dim=cfg.hidden_dim,
             nhead=cfg.nhead,
             emb_dim=cfg.emb_dim,
+            w1_weight=cfg.w1_weight,  # Add W1 penalty during training
             device=device,
         )
     finally:
@@ -400,7 +445,7 @@ def train_and_eval(
                 beta_final = float(match.group(1))
                 break
 
-    torch.save(model.state_dict(), "tmp_vae_vae.pth")
+    torch.save(model.state_dict(), "exp/vae/tmp_vae_vae.pth")
 
     metrics = evaluate_model(
         model,
@@ -657,7 +702,7 @@ def main():
     if "phase1" in run_phases:
         phase1_configs = [
             SearchConfig(**{**base.__dict__, "z_dim": z_dim, "target_kld": target_kld})
-            for z_dim in [32, 64]
+            for z_dim in [64, 128]
             for target_kld in [3.0]
         ]
         phase1_results = run_phase(
@@ -733,8 +778,8 @@ def main():
                 }
             )
             for emb_dim in [3, 4]
-            for batch_size in [128, 256]
-            for epochs in [40, 60]
+            for batch_size in [64, 128]
+            for epochs in [60]
         ]
         phase3_results = run_phase(
             "phase3",
@@ -779,7 +824,7 @@ def main():
                     "nhead": nhead,
                 }
             )
-            for hidden_dim in [128, 256]
+            for hidden_dim in [256, 512]
             for nhead in [8, 16]
         ]
         phase4_results = run_phase(

@@ -314,7 +314,7 @@ def main():
             args.processed_csv
         )
         if args.n_num is None:
-            args.n_num = 0
+            args.n_num = n_num
         if not cat_cardinalities:
             cat_cardinalities = cat_inferred
         if not ord_cardinalities:

@@ -185,17 +185,33 @@ def decode_latents(
     ord_cols = cfg["ord_cols"]
 
     # Step 2: recover cardinalities from the processed CSV
+    # BUT only for the columns that were actually used during training
     (
         _,
         _,
         _,
-        cat_cardinalities,
-        ord_cardinalities,
+        all_cat_cardinalities,
+        all_ord_cardinalities,
         meta_row,
         missing_rates,
         ord_values,
     ) = load_metadata_and_cardinalities(processed_path)
     num_missing_rates, cat_missing_rates, ord_missing_rates = missing_rates
+
+    # Filter cardinalities to match the trained columns only
+    if cat_cols:
+        all_cat_cols = meta_row[meta_row == "cat"].index.tolist()
+        cat_indices = [all_cat_cols.index(c) for c in cat_cols]
+        cat_cardinalities = [all_cat_cardinalities[i] for i in cat_indices]
+    else:
+        cat_cardinalities = []
+
+    if ord_cols:
+        all_ord_cols = meta_row[meta_row == "ord"].index.tolist()
+        ord_indices = [all_ord_cols.index(c) for c in ord_cols]
+        ord_cardinalities = [all_ord_cardinalities[i] for i in ord_indices]
+    else:
+        ord_cardinalities = []
 
     # Step 3: load latent vectors
     latents = np.load(latents_path)
@@ -232,9 +248,8 @@ def decode_latents(
 
     # Step 5: decode latent vectors
     z = torch.from_numpy(latents.astype(np.float32)).to(device)
+    # Let the VAE decide the mask, don't force it to ones
     mask_num = None
-    if len(continuous_cols) > 0:
-        mask_num = torch.ones((z.shape[0], len(continuous_cols)), device=device)
 
     with torch.no_grad():
         (
@@ -247,22 +262,35 @@ def decode_latents(
         ) = model.decode_from_latent(z, mask_num)
 
         num_mask = torch.bernoulli(torch.sigmoid(num_mask_logits)).cpu().numpy()
-        cat_mask = (
-            torch.bernoulli(
-                torch.sigmoid(torch.cat([logit for logit in cat_mask_logits], dim=1))
+
+        if cat_mask_logits:
+            cat_mask = (
+                torch.bernoulli(
+                    torch.sigmoid(
+                        torch.cat([logit for logit in cat_mask_logits], dim=1)
+                    )
+                )
+                .cpu()
+                .numpy()
             )
-            .cpu()
-            .numpy()
-        )
-        ord_mask = (
-            torch.bernoulli(
-                torch.sigmoid(torch.cat([logit for logit in ord_mask_logits], dim=1))
+        else:
+            cat_mask = np.empty((z.shape[0], 0))
+
+        if ord_mask_logits:
+            ord_mask = (
+                torch.bernoulli(
+                    torch.sigmoid(
+                        torch.cat([logit for logit in ord_mask_logits], dim=1)
+                    )
+                )
+                .cpu()
+                .numpy()
             )
-            .cpu()
-            .numpy()
-        )
+        else:
+            ord_mask = np.empty((z.shape[0], 0))
 
     # Step 6: post-process each modality
+    # Use the mean (num_mu) for reconstruction
     num_np = (
         num_out.cpu().numpy() if len(continuous_cols) > 0 else np.empty((z.shape[0], 0))
     )

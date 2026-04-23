@@ -169,7 +169,6 @@ except FileNotFoundError:
     print("best_vae_config.json not found, using default configuration")
     best_cfg = {
         "batch_size": 128,
-        "batch_size": 128,
         "epochs": 60,
         "z_dim": 64,  # dimensionality of the latent space
         "beta_init": 0.1,  # initial KL weight (β-VAE style)

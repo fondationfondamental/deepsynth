@@ -18,7 +18,7 @@ class DiffusionConfig:
     steps: int
     lr: float
     num_timesteps: int
-    scheduler: str = "cosine"
+    scheduler: str = "linear"
     sample_batch_size: int = 2000
     clip_low: float = -6.0
     clip_high: float = 6.0
@@ -306,7 +306,7 @@ def main() -> None:
     p.add_argument("--lr", type=float, default=2e-5)
     p.add_argument("--weight_decay", type=float, default=1e-4)
     p.add_argument("--num_timesteps", type=int, default=1000)
-    p.add_argument("--scheduler", default="cosine")
+    p.add_argument("--scheduler", default="linear")
     p.add_argument("--gaussian_loss_type", default="mse")
     p.add_argument("--device", default=("cuda" if torch.cuda.is_available() else "cpu"))
     p.add_argument("--seed", type=int, default=0)

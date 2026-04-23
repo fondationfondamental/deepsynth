@@ -96,13 +96,13 @@ stages:
     deps:
     - path: scripts/preprocessing/prepare_processed.py
       hash: md5
-      md5: b8109e8ca833c69d121a5e53fd2fbf40
-      size: 8664
+      md5: 7c6cbcaca13762a912c299cfcbec7b9b
+      size: 13355
     outs:
     - path: data/AllSZ_processed.csv
       hash: md5
-      md5: 5da32690d63c231b5a7fbe01d948f5d3
-      size: 22455886
+      md5: f736ad4c3f7f5f092177e4de452f49e7
+      size: 17746306
   diffusion_select_best_vae:
     cmd: PYTHONPATH=. python scripts/diffusion/select_best_vae_run.py 
       --metrics_csv exp/vae/AllSZ_run_metrics.csv --out_json 
@@ -178,8 +178,8 @@ stages:
       nfiles: 3
     - path: scripts/diffusion/run_diffusion.py
       hash: md5
-      md5: e8d18430083e29f6f44aab6894bc8942
-      size: 6236
+      md5: de6681ee4914b4be1753f2b04746688d
+      size: 7281
     - path: scripts/diffusion/sample.py
       hash: md5
       md5: 465e43511f861cfe78863972e81e4960
@@ -191,9 +191,9 @@ stages:
     outs:
     - path: exp/diffusion/run
       hash: md5
-      md5: 2ee9db1f6850968ac759d55f2567fefc.dir
-      size: 7642152
-      nfiles: 14
+      md5: a9ed086266aa94e3af2504aa93083ca1.dir
+      size: 11495590
+      nfiles: 17
   diffusion_decode:
     cmd: PYTHONPATH=. python scripts/diffusion/decode_latents_diffusion.py 
       --best_vae_json exp/diffusion/best_vae_run.json --best_diffusion_json 
@@ -211,17 +211,17 @@ stages:
       size: 590
     - path: exp/diffusion/run
       hash: md5
-      md5: 2ee9db1f6850968ac759d55f2567fefc.dir
-      size: 7642152
-      nfiles: 14
+      md5: a9ed086266aa94e3af2504aa93083ca1.dir
+      size: 11495590
+      nfiles: 17
     - path: exp/diffusion/search/best_phase.json
       hash: md5
       md5: 88ec10f3c5bb9eed5ac9973cf4404451
       size: 515
     - path: scripts/diffusion/decode_latents_diffusion.py
       hash: md5
-      md5: 32183c3b15539ddd112bbd6ed515371a
-      size: 14715
+      md5: 99e837c6f728a86c672c6390d887cef7
+      size: 15164
     - path: scripts/vae/vae_tabular.py
       hash: md5
       md5: c6e1dcbc93f271fe36ae1c9d8256b530
@@ -229,8 +229,8 @@ stages:
     outs:
     - path: exp/diffusion/synth_diffusion_best_encoded.csv
       hash: md5
-      md5: 20d89fe24adab29553e7d8a4c6efd38a
-      size: 1169762
+      md5: 42c7ee0ef6d9a1ff48e480c9d052754f
+      size: 1170554
   extract_continuous:
     cmd: PYTHONPATH=. python scripts/vae/extract_continuous_vars.py 
       --processed_csv data/AllSZ_processed_test.csv --output_npy 

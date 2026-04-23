@@ -305,6 +305,14 @@ def main():
         args.parent_dir, args.latent_dir, args.split, args.latents
     )
     latents = np.load(latents_path)
+    # === Inverse whitening : z = Σ^{+1/2} z' ===
+    sigma_sqrt_path = os.path.join(args.parent_dir, "sigma_sqrt.npy")
+    if os.path.exists(sigma_sqrt_path):
+        sigma_sqrt = np.load(sigma_sqrt_path)
+        latents = latents @ sigma_sqrt.T  # retour dans l'espace VAE original
+        print(f"[INFO] Inverse whitening applied from {sigma_sqrt_path}")
+    else:
+        print("[WARN] sigma_sqrt.npy not found — skipping inverse whitening")
 
     cat_cardinalities = _parse_int_list(args.cat_cardinalities)
     ord_cardinalities = _parse_int_list(args.ord_cardinalities)

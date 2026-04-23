@@ -23,6 +23,7 @@ exp/vae/*.pth
 exp/vae/*.csv
 exp/vae/latents/
 data/AllSZ_processed*.csv
+latent_quality_analysis/*.txt
 
 configs/
 data/

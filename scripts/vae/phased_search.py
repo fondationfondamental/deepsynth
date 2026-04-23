@@ -77,7 +77,7 @@ class SearchConfig:
 
     # Transformer architecture
     hidden_dim: int = 256
-    nhead: int = 8
+    nhead: int = 4
 
 
 # ---------------------------------------------------------------------------

@@ -79,12 +79,35 @@ def main():
 
     os.makedirs(args.parent_dir, exist_ok=True)
 
+    # Latents' whitening
+    raw_latents = np.load(args.latent_npy)  # (N, d)
+
+    # Σ^{-1/2} with eigenvalue decomposition
+    cov = np.cov(raw_latents, rowvar=False)  # (d, d)
+    eigvals, eigvecs = np.linalg.eigh(cov)
+    eigvals = np.clip(eigvals, 1e-8, None)  # stabilité numérique
+    sigma_inv_sqrt = eigvecs @ np.diag(eigvals**-0.5) @ eigvecs.T  # Σ^{-1/2}
+
+    np.save(os.path.join(args.parent_dir, "sigma_inv_sqrt.npy"), sigma_inv_sqrt)
+    np.save(
+        os.path.join(args.parent_dir, "sigma_sqrt.npy"),
+        eigvecs @ np.diag(eigvals**0.5) @ eigvecs.T,
+    )  # Σ^{+1/2} for decode
+
+    # Apply z' = Σ^{-1/2} z
+    whitened_latents = raw_latents @ sigma_inv_sqrt.T
+
+    # Save whitened latents temporarily
+    whitened_path = os.path.join(args.parent_dir, "whitened_latents.npy")
+    np.save(whitened_path, whitened_latents)
+    args.latent_npy = whitened_path
+
     model_params = {
         "num_classes": 0,
         "is_y_cond": True,
         "rtdl_params": {
-            "d_layers": [256, 256],  # Same as diffusion_search
-            "dropout": 0.0,  # Same as diffusion_search
+            "d_layers": [256, 256],
+            "dropout": 0.0,
         },
     }
 

@@ -20,12 +20,12 @@ class DiffusionConfig:
     num_timesteps: int
     scheduler: str = "linear"
     sample_batch_size: int = 2000
-    clip_low: float = -6.0
-    clip_high: float = 6.0
+    clip_low: float = -4.0
+    clip_high: float = 4.0
     sample_cats: bool = False
     sample_ords: bool = False
-    cat_temp: float = 1.0
-    ord_temp: float = 1.0
+    cat_temp: float = 1.2
+    ord_temp: float = 1.2
 
 
 config_cache = {}
@@ -178,8 +178,8 @@ def _phase1_configs() -> List[DiffusionConfig]:
     the std error in generated latents (currently ~1.68, target <0.5).
     """
     configs = []
-    for steps in [20000, 50000]:
-        for num_timesteps in [2000]:
+    for steps in [30000]:
+        for num_timesteps in [3000]:
             name = f"p1_s{steps}_t{num_timesteps}"
             configs.append(
                 DiffusionConfig(
@@ -189,6 +189,10 @@ def _phase1_configs() -> List[DiffusionConfig]:
                     num_timesteps=num_timesteps,
                     clip_low=-4.0,
                     clip_high=4.0,
+                    sample_cats=True,
+                    sample_ords=True,
+                    cat_temp=1.2,
+                    ord_temp=1.2,
                 )
             )
     return configs
@@ -219,8 +223,8 @@ def _phase2_configs(best: DiffusionConfig) -> List[DiffusionConfig]:
 
 def _phase3_configs(best: DiffusionConfig) -> List[DiffusionConfig]:
     configs = []
-    for lr in [2e-5, 1e-5]:
-        for scheduler in ["cosine", "linear"]:
+    for lr in [2e-5, 1e-5, 5e-6]:
+        for scheduler in ["linear", "cosine"]:
             name = f"p3_lr{lr}_{scheduler}"
             configs.append(
                 DiffusionConfig(
@@ -385,7 +389,7 @@ def main() -> None:
         best_p1 = {
             "steps": 5000,
             "lr": 2e-5,
-            "num_timesteps": 2000,
+            "num_timesteps": 1000,
             "clip_low": -4.0,
             "clip_high": 4.0,
         }
@@ -395,17 +399,17 @@ def main() -> None:
             raise ValueError("phase2 requires phase1 (best config).")
         best_name = best_p1.get(
             "name",
-            f"p1_s{best_p1['steps']}_lr{best_p1['lr']}_t{best_p1['num_timesteps']}_clip{best_p1.get('clip_low', -6.0)}_{best_p1.get('clip_high', 6.0)}",
+            f"p1_s{best_p1['steps']}_lr{best_p1['lr']}_t{best_p1['num_timesteps']}_clip{best_p1.get('clip_low', -4.0)}_{best_p1.get('clip_high', 4.0)}",
         )
         best_cfg = DiffusionConfig(
             name=best_name,
             steps=int(best_p1["steps"]),
             lr=float(best_p1["lr"]),
             num_timesteps=int(best_p1["num_timesteps"]),
-            scheduler=best_p1.get("scheduler", "cosine"),
+            scheduler=best_p1.get("scheduler", "linear"),
             sample_batch_size=int(best_p1.get("sample_batch_size", 2000)),
-            clip_low=float(best_p1.get("clip_low", -6.0)),
-            clip_high=float(best_p1.get("clip_high", 6.0)),
+            clip_low=float(best_p1.get("clip_low", -4.0)),
+            clip_high=float(best_p1.get("clip_high", 4.0)),
         )
         phase2_results = _run_phase(
             "2", _phase2_configs(best_cfg), args, model_params, T_dict
@@ -431,12 +435,12 @@ def main() -> None:
                 num_timesteps=int(best_p2["num_timesteps"]),
                 scheduler=best_p2["scheduler"],
                 sample_batch_size=int(best_p2["sample_batch_size"]),
-                clip_low=float(best_p2.get("clip_low", -6.0)),
-                clip_high=float(best_p2.get("clip_high", 6.0)),
+                clip_low=float(best_p2.get("clip_low", -4.0)),
+                clip_high=float(best_p2.get("clip_high", 4.0)),
                 sample_cats=bool(best_p2.get("sample_cats", False)),
                 sample_ords=bool(best_p2.get("sample_ords", False)),
-                cat_temp=float(best_p2.get("cat_temp", 1.0)),
-                ord_temp=float(best_p2.get("ord_temp", 1.0)),
+                cat_temp=float(best_p2.get("cat_temp", 1.2)),
+                ord_temp=float(best_p2.get("ord_temp", 1.2)),
             )
         elif best_p1 is not None:
             best_cfg = DiffusionConfig(
@@ -446,8 +450,8 @@ def main() -> None:
                 num_timesteps=int(best_p1["num_timesteps"]),
                 scheduler=best_p1["scheduler"],
                 sample_batch_size=int(best_p1["sample_batch_size"]),
-                clip_low=float(best_p1.get("clip_low", -6.0)),
-                clip_high=float(best_p1.get("clip_high", 6.0)),
+                clip_low=float(best_p1.get("clip_low", -4.0)),
+                clip_high=float(best_p1.get("clip_high", 4.0)),
             )
         else:
             raise ValueError("phase3 requires phase1 (best config).")

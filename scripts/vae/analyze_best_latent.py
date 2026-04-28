@@ -119,9 +119,8 @@ def analyze_latent_numpy(latents: np.ndarray, output_dir: str = None) -> dict:
     all_metrics["dims_for_90pct_variance"] = dims_90
     all_metrics["dims_for_95pct_variance"] = dims_95
     all_metrics["dims_for_99pct_variance"] = dims_99
-    all_metrics["effective_rank"] = np.exp(
-        np.sum(eigenvalues / total_var * np.log(eigenvalues / total_var + 1e-12))
-    )
+    p = eigenvalues / total_var
+    all_metrics["effective_rank"] = np.exp(-np.sum(p * np.log(p + 1e-12)))
 
     # Dominance metrics
     all_metrics["top1_variance_ratio"] = eigenvalues[0] / total_var

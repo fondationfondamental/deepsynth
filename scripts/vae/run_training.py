@@ -86,10 +86,13 @@ df_processed, metadata = load_preprocessed_data("data/AllSZ_processed_test2.csv"
 # Continuous columns are disabled for this experiment (kept as an empty list).
 # To re-enable them, uncomment the first assignment.
 
-# continuous_cols = metadata[metadata == "continue"].index.tolist()
-continuous_cols = []
-cat_cols = metadata[metadata == "cat"].index.tolist()
-ord_cols = metadata[metadata == "ord"].index.tolist()
+continuous_cols = metadata[metadata == "continue"].index.tolist()
+# continuous_cols = []
+# cat_cols = metadata[metadata == "cat"].index.tolist()
+# ord_cols = metadata[metadata == "ord"].index.tolist()
+
+cat_cols = []
+ord_cols = []
 
 # Remove the patient identifier from every feature group so it is never
 # passed as a training feature
@@ -215,8 +218,16 @@ for run_idx in range(3):
     sys.stdout = output_capture
 
     try:
-        # Train the VAE for this run; the model is returned for evaluation
-        model = train_vae(
+        (
+            model,
+            best_epoch,
+            best_val_loss,
+            beta,
+            beta_ok,
+            best_rec_num,
+            best_rec_cat,
+            best_rec_ord,
+        ) = train_vae(
             X_num=X_num,
             X_cat=X_cat,
             X_ord=X_ord,
@@ -234,6 +245,7 @@ for run_idx in range(3):
             Ki=best_cfg["Ki"],
             hidden_dim=best_cfg["hidden_dim"],
             nhead=best_cfg["nhead"],
+            correlation_weight=0.5,
         )
     finally:
         # Always restore stdout even if training raises an exception
@@ -305,6 +317,9 @@ for run_idx in range(3):
             "latents_file": out_file,
             "beta_final": beta_final,
             "beta_ok": beta_ok,
+            "best_rec_num": best_rec_num,
+            "best_rec_cat": best_rec_cat,
+            "best_rec_ord": best_rec_ord,
             **best_cfg,
             **metrics,
         }
@@ -345,16 +360,25 @@ else:
     print(f"BEST RUN SELECTED:")
     print(f"Run {best_run['run']} (seed {best_run['seed']})")
     print(f"Score: {best_run['score']:.4f}")
-    print(f"Beta final: {best_run['beta_final']:.6f}")
+    print(
+        f"Beta final: {best_run['beta_final']:.6f}"
+        if best_run["beta_final"] is not None
+        else "Beta final: N/A (DIP-VAE)"
+    )
     print(f"KLD: {best_run['kld_mean']:.4f}")
     print(f"Latent variance: {best_run['latent_var']:.4f}")
     print(f"Latent independence: {best_run['latent_indep']:.4f}")
     print(f"Dead dims: {int(best_run['dead_dims'])}")
+    print(f"W1 distance: {best_run['w1_distance']:.4f}")
 
     excluded_runs = metrics_df[metrics_df["beta_ok"] == False]
     if len(excluded_runs) > 0:
         print(f"\n EXCLUDED RUNS (beta out of bounds):")
         for _, run in excluded_runs.iterrows():
-            print(f"   Run {run['run']}: beta={run['beta_final']:.6f}")
+            print(
+                f"   Run {run['run']}: beta={run['beta_final']:.6f}"
+                if run["beta_final"] is not None
+                else f"   Run {run['run']}: beta=N/A (DIP-VAE)"
+            )
 
 print("\n" + "=" * 60)

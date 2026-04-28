@@ -185,7 +185,59 @@ def sample(
     #     )
     X_gen, y_gen = x_gen.numpy(), y_gen.numpy()
 
+    # Inverse whitening: z = Σ^{+1/2} z' to restore to VAE latent space
+    sigma_sqrt_path = os.path.join(parent_dir, "sigma_sqrt.npy")
+    if os.path.exists(sigma_sqrt_path):
+        sigma_sqrt = np.load(sigma_sqrt_path)
+        X_gen = X_gen @ sigma_sqrt.T
+        print(f"[INFO] Inverse whitening applied from {sigma_sqrt_path}")
+    else:
+        print("[WARN] sigma_sqrt.npy not found — skipping inverse whitening")
+
     X_gen = np.clip(X_gen, clip_low, clip_high)
+
+    # Apply Cholesky transformation to impose target correlation structure
+    target_corr_path = os.path.join(parent_dir, "target_corr.npy")
+    if os.path.exists(target_corr_path):
+        print(f"[INFO] Applying Cholesky transformation to preserve correlations...")
+        target_corr = np.load(target_corr_path)
+
+        # Compute current correlation matrix
+        X_centered = X_gen - X_gen.mean(axis=0, keepdims=True)
+        X_std = X_gen.std(axis=0, keepdims=True) + 1e-8
+        X_normalized = X_centered / X_std
+        current_corr = np.corrcoef(X_normalized, rowvar=False)
+
+        # Compute Cholesky decompositions
+        try:
+            L_target = np.linalg.cholesky(
+                target_corr + 1e-6 * np.eye(target_corr.shape[0])
+            )
+            L_current = np.linalg.cholesky(
+                current_corr + 1e-6 * np.eye(current_corr.shape[0])
+            )
+
+            # Transform: X_new = X_normalized @ L_current^-1 @ L_target
+            L_current_inv = np.linalg.inv(L_current)
+            transform_matrix = L_current_inv @ L_target
+            X_transformed = X_normalized @ transform_matrix.T
+
+            # Denormalize back
+            X_gen = X_transformed * X_std + X_gen.mean(axis=0, keepdims=True)
+
+            # Verify correlation preservation
+            final_corr = np.corrcoef(X_gen, rowvar=False)
+            corr_diff = np.abs(final_corr - target_corr).mean()
+            print(f"[INFO] Correlation preservation - Mean diff: {corr_diff:.6f}")
+        except np.linalg.LinAlgError:
+            print(
+                "[WARN] Cholesky decomposition failed - correlation matrix not positive definite"
+            )
+    else:
+        print(
+            f"[INFO] No target correlation matrix found at {target_corr_path}, skipping correlation preservation"
+        )
+
     stats_path = os.path.join(parent_dir, "latent_stats.npz")
 
     # Check if we have hybrid latent+continuous data
@@ -236,6 +288,11 @@ def sample(
         print(
             "[WARNING] latent_stats.npz not found; keeping normalized latents after clipping."
         )
+
+    # Save the final generated latents for decode_latents_diffusion.py
+    # This is after inverse whitening and denormalization
+    np.save(os.path.join(parent_dir, "X_num_train.npy"), X_gen)
+    print(f"[INFO] Saved {X_gen.shape[0]} final generated latents to X_num_train.npy")
 
     ###
     # X_num_unnorm = X_gen[:, :num_numerical_features]

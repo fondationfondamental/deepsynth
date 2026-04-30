@@ -94,9 +94,17 @@ psqi_cols = [
     "psqi08",
     "psqi09",
 ]
+<<<<<<< Updated upstream
 stai_cols = [f"staya{str(i).zfill(2)}" for i in range(1, 22)]
 altman_cols = [f"altman{str(i).zfill(2)}" for i in range(1, 6)]
 qidsr_cols = [f"qidsr{str(i).zfill(3)}" for i in range(101, 117)]
+=======
+# eq5d_cols = [f"eq5d02{str(i).zfill(2)}" for i in range(1, 7)]
+stai_cols = [f"staya{str(i).zfill(2)}" for i in range(1, 22)]
+altman_cols = [f"altman{str(i).zfill(2)}" for i in range(1, 6)]
+qidsr_cols = [f"qidsr{str(i).zfill(3)}" for i in range(101, 117)]
+# asrs_cols = [f"asrs{str(i).zfill(2)}" for i in range(1, 19)]
+>>>>>>> Stashed changes
 isf_cols = [
     "isf01",
     *[f"isf01{chr(i)}" for i in range(ord("a"), ord("a") + 5)],
@@ -107,6 +115,10 @@ isf_cols = [
     "isf09",
     "isf09a",
 ]
+<<<<<<< Updated upstream
+=======
+# css_cols = [f"css01{str(i).zfill(2)}" for i in range(1, 13)]
+>>>>>>> Stashed changes
 medical_cols = [
     "cetrempremier_episode",
     "agedebutpremier_episode",
@@ -131,6 +143,10 @@ medical_cols = [
     "saison",
     "agetrt",
 ]
+<<<<<<< Updated upstream
+=======
+# Variables finales à garder
+>>>>>>> Stashed changes
 comorb_cols_final = [
     "rad_tb_anx",
     "rad_tb_subst",
@@ -141,7 +157,11 @@ comorb_cols_final = [
     "ceoccurtroubsomato",
 ]
 
+<<<<<<< Updated upstream
 # Temporary variables to create : suoccur_droguedure
+=======
+# Variables temporaires pour créer suoccur_droguedure
+>>>>>>> Stashed changes
 comorb_cols_temp = [
     "rad_tb_anx",
     "rad_tb_subst",
@@ -257,6 +277,10 @@ dfs, metas = [], []
 for path, rename, keep_cols, missing_threshold in datasets:
     df, meta = read_dataset_with_metadata(path, rename, keep_cols, missing_threshold)
 
+<<<<<<< Updated upstream
+=======
+    # Créer suoccur_droguedure pour le dataset substances
+>>>>>>> Stashed changes
     if "BP_substances_vae.csv" in path:
         drogues_dures = [
             "suoccur_cocaine",
@@ -265,6 +289,10 @@ for path, rename, keep_cols, missing_threshold in datasets:
             "suoccur_opiaces",
             "suoccur_hallucinogenes",
         ]
+<<<<<<< Updated upstream
+=======
+        # Créer la variable qui vaut 1 si au moins une drogue dure est présente
+>>>>>>> Stashed changes
         df["suoccur_droguedure"] = 0
         for drogue in drogues_dures:
             if drogue in df.columns:
@@ -274,6 +302,10 @@ for path, rename, keep_cols, missing_threshold in datasets:
 
         count_droguedure = df["suoccur_droguedure"].sum()
 
+<<<<<<< Updated upstream
+=======
+        # Supprimer les variables temporaires de drogues dures
+>>>>>>> Stashed changes
         variables_a_supprimer = [
             "suoccur_cocaine",
             "suoccur_sedatif",
@@ -287,6 +319,10 @@ for path, rename, keep_cols, missing_threshold in datasets:
                 if var in meta.index:
                     meta.drop(var, inplace=True)
 
+<<<<<<< Updated upstream
+=======
+        # S'assurer que la nouvelle colonne est dans les métadonnées
+>>>>>>> Stashed changes
         if "suoccur_droguedure" not in meta.index:
             meta.loc["suoccur_droguedure"] = "cat"
 
@@ -362,6 +398,10 @@ for col in time_cols:
     time_features.append([v[1] for v in encoded])
     time_feature_names += [f"{col}_sin", f"{col}_cos"]
 
+<<<<<<< Updated upstream
+=======
+# Ajouter les variables temporelles aux données numériques brutes
+>>>>>>> Stashed changes
 X_num_with_time = X_num_raw.copy()
 if time_features:
     X_time = np.stack(time_features, axis=1).astype(np.float32)
@@ -370,7 +410,11 @@ if time_features:
 else:
     num_cols = continuous_cols.copy()
 
+<<<<<<< Updated upstream
 # Apply quantile transformation to all numerical variables
+=======
+# Appliquer la transformation par quantile sur toutes les variables numériques (incluant le temps)
+>>>>>>> Stashed changes
 X_num = X_num_with_time.copy()
 
 for i in range(X_num.shape[1]):

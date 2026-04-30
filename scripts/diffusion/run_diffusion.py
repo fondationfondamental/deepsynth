@@ -41,8 +41,14 @@ def main():
     p.add_argument("--no-match_real_size", action="store_false", dest="match_real_size")
     p.add_argument("--sample_batch_size", type=int, default=2000)
     p.add_argument("--model_path", default=None)
-    p.add_argument("--clip_low", type=float, default=-4.0)
-    p.add_argument("--clip_high", type=float, default=4.0)
+    p.add_argument("--clip_low", type=float, default=-10.0)
+    p.add_argument("--clip_high", type=float, default=10.0)
+    p.add_argument(
+        "--correlation_weight",
+        type=float,
+        default=0.3,
+        help="Weight for correlation preservation loss",
+    )
     args = p.parse_args()
 
     if args.best_vae_json:
@@ -79,12 +85,35 @@ def main():
 
     os.makedirs(args.parent_dir, exist_ok=True)
 
+    # Latents' whitening
+    raw_latents = np.load(args.latent_npy)  # (N, d)
+
+    # Σ^{-1/2} with eigenvalue decomposition
+    cov = np.cov(raw_latents, rowvar=False)  # (d, d)
+    eigvals, eigvecs = np.linalg.eigh(cov)
+    eigvals = np.clip(eigvals, 1e-8, None)  # stabilité numérique
+    sigma_inv_sqrt = eigvecs @ np.diag(eigvals**-0.5) @ eigvecs.T  # Σ^{-1/2}
+
+    np.save(os.path.join(args.parent_dir, "sigma_inv_sqrt.npy"), sigma_inv_sqrt)
+    np.save(
+        os.path.join(args.parent_dir, "sigma_sqrt.npy"),
+        eigvecs @ np.diag(eigvals**0.5) @ eigvecs.T,
+    )  # Σ^{+1/2} for decode
+
+    # Apply z' = Σ^{-1/2} z
+    whitened_latents = raw_latents @ sigma_inv_sqrt.T
+
+    # Save whitened latents temporarily
+    whitened_path = os.path.join(args.parent_dir, "whitened_latents.npy")
+    np.save(whitened_path, whitened_latents)
+    args.latent_npy = whitened_path
+
     model_params = {
         "num_classes": 0,
         "is_y_cond": True,
         "rtdl_params": {
-            "d_layers": [256, 256],  # Same as diffusion_search
-            "dropout": 0.0,  # Same as diffusion_search
+            "d_layers": [256, 256],
+            "dropout": 0.0,
         },
     }
 
@@ -114,6 +143,7 @@ def main():
         T_dict=T_dict,
         device=torch.device(args.device),
         seed=args.seed,
+        correlation_weight=args.correlation_weight,
     )
 
     if args.sample:
@@ -125,7 +155,12 @@ def main():
 
         num_samples = args.num_samples
         if args.match_real_size or num_samples is None:
-            if args.latent_npy is not None and os.path.exists(args.latent_npy):
+            # Use the full whitened latents size (before train/val/test split)
+            whitened_path = os.path.join(args.parent_dir, "whitened_latents.npy")
+            if os.path.exists(whitened_path):
+                num_samples = int(np.load(whitened_path, mmap_mode="r").shape[0])
+                print(f"[INFO] Generating {num_samples} samples (full dataset size)")
+            elif args.latent_npy is not None and os.path.exists(args.latent_npy):
                 num_samples = int(np.load(args.latent_npy, mmap_mode="r").shape[0])
             else:
                 x_num_path = os.path.join(real_data_path, "X_num_train.npy")

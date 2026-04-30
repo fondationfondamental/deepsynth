@@ -52,8 +52,11 @@ def load_metadata_and_cardinalities(processed_path):
     data.columns = df.columns
 
     continuous_cols = meta_row[meta_row == "continue"].index.tolist()
-    cat_cols = meta_row[meta_row == "cat"].index.tolist()
-    ord_cols = meta_row[meta_row == "ord"].index.tolist()
+    # cat_cols = meta_row[meta_row == "cat"].index.tolist()
+    # ord_cols = meta_row[meta_row == "ord"].index.tolist()
+
+    cat_cols = []
+    ord_cols = []
 
     def infer_cardinalities(cols):
         if not cols:
@@ -233,44 +236,143 @@ def decode_latents(
     # Step 5: decode latent vectors
     z = torch.from_numpy(latents.astype(np.float32)).to(device)
     mask_num = None
+    mask_cat = None
+    mask_ord = None
     if len(continuous_cols) > 0:
-        mask_num = torch.ones((z.shape[0], len(continuous_cols)), device=device)
+        N = z.shape[0]
+        mask_num = (
+            torch.ones((N, len(continuous_cols)), device=device)
+            if continuous_cols
+            else None
+        )
+        mask_cat = torch.ones((N, len(cat_cols)), device=device) if cat_cols else None
+        mask_ord = torch.ones((N, len(ord_cols)), device=device) if ord_cols else None
 
     with torch.no_grad():
         (
-            num_out,
+            num_mu,
+            num_logsigma,
             cat_logits,
             ord_logits,
             num_mask_logits,
             cat_mask_logits,
             ord_mask_logits,
-        ) = model.decode_from_latent(z, mask_num)
+        ) = model.decode_from_latent(z, mask_num, mask_cat, mask_ord)
 
-        num_mask = torch.bernoulli(torch.sigmoid(num_mask_logits)).cpu().numpy()
-        cat_mask = (
-            torch.bernoulli(
+        if cat_mask_logits:
+            cat_probs = torch.sigmoid(torch.cat(cat_mask_logits, dim=1))
+            print(
+                f"Cat mask probs — min: {cat_probs.min():.4f} | max: {cat_probs.max():.4f} | mean: {cat_probs.mean():.4f}"
+            )
+        if ord_mask_logits:
+            ord_probs = torch.sigmoid(torch.cat(ord_mask_logits, dim=1))
+            print(
+                f"Ord mask probs — min: {ord_probs.min():.4f} | max: {ord_probs.max():.4f} | mean: {ord_probs.mean():.4f}"
+            )
+
+        # Option de génération des masks
+        mask_strategy = "calibrated"  # "bernoulli", "probabilistic", ou "calibrated"
+
+        if mask_strategy == "calibrated":
+            df_real = pd.read_csv(processed_path, low_memory=False)
+            df_data = df_real.iloc[1:]  # Skip metadata row
+
+            num_probs = torch.sigmoid(num_mask_logits)  # (N, n_num)
+            cat_probs_list = [torch.sigmoid(l) for l in cat_mask_logits]
+            ord_probs_list = [torch.sigmoid(l) for l in ord_mask_logits]
+
+            # --- Numérique ---
+            num_mask = np.ones(num_probs.cpu().numpy().shape, dtype=np.float32)
+            for j, col in enumerate(continuous_cols):
+                if col in df_data.columns:
+                    presence_rate = float(
+                        pd.to_numeric(df_data[col], errors="coerce").notna().mean()
+                    )
+                else:
+                    presence_rate = 1.0
+                col_probs = num_probs[:, j]
+                threshold = torch.quantile(col_probs, max(0.0, 1.0 - presence_rate))
+                num_mask[:, j] = (col_probs > threshold).float().cpu().numpy()
+
+            # --- Catégoriel ---
+            if cat_probs_list:
+                cat_probs = torch.cat(cat_probs_list, dim=1)  # (N, n_cat)
+                cat_mask = np.ones(cat_probs.cpu().numpy().shape, dtype=np.float32)
+                for j, col in enumerate(cat_cols):
+                    if col in df_data.columns:
+                        presence_rate = float(
+                            pd.to_numeric(df_data[col], errors="coerce").notna().mean()
+                        )
+                    else:
+                        presence_rate = 1.0
+                    col_probs = cat_probs[:, j]
+                    threshold = torch.quantile(col_probs, max(0.0, 1.0 - presence_rate))
+                    cat_mask[:, j] = (col_probs > threshold).float().cpu().numpy()
+            else:
+                cat_mask = np.ones((z.shape[0], 0), dtype=np.float32)
+
+            # --- Ordinal ---
+            if ord_probs_list:
+                ord_probs = torch.cat(ord_probs_list, dim=1)  # (N, n_ord)
+                ord_mask = np.ones(ord_probs.cpu().numpy().shape, dtype=np.float32)
+                for j, col in enumerate(ord_cols):
+                    if col in df_data.columns:
+                        presence_rate = float(
+                            pd.to_numeric(df_data[col], errors="coerce").notna().mean()
+                        )
+                    else:
+                        presence_rate = 1.0
+                    col_probs = ord_probs[:, j]
+                    threshold = torch.quantile(col_probs, max(0.0, 1.0 - presence_rate))
+                    ord_mask[:, j] = (col_probs > threshold).float().cpu().numpy()
+            else:
+                ord_mask = np.ones((z.shape[0], 0), dtype=np.float32)
+
+        elif mask_strategy == "probabilistic":
+            # Option A : Probabilités directes (plus doux, pas de forçage 0/1)
+            num_mask = torch.sigmoid(num_mask_logits).cpu().numpy()
+            cat_mask = (
                 torch.sigmoid(torch.cat([logit for logit in cat_mask_logits], dim=1))
+                .cpu()
+                .numpy()
             )
-            .cpu()
-            .numpy()
-        )
-        ord_mask = (
-            torch.bernoulli(
+            ord_mask = (
                 torch.sigmoid(torch.cat([logit for logit in ord_mask_logits], dim=1))
+                .cpu()
+                .numpy()
             )
-            .cpu()
-            .numpy()
-        )
+        else:
+            # Bernoulli standard (forçage 0/1, taux variable)
+            num_mask = torch.bernoulli(torch.sigmoid(num_mask_logits)).cpu().numpy()
+            cat_mask = (
+                torch.bernoulli(
+                    torch.sigmoid(
+                        torch.cat([logit for logit in cat_mask_logits], dim=1)
+                    )
+                )
+                .cpu()
+                .numpy()
+            )
+            ord_mask = (
+                torch.bernoulli(
+                    torch.sigmoid(
+                        torch.cat([logit for logit in ord_mask_logits], dim=1)
+                    )
+                )
+                .cpu()
+                .numpy()
+            )
 
     # Step 6: post-process each modality
     num_np = (
-        num_out.cpu().numpy() if len(continuous_cols) > 0 else np.empty((z.shape[0], 0))
+        num_mu.cpu().numpy() if len(continuous_cols) > 0 else np.empty((z.shape[0], 0))
     )
     num_np[num_mask == 0] = np.nan
 
     cat_np = []
     for i, logits in enumerate(cat_logits):
-        preds = torch.argmax(logits, dim=1).cpu().numpy()
+        probs = torch.softmax(logits, dim=1)
+        preds = torch.multinomial(probs, num_samples=1).squeeze(1).cpu().numpy()
         missing_token = cat_cardinalities[i]
         preds[preds == missing_token] = -1
         preds[cat_mask[:, i] == 0] = -1
@@ -283,11 +385,20 @@ def decode_latents(
     )
 
     ord_np = []
+
     for i, logits in enumerate(ord_logits):
-        preds = torch.argmax(logits, dim=1).cpu().numpy()
+        probs = torch.softmax(logits, dim=1)
+        cum_probs = torch.cumsum(probs, dim=1)
+
+        u = torch.rand(cum_probs.size(0), 1, device=logits.device)
+        preds = (cum_probs < u).sum(dim=1).cpu().numpy()
+
+        preds = preds.astype(int)
+
         missing_token = ord_cardinalities[i]
         preds[preds == missing_token] = -1
         preds[ord_mask[:, i] == 0] = -1
+
         ord_np.append(preds)
 
     ord_np = np.stack(ord_np, axis=1) if ord_np else np.empty((z.shape[0], 0))

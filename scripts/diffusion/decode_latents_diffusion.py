@@ -9,7 +9,6 @@ import json
 
 from scripts.vae.vae_tabular import TabVAE
 
-
 DEFAULT_PARENT_DIR = "exp/diffusion_latent_test_run4"
 DEFAULT_LATENT_DIR = "exp/diffusion_latent_test_run4/vae_latents_dataset"
 DEFAULT_CHECKPOINT = "vae_test_run4_vae.pth"
@@ -99,6 +98,10 @@ def decode_latents(
     sample_ords: bool = False,
     cat_temp: float = 1.0,
     ord_temp: float = 1.0,
+    processed_csv: str = None,
+    continuous_cols: list = None,
+    cat_cols: list = None,
+    ord_cols: list = None,
 ):
     model.eval()
     with torch.no_grad():
@@ -107,7 +110,8 @@ def decode_latents(
         if getattr(model, "n_num", 0) > 0:
             mask_num = torch.ones((z.size(0), model.n_num), device=device)
         (
-            num_out,
+            num_mu,
+            num_logvar,
             cat_logits,
             ord_logits,
             num_mask_logits,
@@ -115,8 +119,46 @@ def decode_latents(
             ord_mask_logits,
         ) = model.decode_from_latent(z, mask_num)
 
-        num_np = num_out.cpu().numpy()
-        if num_mask_logits is not None:
+        # Sample from N(num_mu, exp(num_logvar)) to preserve variance
+        if num_logvar is not None:
+            num_std = torch.exp(0.5 * num_logvar)
+            eps = torch.randn_like(num_mu)
+            num_sample = num_mu + eps * num_std
+            num_np = num_sample.cpu().numpy()
+        else:
+            num_np = num_mu.cpu().numpy()
+
+        # Use calibrated mask strategy (same as VAE decoder)
+        if (
+            num_mask_logits is not None
+            and processed_csv is not None
+            and continuous_cols is not None
+        ):
+            import pandas as pd
+
+            df_real = pd.read_csv(processed_csv, low_memory=False)
+            df_data = df_real.iloc[1:]  # Skip metadata row
+
+            num_probs = torch.sigmoid(num_mask_logits)
+            mask_num_np = np.ones(num_probs.cpu().numpy().shape, dtype=np.float32)
+
+            for j, col in enumerate(continuous_cols):
+                if j >= num_probs.shape[1]:
+                    break
+                if col in df_data.columns:
+                    presence_rate = float(
+                        pd.to_numeric(df_data[col], errors="coerce").notna().mean()
+                    )
+                else:
+                    presence_rate = 1.0
+                col_probs = num_probs[:, j]
+                threshold = torch.quantile(col_probs, max(0.0, 1.0 - presence_rate))
+                mask_num_np[:, j] = (col_probs > threshold).float().cpu().numpy()
+
+            num_np = num_np.copy()
+            num_np[mask_num_np == 0] = np.nan
+        elif num_mask_logits is not None:
+            # Fallback to Bernoulli if no processed_csv provided
             mask_num_probs = torch.sigmoid(num_mask_logits)
             mask_num_np = (
                 torch.bernoulli(mask_num_probs).cpu().numpy().astype(np.float32)
@@ -305,6 +347,23 @@ def main():
         args.parent_dir, args.latent_dir, args.split, args.latents
     )
     latents = np.load(latents_path)
+    # No inverse whitening needed - latents are already in VAE space
+    print("[INFO] No whitening applied - latents are in raw VAE space")
+
+    # Rescale latents to match target variance (std=1.0)
+    # Diffusion tends to generate latents with excessive variance
+    current_std = latents.std()
+    target_std = 1.0
+    if (
+        current_std > target_std * 1.2
+    ):  # Only rescale if variance is significantly higher
+        scale_factor = target_std / current_std
+        latents = latents * scale_factor
+        print(
+            f"[INFO] Rescaled latents: std {current_std:.4f} -> {latents.std():.4f} (factor: {scale_factor:.4f})"
+        )
+    else:
+        print(f"[INFO] Latent std={current_std:.4f} is acceptable, no rescaling needed")
 
     cat_cardinalities = _parse_int_list(args.cat_cardinalities)
     ord_cardinalities = _parse_int_list(args.ord_cardinalities)
@@ -314,11 +373,16 @@ def main():
             args.processed_csv
         )
         if args.n_num is None:
-            args.n_num = 0
+            # Use the number of continuous columns from the processed CSV
+            args.n_num = n_num
+        # Force empty cat/ord to match VAE training config (continuous only)
         if not cat_cardinalities:
-            cat_cardinalities = cat_inferred
+            cat_cardinalities = []
         if not ord_cardinalities:
-            ord_cardinalities = ord_inferred
+            ord_cardinalities = []
+        print(
+            f"[INFO] Using VAE config: n_num={args.n_num}, n_cat={len(cat_cardinalities)}, n_ord={len(ord_cardinalities)}"
+        )
 
     if args.z_dim is None:
         args.z_dim = int(latents.shape[1])
@@ -336,6 +400,11 @@ def main():
     state = torch.load(args.checkpoint, map_location=args.device)
     load_state_dict_safe(model, state)
 
+    # Get column names for calibrated mask strategy
+    continuous_cols, cat_cols_list, ord_cols_list = get_column_names_from_processed(
+        args.processed_csv
+    )
+
     num_np, cat_np, ord_np = decode_latents(
         latents,
         model,
@@ -346,6 +415,10 @@ def main():
         sample_ords=args.sample_ords,
         cat_temp=args.cat_temp,
         ord_temp=args.ord_temp,
+        processed_csv=args.processed_csv,
+        continuous_cols=continuous_cols,
+        cat_cols=cat_cols_list,
+        ord_cols=ord_cols_list,
     )
     if ord_np.shape[1] > 0 and not args.allow_unseen_ord:
         allowed_ord = infer_allowed_ord_values(args.processed_csv)
@@ -389,6 +462,7 @@ def main():
 
     data = np.concatenate(parts, axis=1) if parts else np.empty((latents.shape[0], 0))
     df = pd.DataFrame(data, columns=columns)
+
     os.makedirs(os.path.dirname(args.out_csv) or ".", exist_ok=True)
     df.to_csv(args.out_csv, index=False)
     print(f"Saved synthetic (encoded) data to {args.out_csv}")

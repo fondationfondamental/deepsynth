@@ -21,6 +21,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import Dataset, DataLoader, random_split
+from torch.distributions import Normal, MultivariateNormal
 
 # ---------------------------------------------------------------------------
 # 1. Transformer encoder
@@ -258,9 +259,11 @@ class TabVAE(nn.Module):
         self.n_num = n_num
         self.cat_cardinalities = cat_cardinalities
         self.n_cat = len(cat_cardinalities)
+        self.n_cat_total = self.n_cat  # Number of categorical features (not classes)
 
         self.ord_cardinalities = ord_cardinalities or []
         self.n_ord = len(self.ord_cardinalities)
+        self.n_ord_total = self.n_ord  # Number of ordinal features (not levels)
 
         # Embedding tables
         self.embs = nn.ModuleList(
@@ -304,8 +307,8 @@ class TabVAE(nn.Module):
         self.fc_mu = nn.Linear(hidden_dim, z_dim)
         self.fc_logvar = nn.Linear(hidden_dim, z_dim)
 
-        # Decoder: z + mask_num → FC → output heads
-        dec_in = z_dim + self.n_num
+        # Decoder: z + mask_num + mask_cat + mask_ord -> FC -> output heads
+        dec_in = z_dim + self.n_num + self.n_cat_total + self.n_ord_total
         self.dec_fc = nn.Sequential(
             nn.Linear(dec_in, hidden_dim),
             nn.ReLU(),
@@ -314,7 +317,11 @@ class TabVAE(nn.Module):
         )
 
         # Reconstruction heads
-        self.dec_num = nn.Sequential(
+        self.dec_num_mu = nn.Sequential(
+            nn.Linear(hidden_dim, hidden_dim), nn.ReLU(), nn.Linear(hidden_dim, n_num)
+        )
+
+        self.dec_num_logsigma = nn.Sequential(
             nn.Linear(hidden_dim, hidden_dim), nn.ReLU(), nn.Linear(hidden_dim, n_num)
         )
         self.dec_cat = nn.ModuleList(
@@ -423,8 +430,38 @@ class TabVAE(nn.Module):
         eps = torch.randn_like(std)
         return mu + eps * std
 
+    def kld_with_structured_prior(self, mu, logvar, prior_mu, prior_L):
+        """KLD between q(z|x) and a structured prior p(z).
+
+        Computes KL(q(z|x) || p(z)) where:
+        - q(z|x) = N(mu, diag(exp(logvar))) [diagonal Gaussian posterior]
+        - p(z) = N(prior_mu, L @ L.T) [multivariate Gaussian prior with correlation]
+
+        Args:
+            mu (torch.Tensor): Posterior mean (B, z_dim).
+            logvar (torch.Tensor): Posterior log-variance (B, z_dim).
+            prior_mu (torch.Tensor): Prior mean (z_dim,).
+            prior_L (torch.Tensor): Cholesky decomposition of prior covariance (z_dim, z_dim).
+
+        Returns:
+            torch.Tensor: KLD scalar.
+        """
+        # Sample from posterior using reparameterization
+        z = self.reparameterize(mu, logvar)
+
+        # Log probability under posterior q(z|x) = N(mu, diag(exp(logvar)))
+        std = torch.exp(0.5 * logvar)
+        log_q = Normal(mu, std).log_prob(z).sum(-1)
+
+        # Log probability under prior p(z) = N(prior_mu, L @ L.T)
+        dist_p = MultivariateNormal(prior_mu, scale_tril=prior_L)
+        log_p = dist_p.log_prob(z)
+
+        # KLD = E_q[log q(z|x) - log p(z)]
+        return (log_q - log_p).mean()
+
     # Decoder helpers
-    def _prepare_dec_input(self, z, mask_num):
+    def _prepare_dec_input(self, z, mask_num, mask_cat, mask_ord):
         """Concatenate z with the numeric presence mask before decoding.
 
         Providing the mask lets the decoder know which numeric values were
@@ -437,13 +474,26 @@ class TabVAE(nn.Module):
         Returns:
             torch.Tensor: Decoder input (B, z_dim + n_num).
         """
+        parts = [z]
+
         if self.n_num > 0:
             if mask_num is None:
                 mask_num = torch.zeros((z.size(0), self.n_num), device=z.device)
-            return torch.cat([z, mask_num], dim=1)
-        return z
+            parts.append(mask_num)
 
-    def decode_from_latent(self, z, mask_num=None):
+        if self.n_cat_total > 0:
+            if mask_cat is None:
+                mask_cat = torch.zeros((z.size(0), self.n_cat_total), device=z.device)
+            parts.append(mask_cat)
+
+        if self.n_ord_total > 0:
+            if mask_ord is None:
+                mask_ord = torch.zeros((z.size(0), self.n_ord_total), device=z.device)
+            parts.append(mask_ord)
+
+        return torch.cat(parts, dim=1)
+
+    def decode_from_latent(self, z, mask_num=None, mask_cat=None, mask_ord=None):
         """Decode a batch of latent vectors.
 
         Args:
@@ -459,9 +509,11 @@ class TabVAE(nn.Module):
                 - cat_mask_logits  : List of cat mask logits [(B, 1)].
                 - ord_mask_logits  : List of ord mask logits [(B, 1)].
         """
-        dec_in = self._prepare_dec_input(z, mask_num)
+        dec_in = self._prepare_dec_input(z, mask_num, mask_cat, mask_ord)
         h = self.dec_fc(dec_in)
-        num_out = self.dec_num(h)
+        num_mu = self.dec_num_mu(h)
+        num_logsigma = self.dec_num_logsigma(h)
+        num_logsigma = torch.clamp(num_logsigma, -5, 5)
         cat_logits = [head(h) for head in self.dec_cat]
         ord_out = [head(h) for head in self.dec_ord]
 
@@ -470,7 +522,8 @@ class TabVAE(nn.Module):
         ord_mask_logits = [head(h) for head in self.dec_mask_ord]
 
         return (
-            num_out,
+            num_mu,
+            num_logsigma,
             cat_logits,
             ord_out,
             num_mask_logits,
@@ -500,15 +553,17 @@ class TabVAE(nn.Module):
         mu, logvar = self.encode(x_num, x_cat, x_ord, mask_num, mask_cat, mask_ord)
         z = self.reparameterize(mu, logvar)
         (
-            num_out,
+            num_mu,
+            num_logsigma,
             cat_logits,
             ord_out,
             num_mask_logits,
             cat_mask_logits,
             ord_mask_logits,
-        ) = self.decode_from_latent(z, mask_num)
+        ) = self.decode_from_latent(z, mask_num, mask_cat, mask_ord)
         return (
-            num_out,
+            num_mu,
+            num_logsigma,
             cat_logits,
             ord_out,
             num_mask_logits,
@@ -563,7 +618,8 @@ def ordinal_loss(logits, targets, mask):
 
 
 def vae_loss(
-    num_out,
+    num_mu,
+    num_logsigma,
     cat_logits,
     ord_logits,
     num_mask_logits,
@@ -581,6 +637,8 @@ def vae_loss(
     ord_cardinalities,
     beta=1.0,
     mask_weight=0.5,
+    correlation_weight=0.5,
+    target_corr_matrix=None,
 ):
     """Compute the total VAE loss for a mixed-type tabular batch.
 
@@ -627,9 +685,16 @@ def vae_loss(
 
     # Numeric reconstruction (masked MSE)
     rec_num = torch.tensor(0.0, device=device)
-    if x_num.numel() > 0 and num_out.numel() > 0:
-        mse = (num_out - x_num) ** 2
-        rec_num = (mse * mask_num).sum() / (mask_num.sum() + 1e-8)
+
+    if x_num.numel() > 0:
+        sigma = torch.exp(num_logsigma)
+
+        # stabilité numérique
+        sigma = torch.clamp(sigma, min=1e-4, max=1e4)
+
+        nll = ((x_num - num_mu) ** 2) / (2 * sigma**2) + num_logsigma
+
+        rec_num = (nll * mask_num).sum() / (mask_num.sum() + 1e-8)
 
     # Categorical reconstruction (masked cross-entropy)
     rec_cat = torch.tensor(0.0, device=device)
@@ -664,14 +729,13 @@ def vae_loss(
     # Mask prediction loss
     mask_loss = torch.tensor(0.0, device=device)
 
-    if (
-        num_mask_logits is not None
-        and mask_num is not None
-        and mask_num.numel() > 0
-        and num_mask_logits.numel() > 0
-    ):
-        mask_bce = F.binary_cross_entropy_with_logits(num_mask_logits, mask_num)
-        mask_loss += mask_bce
+    # Variables numériques - seulement si elles existent
+    if num_mask_logits is not None and mask_num is not None and mask_num.numel() > 0:
+        # BCE standard pour les continues (signal maintenant cohérent)
+        num_mask_loss = F.binary_cross_entropy_with_logits(
+            num_mask_logits.squeeze(-1), mask_num
+        )
+        mask_loss += num_mask_loss
 
     if (
         cat_mask_logits is not None
@@ -699,8 +763,62 @@ def vae_loss(
             ord_mask_total += ord_mask_bce
         mask_loss += ord_mask_total / len(ord_mask_logits)
 
-    total_loss = rec_num + rec_cat + rec_ord + beta * kld + mask_weight * mask_loss
-    return total_loss, rec_num, rec_cat, rec_ord, kld, mask_loss
+    # Calculer la perte totale en évitant les NaN
+    total_loss = torch.tensor(0.0, device=device)
+
+    # Ajouter chaque composante si elle est valide
+    if x_num.numel() > 0 and num_mu.numel() > 0 and num_logsigma.numel() > 0:
+        total_loss += rec_num
+    if len(cat_logits) > 0:
+        total_loss += rec_cat
+    if len(ord_logits) > 0:
+        total_loss += rec_ord
+
+    # Ajouter KLD et mask_loss avec vérification NaN
+    if not torch.isnan(kld):
+        total_loss += beta * kld
+    else:
+        print("Warning: KLD is NaN, skipping")
+
+    if not torch.isnan(mask_loss):
+        total_loss += mask_weight * mask_loss
+    else:
+        print("Warning: mask_loss is NaN, skipping")
+
+    # Correlation penalty to reduce over-correlation in decoder
+    corr_loss = torch.tensor(0.0, device=device)
+    if correlation_weight > 0 and num_mu is not None and num_mu.numel() > 0:
+        # Only apply if we have enough samples in the batch
+        if num_mu.shape[0] >= 10 and num_mu.shape[1] >= 2:
+            # Center the decoded numeric data
+            num_centered = num_mu - num_mu.mean(dim=0, keepdim=True)
+            num_std = num_mu.std(dim=0, keepdim=True) + 1e-8
+            num_normalized = num_centered / num_std
+
+            # Compute correlation matrix of decoded data
+            batch_corr = torch.mm(num_normalized.t(), num_normalized) / (
+                num_mu.shape[0] - 1
+            )
+
+            if target_corr_matrix is not None:
+                # Penalize deviation from target correlation structure
+                corr_loss = torch.mean((batch_corr - target_corr_matrix) ** 2)
+            else:
+                # Penalize excessive correlations (encourage decorrelation)
+                # Only penalize off-diagonal elements
+                n_features = batch_corr.shape[0]
+                mask = 1.0 - torch.eye(n_features, device=device)
+                corr_loss = torch.mean((batch_corr * mask) ** 2)
+
+    if not torch.isnan(corr_loss) and correlation_weight > 0:
+        total_loss += correlation_weight * corr_loss
+
+    # Vérification finale
+    if torch.isnan(total_loss):
+        print("Warning: total_loss is NaN, setting to 0")
+        total_loss = torch.tensor(0.0, device=device)
+
+    return total_loss, rec_num, rec_cat, rec_ord, kld, mask_loss, corr_loss
 
 
 # ---------------------------------------------------------------------------
@@ -730,6 +848,7 @@ def train_vae(
     nhead=8,
     emb_dim=3,
     device="cuda" if torch.cuda.is_available() else "cpu",
+    correlation_weight=0.3,
 ):
     """Train a TabVAE with adaptive β scheduling via a PI controller.
 
@@ -785,11 +904,43 @@ def train_vae(
 
     opt = torch.optim.Adam(model.parameters(), lr=1e-3, weight_decay=1e-6)
 
+    # Compute target correlation matrix from real data for correlation penalty
+    target_corr_matrix = None
+    if correlation_weight > 0 and X_num is not None and X_num.shape[1] > 1:
+        print(f"[INFO] Computing target correlation matrix from real data...")
+        # Compute correlation matrix of real numeric data
+        target_corr_np = np.corrcoef(X_num, rowvar=False)
+        target_corr_matrix = torch.from_numpy(target_corr_np).float().to(device)
+        print(f"[INFO] Target correlation matrix shape: {target_corr_matrix.shape}")
+        print(
+            f"[INFO] Mean correlation (off-diagonal): {np.abs(target_corr_np[np.triu_indices_from(target_corr_np, k=1)]).mean():.4f}"
+        )
+
     # Training state
     best_val_loss = float("inf")
+    best_epoch = 0
+    best_rec_num = 0.0
+    best_rec_cat = 0.0
+    best_rec_ord = 0.0
     wait = 0
+    # COMMENTÉ : PI controller initialisation
     beta = beta_init
     I_term = 0.0
+
+    # Beta fixe pour VAE classique
+    # beta = 0.25
+
+    # Lists to store loss history for plotting
+    train_rec_num_history = []
+    train_rec_cat_history = []
+    train_rec_ord_history = []
+    val_rec_num_history = []
+    val_rec_cat_history = []
+    val_rec_ord_history = []
+    kld_history = []
+    train_loss_history = []
+    val_loss_history = []
+    beta_history = []
 
     for epoch in range(epochs):
         # Training pass
@@ -798,6 +949,9 @@ def train_vae(
         train_samples = 0
         epoch_kld = 0.0
         kld_batches = 0
+        epoch_rec_num = 0.0
+        epoch_rec_cat = 0.0
+        epoch_rec_ord = 0.0
 
         for x_num, x_cat, x_ord, mask_num, mask_cat, mask_ord in train_dl:
             x_num = x_num.to(device)
@@ -809,7 +963,8 @@ def train_vae(
             bs = x_num.shape[0]
 
             (
-                num_out,
+                num_mu,
+                num_logsigma,
                 cat_logits,
                 ord_logits,
                 num_mask_logits,
@@ -819,8 +974,9 @@ def train_vae(
                 logvar,
             ) = model(x_num, x_cat, x_ord, mask_num, mask_cat, mask_ord)
 
-            loss, rn, rc, ro, kld, mask_loss = vae_loss(
-                num_out,
+            loss, rn, rc, ro, kld, mask_loss, corr_loss = vae_loss(
+                num_mu,
+                num_logsigma,
                 cat_logits,
                 ord_logits,
                 num_mask_logits,
@@ -837,6 +993,8 @@ def train_vae(
                 cat_cardinalities,
                 ord_cardinalities,
                 beta=beta,
+                correlation_weight=correlation_weight,
+                target_corr_matrix=target_corr_matrix,
             )
 
             opt.zero_grad()
@@ -848,23 +1006,40 @@ def train_vae(
             train_samples += bs
             epoch_kld += kld.item()
             kld_batches += 1
+            epoch_rec_num += rn.item() * bs
+            epoch_rec_cat += rc.item() * bs
+            epoch_rec_ord += ro.item() * bs
 
         epoch_kld /= kld_batches
         train_loss /= train_samples
+        epoch_rec_num /= train_samples
+        epoch_rec_cat /= train_samples
+        epoch_rec_ord /= train_samples
 
-        # PI controller
-        e = target_kld - epoch_kld
-        P_term = Kp * e
-        if beta_min <= beta <= beta_max:
-            I_term += Ki * e
-        beta = beta_min + P_term + I_term
-        beta = float(np.clip(beta, beta_min, beta_max))
+        # PI controller avec saturation pour les 10 dernières epochs
+        # COMMENTÉ : On utilise beta fixe à 0.2 pour tester le VAE classique
+        if epoch >= epochs - 10:
+            # Saturer le beta pour les 10 dernières epochs
+            pass  # beta ne change plus
+        else:
+            e = target_kld - epoch_kld
+            P_term = Kp * e
+            if beta_min <= beta <= beta_max:
+                I_term += Ki * e
+            beta = beta_min + P_term + I_term
+            beta = float(np.clip(beta, beta_min, beta_max))
+
+        # Beta fixe pour VAE classique
+        # beta = 0.2
 
         # Validation pass
         model.eval()
         val_loss = 0.0
         val_samples = 0
         mu_vals = []
+        val_rec_num = 0.0
+        val_rec_cat = 0.0
+        val_rec_ord = 0.0
 
         with torch.no_grad():
             for x_num, x_cat, x_ord, mask_num, mask_cat, mask_ord in val_dl:
@@ -877,7 +1052,8 @@ def train_vae(
                 bs = x_num.shape[0]
 
                 (
-                    num_out,
+                    num_mu,
+                    num_logsigma,
                     cat_logits,
                     ord_logits,
                     num_mask_logits,
@@ -889,30 +1065,41 @@ def train_vae(
 
                 mu_vals.append(mu.cpu().numpy())
 
-                loss, rn_val, rc_val, ro_val, kld_val, mask_loss_val = vae_loss(
-                    num_out,
-                    cat_logits,
-                    ord_logits,
-                    num_mask_logits,
-                    cat_mask_logits,
-                    ord_mask_logits,
-                    x_num,
-                    x_cat,
-                    x_ord,
-                    mask_num,
-                    mask_cat,
-                    mask_ord,
-                    mu,
-                    logvar,
-                    cat_cardinalities,
-                    ord_cardinalities,
-                    beta=beta,
+                loss, rn_val, rc_val, ro_val, kld_val, mask_loss_val, corr_loss_val = (
+                    vae_loss(
+                        num_mu,
+                        num_logsigma,
+                        cat_logits,
+                        ord_logits,
+                        num_mask_logits,
+                        cat_mask_logits,
+                        ord_mask_logits,
+                        x_num,
+                        x_cat,
+                        x_ord,
+                        mask_num,
+                        mask_cat,
+                        mask_ord,
+                        mu,
+                        logvar,
+                        cat_cardinalities,
+                        ord_cardinalities,
+                        beta=beta,
+                        correlation_weight=correlation_weight,
+                        target_corr_matrix=target_corr_matrix,
+                    )
                 )
 
                 val_loss += loss.item() * bs
                 val_samples += bs
+                val_rec_num += rn_val.item() * bs
+                val_rec_cat += rc_val.item() * bs
+                val_rec_ord += ro_val.item() * bs
 
         val_loss /= val_samples
+        val_rec_num /= val_samples
+        val_rec_cat /= val_samples
+        val_rec_ord /= val_samples
 
         # Latent-space diagnostics
         Z_val = np.concatenate(mu_vals, axis=0)
@@ -930,10 +1117,20 @@ def train_vae(
             ).mean()
         )
 
+        # Store history for plotting
+        train_rec_num_history.append(epoch_rec_num)
+        train_rec_cat_history.append(epoch_rec_cat)
+        train_rec_ord_history.append(epoch_rec_ord)
+        val_rec_num_history.append(val_rec_num)
+        val_rec_cat_history.append(val_rec_cat)
+        val_rec_ord_history.append(val_rec_ord)
+        kld_history.append(epoch_kld)
+        train_loss_history.append(train_loss)
+        val_loss_history.append(val_loss)
+        beta_history.append(beta)
+
         print(
-            f"Epoch {epoch+1}/{epochs} | beta={beta:.5f} | KLD={epoch_kld:.4f} | "
-            f"train={train_loss:.4f} | val={val_loss:.4f} | "
-            f"latent_var={latent_variance:.4f} | latent_indep={latent_independence:.4f}"
+            f"Epoch {epoch+1}/{epochs} | KLD={epoch_kld:.4f} | train={train_loss:.4f} | val={val_loss:.4f} | rec_num={epoch_rec_num:.4f} | rec_cat={epoch_rec_cat:.4f} | rec_ord={epoch_rec_ord:.4f} | latent_var={latent_variance:.4f} | latent_indep={latent_independence:.4f}"
         )
 
         # Early stopping and checkpointing
@@ -942,15 +1139,46 @@ def train_vae(
             best_epoch = epoch
             wait = 0
             torch.save(model.state_dict(), f"{out_prefix}_vae.pth")
+            best_rec_num = epoch_rec_num
+            best_rec_cat = epoch_rec_cat
+            best_rec_ord = epoch_rec_ord
         else:
             wait += 1
             if wait >= patience:
                 print("Early stopping triggered")
                 break
 
-    model.load_state_dict(torch.load(f"{out_prefix}_vae.pth"))
-    print(f"Best epoch: {best_epoch+1}")
-    return model
+    # Save loss history to file for plotting
+    history = {
+        "train_rec_num": train_rec_num_history,
+        "train_rec_cat": train_rec_cat_history,
+        "train_rec_ord": train_rec_ord_history,
+        "val_rec_num": val_rec_num_history,
+        "val_rec_cat": val_rec_cat_history,
+        "val_rec_ord": val_rec_ord_history,
+        "kld": kld_history,
+        "train_loss": train_loss_history,
+        "val_loss": val_loss_history,
+        "beta_history": beta_history,
+        "best_epoch": best_epoch,
+    }
+
+    import pickle
+
+    with open(f"{out_prefix}_loss_history.pkl", "wb") as f:
+        pickle.dump(history, f)
+    print(f"Loss history saved to {out_prefix}_loss_history.pkl")
+
+    return (
+        model,
+        best_epoch,
+        best_val_loss,
+        beta,
+        True,
+        best_rec_num,
+        best_rec_cat,
+        best_rec_ord,
+    )
 
 
 def encode_dataset_and_save(
@@ -960,6 +1188,7 @@ def encode_dataset_and_save(
     X_ord,
     out_file="latents.npy",
     device="cuda" if torch.cuda.is_available() else "cpu",
+    use_probabilistic_masks=True,  # Nouveau paramètre
 ):
     """Encode the entire dataset with a trained TabVAE and save the latents.
 
@@ -1030,8 +1259,11 @@ def encode_dataset_and_save(
             X_ord_t = torch.empty((N, 0), dtype=torch.int64, device=device)
             mask_ord_t = torch.empty((N, 0), device=device)
 
-        mu, _ = model.encode(
+        mu, logvar = model.encode(
             X_num_t, X_cat_t, X_ord_t, mask_num_t, mask_cat_t, mask_ord_t
         )
+        std = torch.exp(0.5 * logvar)
+        eps = torch.randn_like(std)
+        z = mu + eps * std
 
-        np.save(out_file, mu.cpu().numpy())
+        np.save(out_file, z.cpu().numpy())

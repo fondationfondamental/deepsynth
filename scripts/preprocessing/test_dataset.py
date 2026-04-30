@@ -8,6 +8,7 @@ import csv
 from functools import reduce
 import numpy as np
 import pandas as pd
+from sklearn.preprocessing import QuantileTransformer
 
 
 def read_dataset_with_metadata(
@@ -72,32 +73,7 @@ def read_dataset_with_metadata(
     return df, metadata
 
 
-# First testing dataset
-
-# mathys_cols = [f"mathys{str(i).zfill(2)}" for i in range(1, 28)]
-# bdhi_cols = [f"bdhi{str(i).zfill(2)}" for i in range(1, 75)]
-
-# datasets = [
-#    (
-#        "data/Training_VAE/BP_social_vae.csv",
-#        {"usubjid_social": "usubjid", "visitnum_social": "visitnum"},
-#        None,
-#        0.8,
-#    ),
-#    (
-#        "data/Training_VAE/BP_autoquestionnaires_vae.csv",
-#        {"usubjid_autoquestionnaires": "usubjid", "visitnum_autoquestionnaires": "visitnum"},
-#        mathys_cols,
-#        0.6,
-#    ),
-#    (
-#        "data/Training_VAE/BP_autoquestionnaires_vae.csv",
-#        {"usubjid_autoquestionnaires": "usubjid", "visitnum_autoquestionnaires": "visitnum"},
-#        bdhi_cols,
-#       0.8,
-#    ),
-# ]
-
+# Chosen columns to create the test dataset
 psqi_cols = [
     "psqi01",
     "psqi02",
@@ -118,14 +94,12 @@ psqi_cols = [
     "psqi08",
     "psqi09",
 ]
-eq5d_cols = [f"eq5d02{str(i).zfill(2)}" for i in range(1, 7)]
 stai_cols = [f"staya{str(i).zfill(2)}" for i in range(1, 22)]
 altman_cols = [f"altman{str(i).zfill(2)}" for i in range(1, 6)]
 qidsr_cols = [f"qidsr{str(i).zfill(3)}" for i in range(101, 117)]
-asrs_cols = [f"asrs{str(i).zfill(2)}" for i in range(1, 19)]
 isf_cols = [
     "isf01",
-    *[f"isf01{chr(i)}" for i in range(ord("a"), ord("a") + 5)],  # isf01a → isf01e
+    *[f"isf01{chr(i)}" for i in range(ord("a"), ord("a") + 5)],
     "isf05a",
     "isf07",
     "isf08",
@@ -133,7 +107,6 @@ isf_cols = [
     "isf09",
     "isf09a",
 ]
-css_cols = [f"css01{str(i).zfill(2)}" for i in range(1, 13)]
 medical_cols = [
     "cetrempremier_episode",
     "agedebutpremier_episode",
@@ -158,48 +131,70 @@ medical_cols = [
     "saison",
     "agetrt",
 ]
-comorb_cols = [
+comorb_cols_final = [
     "rad_tb_anx",
-    "ceoccurtroubpanago",
-    "agedebuttroubpanago",
-    "occurtroubpanago",
-    "ceoccurtroubpansago",
-    "agedebutagostroubpan",
-    "occuragostroubpan",
-    "ceoccuragostroubpan",
-    "agedebutphobiesoc",
-    "occurphobiesoc",
-    "ceoccurphobiesoc",
-    "ceoccurphobie_sp_cifi",
-    "agedebutphobie_sp_cifi",
-    "occurphobie_sp_cifi",
-    "ceoccurtoc",
-    "agedebuttoc",
-    "occurtoc",
-    "ceoccurspt",
-    "agedebutspt",
-    "occurspt",
-    "ceoccuranxietegeneral",
-    "agedebutanxietegeneral",
-    "occuranxietegeneral",
-    "cedecodtroubanxaffmed",
-    "agedebuttroubanxaffmed",
-    "occurtroubanxaffmed",
-    "cedecodtroubanxindsub",
-    "agedebuttroubanxindsub",
-    "occurtroubanxindsub",
-    "agedebuttroubanxnonspe",
-    "occurtroubanxnonspe",
+    "rad_tb_subst",
+    "suoccur_alcool",
+    "suoccur_cannabis",
+    "suoccur_droguedure",
+    "ceoccurtca",
+    "ceoccurtroubsomato",
 ]
+
+# Temporary variables to create : suoccur_droguedure
+comorb_cols_temp = [
+    "rad_tb_anx",
+    "rad_tb_subst",
+    "suoccur_alcool",
+    "suoccur_cannabis",
+    "suoccur_cocaine",
+    "suoccur_sedatif",
+    "suoccur_stimulants",
+    "suoccur_opiaces",
+    "suoccur_hallucinogenes",
+    "ceoccurtca",
+    "ceoccurtroubsomato",
+]
+
 madrs_cols = [f"madrs{str(i).zfill(2)}" for i in range(1, 11)]
 ymrs_cols = [f"ymrs{str(i).zfill(2)}" for i in range(1, 12)]
 
+patient_cols = ["sex", "arm", "siteid"]
+social_cols = [
+    "maristat",
+    "edulevel",
+    "stprof",
+    "vie",
+    "jobdur",
+    "jobclas",
+    "empjob",
+    "profdur",
+    "durtot",
+    "saltyp",
+    "dette",
+]
+
+trt_cols = [
+    "cmoccur_antid",
+    "cmoccur_neuro",
+    "cmoccur_antip",
+    "cmoccur_benzo",
+    "cmoccur_lithi",
+    "cmoccur_thymo",
+]
+
 datasets = [
+    (
+        "data/Training_VAE/BP_patient_vae.csv",
+        {"usubjid_patients": "usubjid"},
+        patient_cols,
+        0.95,
+    ),
     (
         "data/Training_VAE/BP_social_vae.csv",
         {"usubjid_social": "usubjid", "visitnum_social": "visitnum"},
-        None,
-        0.8,
+        social_cols,
+        0.95,
     ),
     (
         "data/Training_VAE/BP_biologique_vae.csv",
@@ -208,7 +203,7 @@ datasets = [
             "visitnum_bilan_biologique": "visitnum",
         },
         None,
-        0.8,
+        0.95,
     ),
     (
         "data/Training_VAE/BP_autoquestionnaires_vae.csv",
@@ -216,8 +211,8 @@ datasets = [
             "usubjid_autoquestionnaires": "usubjid",
             "visitnum_autoquestionnaires": "visitnum",
         },
-        psqi_cols + eq5d_cols + stai_cols + altman_cols + qidsr_cols + asrs_cols,
-        0.8,
+        psqi_cols + stai_cols + altman_cols + qidsr_cols,
+        0.95,
     ),
     (
         "data/Training_VAE/BP_evalmedicale_vae.csv",
@@ -226,7 +221,7 @@ datasets = [
             "visitnum_evaluation_medicale": "visitnum",
         },
         medical_cols,
-        0.8,
+        0.95,
     ),
     (
         "data/Training_VAE/BP_substances_vae.csv",
@@ -234,8 +229,8 @@ datasets = [
             "usubjid_substances_comorbidites": "usubjid",
             "visitnum_substances_comorbidites": "visitnum",
         },
-        comorb_cols,
-        0.8,
+        comorb_cols_temp,
+        0.95,
     ),
     (
         "data/Training_VAE/BP_hetero_vae.csv",
@@ -244,7 +239,16 @@ datasets = [
             "visitnum_heteroquestionnaires": "visitnum",
         },
         madrs_cols + ymrs_cols,
-        0.8,
+        0.95,
+    ),
+    (
+        "data/Training_VAE/BP_traitements_vae.csv",
+        {
+            "usubjid_traitements": "usubjid",
+            "visitnum_traitements": "visitnum",
+        },
+        trt_cols,
+        0.95,
     ),
 ]
 
@@ -252,6 +256,40 @@ datasets = [
 dfs, metas = [], []
 for path, rename, keep_cols, missing_threshold in datasets:
     df, meta = read_dataset_with_metadata(path, rename, keep_cols, missing_threshold)
+
+    if "BP_substances_vae.csv" in path:
+        drogues_dures = [
+            "suoccur_cocaine",
+            "suoccur_sedatif",
+            "suoccur_stimulants",
+            "suoccur_opiaces",
+            "suoccur_hallucinogenes",
+        ]
+        df["suoccur_droguedure"] = 0
+        for drogue in drogues_dures:
+            if drogue in df.columns:
+                df["suoccur_droguedure"] = df["suoccur_droguedure"] | df[drogue].fillna(
+                    0
+                ).astype(int)
+
+        count_droguedure = df["suoccur_droguedure"].sum()
+
+        variables_a_supprimer = [
+            "suoccur_cocaine",
+            "suoccur_sedatif",
+            "suoccur_stimulants",
+            "suoccur_opiaces",
+            "suoccur_hallucinogenes",
+        ]
+        for var in variables_a_supprimer:
+            if var in df.columns:
+                df.drop(columns=[var], inplace=True)
+                if var in meta.index:
+                    meta.drop(var, inplace=True)
+
+        if "suoccur_droguedure" not in meta.index:
+            meta.loc["suoccur_droguedure"] = "cat"
+
     dfs.append(df)
     metas.append(meta)
     print()
@@ -306,19 +344,6 @@ for i in range(X_num_raw.shape[1]):
         q2 = np.nanpercentile(col_data, 2)
         X_num_raw[:, i] = np.clip(col_data, q2, q98)
 
-non_missing = ~np.isnan(X_num_raw)
-count = non_missing.sum(axis=0)
-sum_vals = np.nansum(X_num_raw, axis=0)
-num_mean = sum_vals / np.where(count == 0, 1.0, count)
-
-sq_diff = np.where(non_missing, (X_num_raw - num_mean) ** 2, 0.0)
-var = sq_diff.sum(axis=0) / np.where(count == 0, 1.0, count)
-num_std = np.sqrt(var)
-num_mean = np.where(count == 0, 0.0, num_mean)
-num_std = np.where((count == 0) | (num_std == 0), 1.0, num_std)
-X_num = (X_num_raw - num_mean) / num_std
-num_cols = continuous_cols.copy()
-
 
 # Encode time HH:MM to sin/cos (cyclical representation on 24h)
 def encode_time_cyclic(t):
@@ -337,10 +362,32 @@ for col in time_cols:
     time_features.append([v[1] for v in encoded])
     time_feature_names += [f"{col}_sin", f"{col}_cos"]
 
+X_num_with_time = X_num_raw.copy()
 if time_features:
     X_time = np.stack(time_features, axis=1).astype(np.float32)
-    X_num = np.concatenate([X_num, X_time], axis=1)
-    num_cols += time_feature_names
+    X_num_with_time = np.concatenate([X_num_with_time, X_time], axis=1)
+    num_cols = continuous_cols.copy() + time_feature_names
+else:
+    num_cols = continuous_cols.copy()
+
+# Apply quantile transformation to all numerical variables
+X_num = X_num_with_time.copy()
+
+for i in range(X_num.shape[1]):
+    col = X_num[:, i]
+    mask = ~np.isnan(col)
+
+    if mask.sum() > 0:
+        qt = QuantileTransformer(
+            n_quantiles=min(1000, mask.sum()),
+            output_distribution="normal",
+            random_state=42,
+        )
+        col_valid = col[mask].reshape(-1, 1)
+        qt.fit(col_valid)
+        col[mask] = qt.transform(col_valid).flatten()
+
+    X_num[:, i] = col
 
 
 def filter_dominant_categories(df, cols, threshold=0.9):
@@ -461,16 +508,16 @@ def encode_ordinal(df, cols):
     ), cardinalities
 
 
-print("\n Filtering dominant categories (>90%)...")
+print("\n Filtering dominant categories (>98%)...")
 print(f"Categorical columns before filtering: {len(cat_cols)}")
 cat_cols_filtered, cat_removed_info = filter_dominant_categories(
-    df_merged, cat_cols, threshold=0.9
+    df_merged, cat_cols, threshold=0.98
 )
 
-print(f"\nFiltering dominant ordinals (>90%)...")
+print(f"\nFiltering dominant ordinals (>98%)...")
 print(f"Ordinal columns before filtering: {len(ord_cols)}")
 ord_cols_filtered, ord_removed_info = filter_dominant_categories(
-    df_merged, ord_cols, threshold=0.9
+    df_merged, ord_cols, threshold=0.98
 )
 
 all_removed_cols = list(cat_removed_info.keys()) + list(ord_removed_info.keys())

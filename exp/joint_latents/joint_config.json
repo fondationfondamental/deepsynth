@@ -1,0 +1,8 @@
+{
+  "z_dim_cat": 64,
+  "z_dim_cont": 128,
+  "z_dim_joint": 192,
+  "n_samples": 4931,
+  "vae_cat_checkpoint": "exp/vae_cat/vae_run2_vae.pth",
+  "vae_cont_checkpoint": "exp/vae_continue/vae_run3_vae.pth"
+}

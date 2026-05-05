@@ -1,0 +1,14 @@
+{
+  "emb_dim": 3,
+  "z_dim": 64,
+  "batch_size": 256,
+  "epochs": 60,
+  "hidden_dim": 256,
+  "nhead": 8,
+  "target_kld": 3.0,
+  "beta_init": 0.1,
+  "beta_min": 0.0,
+  "beta_max": 0.5,
+  "Kp": 0.01,
+  "Ki": 0.001
+}

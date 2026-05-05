@@ -165,7 +165,7 @@ def set_seed(seed):
 # Try to load the best configuration found by a previous hyperparameter search.
 # If none exists, fall back to sensible defaults so the script can still run.
 try:
-    with open("exp/vae/best_vae_config.json", "r") as f:
+    with open("exp/vae_continue/best_vae_config.json", "r") as f:
         best_cfg = json.load(f)
     print(f"Configuration loaded from best_vae_config.json: {best_cfg}")
 except FileNotFoundError:
@@ -285,7 +285,7 @@ for run_idx in range(3):
     # Save the latent representations
     # ------------------------------------------------------------------
 
-    out_file = f"exp/vae/latents/AllSZ_latents_run{run_idx + 1}.npy"
+    out_file = f"exp/vae_continue/latents/AllSZ_latents_run{run_idx + 1}.npy"
     os.makedirs(os.path.dirname(out_file), exist_ok=True)
     encode_dataset_and_save(
         model=model,
@@ -326,17 +326,17 @@ for run_idx in range(3):
     )
 
 
-os.makedirs("exp/vae", exist_ok=True)
+os.makedirs("exp/vae_continue", exist_ok=True)
 config = {
     "continuous_cols": continuous_cols,
     "cat_cols": cat_cols,
     "ord_cols": ord_cols,
 }
-with open("exp/vae/train_config.json", "w") as f:
+with open("exp/vae_continue/train_config.json", "w") as f:
     json.dump(config, f)
 
 metrics_df = pd.DataFrame(metrics_rows)
-metrics_df.to_csv("exp/vae/AllSZ_run_metrics.csv", index=False)
+metrics_df.to_csv("exp/vae_continue/AllSZ_run_metrics.csv", index=False)
 
 
 # ---------------------------------------------------------------------------

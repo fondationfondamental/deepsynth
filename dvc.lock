@@ -127,19 +127,18 @@ stages:
       size: 710
   diffusion_search:
     cmd: PYTHONPATH=. python scripts/diffusion/phased_diffusion_search.py 
-      --best_vae_json exp/diffusion/best_vae_run.json --parent_root 
+      --latent_npy exp/joint_latents/latents_joint.npy --parent_root 
       exp/diffusion/search --phases phase1,phase2,phase3 --processed_csv 
       data/AllSZ_processed_test2.csv
     deps:
-    - path: exp/diffusion/best_vae_run.json
+    - path: exp/joint_latents/joint_config.json
       hash: md5
-      md5: 18575f8bd3c97517748623958b21f745
-      size: 710
-    - path: exp/vae/latents/
+      md5: 3da2442bf64c6dc8dc600e045a9130a0
+      size: 203
+    - path: exp/joint_latents/latents_joint.npy
       hash: md5
-      md5: 63cdafce8ad38a4e608ab150b37384b7.dir
-      size: 7574400
-      nfiles: 3
+      md5: bcad7ef40a94cd485cff367333d509db
+      size: 3787136
     - path: scripts/diffusion/phased_diffusion_search.py
       hash: md5
       md5: e43d328ba5eabf1464fd2cc96e17ea21
@@ -153,29 +152,25 @@ stages:
       md5: 2a761da4a39dfd298742a697b1a39015
       size: 15699
     outs:
-    - path: exp/diffusion/search
+    - path: exp/diffusion/search/
       hash: md5
-      md5: cdb9b1da38459b8d71681d849e80574e.dir
-      size: 85722547
+      md5: f083be50e566cb30e09f191f960a5550.dir
+      size: 125761421
       nfiles: 95
   diffusion_run:
-    cmd: PYTHONPATH=. python scripts/diffusion/run_diffusion.py --best_vae_json 
-      exp/diffusion/best_vae_run.json --best_diffusion_json 
-      exp/diffusion/search/best_phase.json --parent_dir exp/diffusion/run
+    cmd: PYTHONPATH=. python scripts/diffusion/run_diffusion.py --latent_npy 
+      exp/joint_latents/latents_joint.npy --best_diffusion_json 
+      exp/diffusion/search/best_phase.json --parent_dir exp/diffusion/run 
+      --num_samples 1000
     deps:
-    - path: exp/diffusion/best_vae_run.json
-      hash: md5
-      md5: 165ee0a93157defe29733ab6a5424865
-      size: 710
     - path: exp/diffusion/search/best_phase.json
       hash: md5
-      md5: fd22ed318d5365d158629d4365fb8fb5
-      size: 514
-    - path: exp/vae/latents/
+      md5: eb2f5d7b6528e841eebe10ecac82f22f
+      size: 513
+    - path: exp/joint_latents/latents_joint.npy
       hash: md5
-      md5: f1baabd7099c35dffc75533289ac71f8.dir
-      size: 7574400
-      nfiles: 3
+      md5: d2bf6133282bd09eef0a88f5d51bcc8c
+      size: 2524800
     - path: scripts/diffusion/run_diffusion.py
       hash: md5
       md5: c292422c33e027514499417b96a698ca
@@ -189,10 +184,10 @@ stages:
       md5: 2a761da4a39dfd298742a697b1a39015
       size: 15699
     outs:
-    - path: exp/diffusion/run
+    - path: exp/diffusion/run/
       hash: md5
-      md5: 1ee3cd4cbe3f525bd2bef0b9a5556550.dir
-      size: 22125894
+      md5: d83a4be7739f342e14cab10be76c0080.dir
+      size: 22125500
       nfiles: 18
   diffusion_decode:
     cmd: PYTHONPATH=. python scripts/diffusion/decode_latents_diffusion.py 
@@ -249,3 +244,302 @@ stages:
       hash: md5
       md5: 72c8d4fdb34cc647cfeb1330d6582197
       size: 79024
+  vae_cat_search:
+    cmd: PYTHONPATH=. python scripts/vae_cat/phased_search.py --processed_csv 
+      data/AllSZ_processed_test2.csv --phases phase1,phase2,phase3,phase4 
+      --results_csv exp/vae_cat/phased_search_results.csv --best_config 
+      exp/vae_cat/best_vae_config.json
+    deps:
+    - path: data/AllSZ_processed_test2.csv
+      hash: md5
+      md5: 572f9d5ab89a34332bdc9f4f4bd11af8
+      size: 5471137
+    - path: scripts/vae_cat/phased_search.py
+      hash: md5
+      md5: 298c7204246412faa3c03b6ba5d4e170
+      size: 28608
+    - path: scripts/vae_cat/vae_tabular.py
+      hash: md5
+      md5: c6e1dcbc93f271fe36ae1c9d8256b530
+      size: 35676
+    outs:
+    - path: exp/vae_cat/best_vae_config.json
+      hash: md5
+      md5: 1d7e2ee71a0cafe673d54031336d9d05
+      size: 213
+    - path: exp/vae_cat/phased_search_results.csv
+      hash: md5
+      md5: cc312150a0dbc71e970dd7b33cc015fc
+      size: 1053
+  vae_cat_train:
+    cmd: PYTHONPATH=. python scripts/vae_cat/run_training.py
+    deps:
+    - path: data/AllSZ_processed_test2.csv
+      hash: md5
+      md5: 572f9d5ab89a34332bdc9f4f4bd11af8
+      size: 5471137
+    - path: exp/vae_cat/best_vae_config.json
+      hash: md5
+      md5: 1d7e2ee71a0cafe673d54031336d9d05
+      size: 213
+    - path: scripts/vae_cat/phased_search.py
+      hash: md5
+      md5: 298c7204246412faa3c03b6ba5d4e170
+      size: 28608
+    - path: scripts/vae_cat/run_training.py
+      hash: md5
+      md5: 501cf5c778e7b5eecc0ec7fb803ece99
+      size: 12546
+    - path: scripts/vae_cat/vae_tabular.py
+      hash: md5
+      md5: c6e1dcbc93f271fe36ae1c9d8256b530
+      size: 35676
+    outs:
+    - path: exp/vae_cat/AllSZ_run_metrics.csv
+      hash: md5
+      md5: c1cf3b621c5e743b8c8bbf9c80109671
+      size: 774
+    - path: exp/vae_cat/latents/
+      hash: md5
+      md5: c4fe5fbf8b379a13ccbf0219873e405c.dir
+      size: 3787392
+      nfiles: 3
+    - path: exp/vae_cat/train_config.json
+      hash: md5
+      md5: e40bb401a8f0711cdf0d81aa6b1dd25d
+      size: 1462
+  vae_cat_decode:
+    cmd: PYTHONPATH=. python scripts/vae_cat/decode_latents_VAE.py --metrics_csv
+      exp/vae_cat/AllSZ_run_metrics.csv --processed 
+      data/AllSZ_processed_test2.csv --output exp/vae_cat/reconstructed_cat.csv
+    deps:
+    - path: data/AllSZ_processed_test2.csv
+      hash: md5
+      md5: 572f9d5ab89a34332bdc9f4f4bd11af8
+      size: 5471137
+    - path: exp/vae_cat/AllSZ_run_metrics.csv
+      hash: md5
+      md5: c1cf3b621c5e743b8c8bbf9c80109671
+      size: 774
+    - path: exp/vae_cat/latents/
+      hash: md5
+      md5: c4fe5fbf8b379a13ccbf0219873e405c.dir
+      size: 3787392
+      nfiles: 3
+    - path: scripts/vae_cat/decode_latents_VAE.py
+      hash: md5
+      md5: c90e585e144e09a9b8f00ae54a447467
+      size: 12960
+    - path: scripts/vae_cat/vae_tabular.py
+      hash: md5
+      md5: c6e1dcbc93f271fe36ae1c9d8256b530
+      size: 35676
+    outs:
+    - path: exp/vae_cat/reconstructed_cat.csv
+      hash: md5
+      md5: bcc72e6261126148a0b1f1eeaaca4dc6
+      size: 1181477
+  vae_continue_search:
+    cmd: PYTHONPATH=. python scripts/vae_continue/phased_search.py 
+      --processed_csv data/AllSZ_processed_test2.csv --phases 
+      phase1,phase2,phase3,phase4 --results_csv 
+      exp/vae_continue/phased_search_results.csv --best_config 
+      exp/vae_continue/best_vae_config.json
+    deps:
+    - path: data/AllSZ_processed_test2.csv
+      hash: md5
+      md5: 572f9d5ab89a34332bdc9f4f4bd11af8
+      size: 5471137
+    - path: scripts/vae_continue/phased_search.py
+      hash: md5
+      md5: fce87ee90b54a0d3a348ff189f4e2456
+      size: 30615
+    - path: scripts/vae_continue/vae_tabular.py
+      hash: md5
+      md5: 90e6c308ce31d5d55117ca1c4cba4875
+      size: 44822
+    outs:
+    - path: exp/vae_continue/best_vae_config.json
+      hash: md5
+      md5: c5104169ff4f4e37e7b25d927e94ad4b
+      size: 214
+    - path: exp/vae_continue/phased_search_results.csv
+      hash: md5
+      md5: 638b435ccfe64f290807ce2997e4f79c
+      size: 3193
+  vae_continue_train:
+    cmd: PYTHONPATH=. python scripts/vae_continue/run_training.py
+    deps:
+    - path: data/AllSZ_processed_test2.csv
+      hash: md5
+      md5: 572f9d5ab89a34332bdc9f4f4bd11af8
+      size: 5471137
+    - path: exp/vae_continue/best_vae_config.json
+      hash: md5
+      md5: 990adc506c6a1101b25f50aea4e8a368
+      size: 213
+    - path: scripts/vae_continue/phased_search.py
+      hash: md5
+      md5: fce87ee90b54a0d3a348ff189f4e2456
+      size: 30615
+    - path: scripts/vae_continue/run_training.py
+      hash: md5
+      md5: 551b33b562ea0520e516fe7b4f175c7b
+      size: 13158
+    - path: scripts/vae_continue/vae_tabular.py
+      hash: md5
+      md5: 90e6c308ce31d5d55117ca1c4cba4875
+      size: 44822
+    outs:
+    - path: exp/vae_continue/AllSZ_run_metrics.csv
+      hash: md5
+      md5: 2c8fa90d999c7d64bb4274dcec60ccad
+      size: 969
+    - path: exp/vae_continue/latents/
+      hash: md5
+      md5: 75d4c08141b6a7b4790236071cf786c3.dir
+      size: 3787392
+      nfiles: 3
+    - path: exp/vae_continue/train_config.json
+      hash: md5
+      md5: 9fe59ec9c4b5331b54d16f293b02a3e4
+      size: 1125
+  vae_continue_decode:
+    cmd: PYTHONPATH=. python scripts/vae_continue/decode_latents_VAE.py 
+      --metrics_csv exp/vae_continue/AllSZ_run_metrics.csv --processed 
+      data/AllSZ_processed_test2.csv --output 
+      exp/vae_continue/reconstructed_cont.csv
+    deps:
+    - path: data/AllSZ_processed_test2.csv
+      hash: md5
+      md5: 572f9d5ab89a34332bdc9f4f4bd11af8
+      size: 5471137
+    - path: exp/vae_continue/AllSZ_run_metrics.csv
+      hash: md5
+      md5: 2c8fa90d999c7d64bb4274dcec60ccad
+      size: 969
+    - path: exp/vae_continue/latents/
+      hash: md5
+      md5: 75d4c08141b6a7b4790236071cf786c3.dir
+      size: 3787392
+      nfiles: 3
+    - path: scripts/vae_continue/decode_latents_VAE.py
+      hash: md5
+      md5: a588b8b480ad025436d46b3a34519ea9
+      size: 17801
+    - path: scripts/vae_continue/vae_tabular.py
+      hash: md5
+      md5: 90e6c308ce31d5d55117ca1c4cba4875
+      size: 44822
+    outs:
+    - path: exp/vae_continue/reconstructed_cont.csv
+      hash: md5
+      md5: 64496270ed8d4f33dc581b55e29897fe
+      size: 4308886
+  encode_joint_latents:
+    cmd: PYTHONPATH=. python scripts/joint_pipeline/encode_joint_latents.py 
+      --data_csv data/AllSZ_processed_test2.csv --vae_cat_metrics 
+      exp/vae_cat/AllSZ_run_metrics.csv --vae_cont_metrics 
+      exp/vae_continue/AllSZ_run_metrics.csv --out_dir exp/joint_latents
+    deps:
+    - path: data/AllSZ_processed_test2.csv
+      hash: md5
+      md5: 572f9d5ab89a34332bdc9f4f4bd11af8
+      size: 5471137
+    - path: exp/vae_cat/AllSZ_run_metrics.csv
+      hash: md5
+      md5: c1cf3b621c5e743b8c8bbf9c80109671
+      size: 774
+    - path: exp/vae_cat/latents/
+      hash: md5
+      md5: c4fe5fbf8b379a13ccbf0219873e405c.dir
+      size: 3787392
+      nfiles: 3
+    - path: exp/vae_continue/AllSZ_run_metrics.csv
+      hash: md5
+      md5: 2c8fa90d999c7d64bb4274dcec60ccad
+      size: 969
+    - path: exp/vae_continue/latents/
+      hash: md5
+      md5: 75d4c08141b6a7b4790236071cf786c3.dir
+      size: 3787392
+      nfiles: 3
+    - path: scripts/joint_pipeline/encode_joint_latents.py
+      hash: md5
+      md5: 1b8761ba3254076043636e39f6c63522
+      size: 8870
+    - path: scripts/vae_cat/vae_tabular.py
+      hash: md5
+      md5: c6e1dcbc93f271fe36ae1c9d8256b530
+      size: 35676
+    - path: scripts/vae_continue/vae_tabular.py
+      hash: md5
+      md5: 90e6c308ce31d5d55117ca1c4cba4875
+      size: 44822
+    outs:
+    - path: exp/joint_latents/joint_config.json
+      hash: md5
+      md5: 4ecbe17fd22bb800a840e5fc7e776e44
+      size: 298
+    - path: exp/joint_latents/latents_cat.npy
+      hash: md5
+      md5: 66eec9266d0574b1741b7b6bd2472536
+      size: 1262464
+    - path: exp/joint_latents/latents_cont.npy
+      hash: md5
+      md5: 16b25b15f94584bad924eb43f5940892
+      size: 1262464
+    - path: exp/joint_latents/latents_joint.npy
+      hash: md5
+      md5: d2bf6133282bd09eef0a88f5d51bcc8c
+      size: 2524800
+  decode_joint_latents:
+    cmd: PYTHONPATH=. python scripts/joint_pipeline/decode_joint_latents.py 
+      --latents_joint_path exp/diffusion/run/X_num_train.npy --joint_config_path
+      exp/joint_latents/joint_config.json --vae_cat_metrics 
+      exp/vae_cat/AllSZ_run_metrics.csv --vae_cont_metrics 
+      exp/vae_continue/AllSZ_run_metrics.csv --out_csv 
+      exp/diffusion/synthetic_data_full.csv
+    deps:
+    - path: exp/diffusion/run/
+      hash: md5
+      md5: d83a4be7739f342e14cab10be76c0080.dir
+      size: 22125500
+      nfiles: 18
+    - path: exp/joint_latents/joint_config.json
+      hash: md5
+      md5: 4ecbe17fd22bb800a840e5fc7e776e44
+      size: 298
+    - path: exp/vae_cat/AllSZ_run_metrics.csv
+      hash: md5
+      md5: c1cf3b621c5e743b8c8bbf9c80109671
+      size: 774
+    - path: exp/vae_continue/AllSZ_run_metrics.csv
+      hash: md5
+      md5: 2c8fa90d999c7d64bb4274dcec60ccad
+      size: 969
+    - path: scripts/diffusion/decode_latents_diffusion_cat.py
+      hash: md5
+      md5: 5878a65e8d2bb404d838d4e309d45510
+      size: 14719
+    - path: scripts/diffusion/decode_latents_diffusion_cont.py
+      hash: md5
+      md5: 8bdc83fe4f9662f7ff2784fc3986530b
+      size: 17778
+    - path: scripts/joint_pipeline/decode_joint_latents.py
+      hash: md5
+      md5: 23231d1661b340060fcfd98595cf9d0c
+      size: 10107
+    - path: scripts/vae_cat/vae_tabular.py
+      hash: md5
+      md5: c6e1dcbc93f271fe36ae1c9d8256b530
+      size: 35676
+    - path: scripts/vae_continue/vae_tabular.py
+      hash: md5
+      md5: 90e6c308ce31d5d55117ca1c4cba4875
+      size: 44822
+    outs:
+    - path: exp/diffusion/synthetic_data_full.csv
+      hash: md5
+      md5: aac55bac8ebfc9c1dcde9ab6d5d61880
+      size: 3817771

@@ -110,6 +110,8 @@ def _run_config(
             model_params=model_params,
             gaussian_loss_type=args.gaussian_loss_type,
             scheduler=cfg.scheduler,
+            use_min_snr=args.use_min_snr,
+            snr_gamma=args.snr_gamma,
             T_dict=T_dict,
             device=torch.device(args.device),
             seed=args.seed,
@@ -158,10 +160,6 @@ def _run_config(
             seed=args.seed,
         )
     stats = _latent_stats(latents_path)
-
-    # Évaluation de reconstruction désactivée (module evaluate_reconstruction non disponible)
-    # Les métriques statistiques sont suffisantes pour l'instant
-
     return {
         **asdict(cfg),
         "run_dir": run_dir,
@@ -173,13 +171,10 @@ def _run_config(
 def _phase1_configs() -> List[DiffusionConfig]:
     """
     Phase 1: Test training hyperparameters (steps, num_timesteps).
-
-    Increased steps significantly (20k-50k) to improve convergence and reduce
-    the std error in generated latents (currently ~1.68, target <0.5).
     """
     configs = []
-    for steps in [30000]:
-        for num_timesteps in [3000]:
+    for steps in [10000, 30000]:
+        for num_timesteps in [1000, 3000]:
             name = f"p1_s{steps}_t{num_timesteps}"
             configs.append(
                 DiffusionConfig(
@@ -198,32 +193,9 @@ def _phase1_configs() -> List[DiffusionConfig]:
     return configs
 
 
-def _phase2_configs(best: DiffusionConfig) -> List[DiffusionConfig]:
-    configs = []
-    for cat_temp in [1.2]:
-        for ord_temp in [1.2]:
-            name = f"p2_ct{cat_temp}_ot{ord_temp}"
-            configs.append(
-                DiffusionConfig(
-                    name=name,
-                    steps=best.steps,
-                    lr=2e-5,
-                    num_timesteps=best.num_timesteps,
-                    scheduler=best.scheduler,
-                    clip_low=-4.0,
-                    clip_high=4.0,
-                    sample_cats=True,
-                    sample_ords=True,
-                    cat_temp=cat_temp,
-                    ord_temp=ord_temp,
-                )
-            )
-    return configs
-
-
 def _phase3_configs(best: DiffusionConfig) -> List[DiffusionConfig]:
     configs = []
-    for lr in [2e-5, 1e-5, 5e-6]:
+    for lr in [5e-5, 1e-4, 2e-5]:
         for scheduler in ["linear", "cosine"]:
             name = f"p3_lr{lr}_{scheduler}"
             configs.append(
@@ -312,9 +284,18 @@ def main() -> None:
     p.add_argument("--num_timesteps", type=int, default=1000)
     p.add_argument("--scheduler", default="linear")
     p.add_argument("--gaussian_loss_type", default="mse")
+    p.add_argument(
+        "--use_min_snr",
+        action="store_true",
+    )
+    p.add_argument(
+        "--snr_gamma",
+        type=float,
+        default=5.0,
+    )
     p.add_argument("--device", default=("cuda" if torch.cuda.is_available() else "cpu"))
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--phases", default="phase1,phase2,phase3")
+    p.add_argument("--phases", default="phase1,phase3")
     p.add_argument("--num_samples", type=int, default=None)
     p.add_argument(
         "--vae_checkpoint",
@@ -372,7 +353,7 @@ def main() -> None:
         "y_policy": "default",
     }
 
-    phases = {"phase1", "phase2", "phase3"}
+    phases = {p.strip() for p in args.phases.split(",") if p.strip()}
     os.makedirs(args.parent_root, exist_ok=True)
 
     results = []
@@ -387,62 +368,23 @@ def main() -> None:
             json.dump(best_p1, f, indent=2)
     else:
         best_p1 = {
+            "name": "p1_default",
             "steps": 5000,
             "lr": 2e-5,
             "num_timesteps": 1000,
+            "scheduler": "linear",
+            "sample_batch_size": 2000,
             "clip_low": -4.0,
             "clip_high": 4.0,
         }
 
     if "phase2" in phases:
-        if best_p1 is None:
-            raise ValueError("phase2 requires phase1 (best config).")
-        best_name = best_p1.get(
-            "name",
-            f"p1_s{best_p1['steps']}_lr{best_p1['lr']}_t{best_p1['num_timesteps']}_clip{best_p1.get('clip_low', -4.0)}_{best_p1.get('clip_high', 4.0)}",
+        print(
+            "[INFO] phase2 is ignored as these parameters belong to decoding, not diffusion training. "
         )
-        best_cfg = DiffusionConfig(
-            name=best_name,
-            steps=int(best_p1["steps"]),
-            lr=float(best_p1["lr"]),
-            num_timesteps=int(best_p1["num_timesteps"]),
-            scheduler=best_p1.get("scheduler", "linear"),
-            sample_batch_size=int(best_p1.get("sample_batch_size", 2000)),
-            clip_low=float(best_p1.get("clip_low", -4.0)),
-            clip_high=float(best_p1.get("clip_high", 4.0)),
-        )
-        phase2_results = _run_phase(
-            "2", _phase2_configs(best_cfg), args, model_params, T_dict
-        )
-        results.extend(phase2_results)
-        best_p2 = min(phase2_results, key=lambda r: r["score"])
-        with open(
-            os.path.join(args.parent_root, "best_phase2.json"), "w", encoding="utf-8"
-        ) as f:
-            json.dump(best_p2, f, indent=2)
 
     if "phase3" in phases:
-        if "phase2" in phases:
-            best_phase2_path = os.path.join(args.parent_root, "best_phase2.json")
-            if not os.path.exists(best_phase2_path):
-                raise ValueError("phase3 requires best_phase2.json (run phase2 first).")
-            with open(best_phase2_path, "r", encoding="utf-8") as f:
-                best_p2 = json.load(f)
-            best_cfg = DiffusionConfig(
-                name=best_p2["name"],
-                steps=int(best_p2["steps"]),
-                lr=float(best_p2["lr"]),
-                num_timesteps=int(best_p2["num_timesteps"]),
-                scheduler=best_p2["scheduler"],
-                sample_batch_size=int(best_p2["sample_batch_size"]),
-                clip_low=float(best_p2.get("clip_low", -4.0)),
-                clip_high=float(best_p2.get("clip_high", 4.0)),
-                sample_cats=bool(best_p2.get("sample_cats", False)),
-                sample_ords=bool(best_p2.get("sample_ords", False)),
-                cat_temp=float(best_p2.get("cat_temp", 1.2)),
-                ord_temp=float(best_p2.get("ord_temp", 1.2)),
-            )
-        elif best_p1 is not None:
+        if best_p1 is not None:
             best_cfg = DiffusionConfig(
                 name=best_p1["name"],
                 steps=int(best_p1["steps"]),

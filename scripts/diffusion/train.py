@@ -36,8 +36,6 @@ class Trainer:
         weight_decay,
         steps,
         device=torch.device("cuda:1"),
-        correlation_weight=0.0,
-        target_corr_matrix=None,
     ):
         """Initialize the trainer.
 
@@ -48,8 +46,6 @@ class Trainer:
             weight_decay: AdamW weight decay.
             steps: Number of optimization steps.
             device: Torch device.
-            correlation_weight: Weight for correlation preservation loss.
-            target_corr_matrix: Target correlation matrix to preserve (from original VAE latents).
         """
         self.diffusion = diffusion
         self.ema_model = deepcopy(self.diffusion._denoise_fn)
@@ -63,20 +59,10 @@ class Trainer:
             self.diffusion.parameters(), lr=lr, weight_decay=weight_decay
         )
         self.device = device
-        self.loss_history = pd.DataFrame(
-            columns=["step", "mloss", "gloss", "corr_loss", "loss"]
-        )
+        self.loss_history = pd.DataFrame(columns=["step", "mloss", "gloss", "loss"])
         self.log_every = 100
         self.print_every = 500
         self.ema_every = 1000
-
-        # Correlation preservation
-        self.correlation_weight = correlation_weight
-        self.target_corr_matrix = target_corr_matrix
-        if target_corr_matrix is not None:
-            self.target_corr_matrix = (
-                torch.from_numpy(target_corr_matrix).float().to(device)
-            )
 
     # diminue le learning rate au fil des itérations
     def _anneal_lr(self, step):
@@ -101,32 +87,18 @@ class Trainer:
         Returns:
             loss_multi: Multinomial loss.
             loss_gauss: Gaussian loss.
-            corr_loss: Correlation preservation loss.
         """
         x = x.to(self.device)
         for k in out_dict:
             out_dict[k] = out_dict[k].long().to(self.device)
         self.optimizer.zero_grad()
         loss_multi, loss_gauss = self.diffusion.mixed_loss(x, out_dict)
-
-        # Add correlation preservation loss
-        corr_loss = torch.tensor(0.0).to(self.device)
-        if self.correlation_weight > 0 and self.target_corr_matrix is not None:
-            # Compute correlation matrix of current batch
-            x_centered = x - x.mean(dim=0, keepdim=True)
-            x_std = x.std(dim=0, keepdim=True) + 1e-8
-            x_normalized = x_centered / x_std
-            batch_corr = torch.mm(x_normalized.t(), x_normalized) / (x.shape[0] - 1)
-
-            # Compare to target correlation matrix
-            corr_loss = torch.mean((batch_corr - self.target_corr_matrix) ** 2)
-
-        loss = loss_multi + loss_gauss + self.correlation_weight * corr_loss
+        loss = loss_multi + loss_gauss
         loss.backward()
         torch.nn.utils.clip_grad_norm_(self.diffusion.parameters(), max_norm=1.0)
         self.optimizer.step()
 
-        return loss_multi, loss_gauss, corr_loss
+        return loss_multi, loss_gauss
 
     # boucle d'entraînement
     def run_loop(self):
@@ -134,42 +106,35 @@ class Trainer:
         step = 0
         curr_loss_multi = 0.0
         curr_loss_gauss = 0.0
-        curr_loss_corr = 0.0
 
         curr_count = 0
         while step < self.steps:
             x, out_dict = next(self.train_iter)
             out_dict = {"y": out_dict}
-            batch_loss_multi, batch_loss_gauss, batch_loss_corr = self._run_step(
-                x, out_dict
-            )
+            batch_loss_multi, batch_loss_gauss = self._run_step(x, out_dict)
 
             self._anneal_lr(step)
 
             curr_count += len(x)
             curr_loss_multi += batch_loss_multi.item() * len(x)
             curr_loss_gauss += batch_loss_gauss.item() * len(x)
-            curr_loss_corr += batch_loss_corr.item() * len(x)
 
             if (step + 1) % self.log_every == 0:
                 mloss = np.around(curr_loss_multi / curr_count, 4)
                 gloss = np.around(curr_loss_gauss / curr_count, 4)
-                closs = np.around(curr_loss_corr / curr_count, 4)
                 if (step + 1) % self.print_every == 0:
                     print(
-                        f"Step {(step + 1)}/{self.steps} MLoss: {mloss} GLoss: {gloss} CLoss: {closs} Sum: {mloss + gloss + closs}"
+                        f"Step {(step + 1)}/{self.steps} MLoss: {mloss} GLoss: {gloss} Sum: {mloss + gloss}"
                     )
                 self.loss_history.loc[len(self.loss_history)] = [
                     step + 1,
                     mloss,
                     gloss,
-                    closs,
-                    mloss + gloss + closs,
+                    mloss + gloss,
                 ]
                 curr_count = 0
                 curr_loss_gauss = 0.0
                 curr_loss_multi = 0.0
-                curr_loss_corr = 0.0
 
             # moyenne glissante des poids
             update_ema(
@@ -195,12 +160,9 @@ def _prepare_latent_dataset_dir(
     so diffusion learns correlations between latent space (cat/ord) and continuous variables.
     """
     latents = np.load(latents_path)
-    # Whitening is disabled - latents are in raw VAE space
-    # We compute stats for potential denormalization during sampling
     mean_latent = latents.mean(axis=0, keepdims=True)
-    std_latent = latents.std(axis=0, keepdims=True)
-    std_latent = np.where(std_latent < 1e-6, 1.0, std_latent)
-    # No normalization applied to preserve latent space structure
+    latents = latents - mean_latent
+    std_latent = np.ones_like(mean_latent)
 
     # Concatenate continuous variables with latents if provided
     if continuous_npy is not None:
@@ -313,12 +275,13 @@ def train(
     num_timesteps=1000,
     gaussian_loss_type="mse",
     scheduler="cosine",
+    use_min_snr=False,
+    snr_gamma=5.0,
     T_dict=None,
     num_numerical_features=0,
     device=torch.device("cuda:1"),
     seed=0,
     change_val=False,
-    correlation_weight=0.0,
 ) -> None:
     """Train a diffusion model and write checkpoints/losses under `parent_dir`.
 
@@ -401,28 +364,11 @@ def train(
         num_timesteps=num_timesteps,
         scheduler=scheduler,
         device=device,
+        use_min_snr=use_min_snr,
+        snr_gamma=snr_gamma,
     )
     diffusion.to(device)
     diffusion.train()
-
-    # Compute target correlation matrix from original VAE latents (before whitening)
-    target_corr_matrix = None
-    if latent_npy is not None:
-        print(
-            f"[INFO] Computing target correlation matrix from original VAE latents..."
-        )
-        original_latents = np.load(latent_npy)
-        # Compute correlation matrix
-        target_corr_matrix = np.corrcoef(original_latents, rowvar=False)
-        print(f"[INFO] Target correlation matrix shape: {target_corr_matrix.shape}")
-        print(
-            f"[INFO] Mean correlation (off-diagonal): {np.abs(target_corr_matrix[np.triu_indices_from(target_corr_matrix, k=1)]).mean():.4f}"
-        )
-
-        # Save target correlation matrix for use during sampling
-        target_corr_path = os.path.join(parent_dir, "target_corr.npy")
-        np.save(target_corr_path, target_corr_matrix)
-        print(f"[INFO] Saved target correlation matrix to {target_corr_path}")
 
     trainer = Trainer(
         diffusion,
@@ -431,8 +377,6 @@ def train(
         weight_decay=weight_decay,
         steps=steps,
         device=device,
-        correlation_weight=correlation_weight,
-        target_corr_matrix=target_corr_matrix,
     )
     trainer.run_loop()
 

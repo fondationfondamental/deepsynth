@@ -7,81 +7,138 @@ stages:
     outs:
       - data/AllSZ_processed.csv
 
-  vae_search:
-    cmd: PYTHONPATH=. python scripts/vae/phased_search.py --processed_csv data/AllSZ_processed_test2.csv --phases phase1,phase2,phase3,phase4 --results_csv exp/vae/phased_search_results.csv --best_config exp/vae/best_vae_config.json
+  # ============================================================================
+  # PIPELINE JOINTE : VAE CAT/ORD + VAE CONTINUE
+  # ============================================================================
+
+  # 1. Recherche hyperparamètres VAE cat/ord
+  vae_cat_search:
+    cmd: PYTHONPATH=. python scripts/vae_cat/phased_search.py --processed_csv data/AllSZ_processed_test2.csv --phases phase1,phase2,phase3,phase4 --results_csv exp/vae_cat/phased_search_results.csv --best_config exp/vae_cat/best_vae_config.json
     deps:
-      - scripts/vae/phased_search.py
-      - scripts/vae/vae_tabular.py
+      - scripts/vae_cat/phased_search.py
+      - scripts/vae_cat/vae_tabular.py
       - data/AllSZ_processed_test2.csv
     outs:
-      - exp/vae/phased_search_results.csv
-      - exp/vae/best_vae_config.json
+      - exp/vae_cat/phased_search_results.csv
+      - exp/vae_cat/best_vae_config.json
 
-  vae_train:
-    cmd: PYTHONPATH=. python scripts/vae/run_training.py --processed_csv data/AllSZ_processed_test2.csv --best_config exp/vae/best_vae_config.json --out_prefix exp/vae/vae_model --latents_out exp/vae/AllSZ_latents_run{run}.npy --metrics_csv exp/vae/AllSZ_run_metrics.csv --runs 3
+  # 2. Entraînement VAE cat/ord (3 runs)
+  vae_cat_train:
+    cmd: PYTHONPATH=. python scripts/vae_cat/run_training.py
     deps:
-      - scripts/vae/run_training.py
-      - scripts/vae/vae_tabular.py
-      - scripts/vae/phased_search.py
+      - scripts/vae_cat/run_training.py
+      - scripts/vae_cat/vae_tabular.py
+      - scripts/vae_cat/phased_search.py
       - data/AllSZ_processed_test2.csv
-      - exp/vae/best_vae_config.json
+      - exp/vae_cat/best_vae_config.json
     outs:
-      - exp/vae/AllSZ_run_metrics.csv
-      - exp/vae/latents
+      - exp/vae_cat/AllSZ_run_metrics.csv
+      - exp/vae_cat/latents/
+      - exp/vae_cat/train_config.json
 
-  decode_latents:
-    cmd: PYTHONPATH=. python scripts/vae/decode_latents_VAE.py --metrics_csv exp/vae/AllSZ_run_metrics.csv --select_best --processed data/AllSZ_processed_test2.csv --output exp/vae/synth_vae_best_encoded.csv
+  # 2b. Décodage VAE cat/ord (vérification reconstruction)
+  vae_cat_decode:
+    cmd: PYTHONPATH=. python scripts/vae_cat/decode_latents_VAE.py --metrics_csv exp/vae_cat/AllSZ_run_metrics.csv --processed data/AllSZ_processed_test2.csv --output exp/vae_cat/reconstructed_cat.csv
     deps:
-      - scripts/vae/decode_latents_VAE.py
-      - scripts/vae/vae_tabular.py
-      - exp/vae/AllSZ_run_metrics.csv
-      - data/AllSZ_processed_test2.csv
-    outs:
-      - exp/vae/synth_vae_best_encoded.csv
-
-  diffusion_select_best_vae:
-    cmd: PYTHONPATH=. python scripts/diffusion/select_best_vae_run.py --metrics_csv exp/vae/AllSZ_run_metrics.csv --out_json exp/diffusion/best_vae_run.json #--processed_csv data/AllSZ_processed_test.csv --continuous_npy exp/diffusion/X_continuous.npy
-    deps:
-      - scripts/diffusion/select_best_vae_run.py
-      - exp/vae/AllSZ_run_metrics.csv
+      - scripts/vae_cat/decode_latents_VAE.py
+      - scripts/vae_cat/vae_tabular.py
+      - exp/vae_cat/AllSZ_run_metrics.csv
+      - exp/vae_cat/latents/
       - data/AllSZ_processed_test2.csv
     outs:
-      - exp/diffusion/best_vae_run.json
-      #- exp/diffusion/X_continuous.npy
+      - exp/vae_cat/reconstructed_cat.csv
 
+  # 3. Recherche hyperparamètres VAE continue
+  vae_continue_search:
+    cmd: PYTHONPATH=. python scripts/vae_continue/phased_search.py --processed_csv data/AllSZ_processed_test2.csv --phases phase1,phase2,phase3,phase4 --results_csv exp/vae_continue/phased_search_results.csv --best_config exp/vae_continue/best_vae_config.json
+    deps:
+      - scripts/vae_continue/phased_search.py
+      - scripts/vae_continue/vae_tabular.py
+      - data/AllSZ_processed_test2.csv
+    outs:
+      - exp/vae_continue/phased_search_results.csv
+      - exp/vae_continue/best_vae_config.json
+
+  # 4. Entraînement VAE continue (3 runs)
+  vae_continue_train:
+    cmd: PYTHONPATH=. python scripts/vae_continue/run_training.py
+    deps:
+      - scripts/vae_continue/run_training.py
+      - scripts/vae_continue/vae_tabular.py
+      - scripts/vae_continue/phased_search.py
+      - data/AllSZ_processed_test2.csv
+      - exp/vae_continue/best_vae_config.json
+    outs:
+      - exp/vae_continue/AllSZ_run_metrics.csv
+      - exp/vae_continue/latents/
+      - exp/vae_continue/train_config.json
+
+  # 4b. Décodage VAE continue (vérification reconstruction)
+  vae_continue_decode:
+    cmd: PYTHONPATH=. python scripts/vae_continue/decode_latents_VAE.py --metrics_csv exp/vae_continue/AllSZ_run_metrics.csv --processed data/AllSZ_processed_test2.csv --output exp/vae_continue/reconstructed_cont.csv
+    deps:
+      - scripts/vae_continue/decode_latents_VAE.py
+      - scripts/vae_continue/vae_tabular.py
+      - exp/vae_continue/AllSZ_run_metrics.csv
+      - exp/vae_continue/latents/
+      - data/AllSZ_processed_test2.csv
+    outs:
+      - exp/vae_continue/reconstructed_cont.csv
+
+  # 5. Encoder et joindre les latents (cat/ord + continue)
+  encode_joint_latents:
+    cmd: PYTHONPATH=. python scripts/joint_pipeline/encode_joint_latents.py --data_csv data/AllSZ_processed_test2.csv --vae_cat_metrics exp/vae_cat/AllSZ_run_metrics.csv --vae_cont_metrics exp/vae_continue/AllSZ_run_metrics.csv --out_dir exp/joint_latents
+    deps:
+      - scripts/joint_pipeline/encode_joint_latents.py
+      - scripts/vae_cat/vae_tabular.py
+      - scripts/vae_continue/vae_tabular.py
+      - data/AllSZ_processed_test2.csv
+      - exp/vae_cat/AllSZ_run_metrics.csv
+      - exp/vae_cat/latents/
+      - exp/vae_continue/AllSZ_run_metrics.csv
+      - exp/vae_continue/latents/
+    outs:
+      - exp/joint_latents/latents_cat.npy
+      - exp/joint_latents/latents_cont.npy
+      - exp/joint_latents/latents_joint.npy
+      - exp/joint_latents/joint_config.json
+
+  # 6. Recherche hyperparamètres diffusion (sur latents joints)
   diffusion_search:
-    cmd: PYTHONPATH=. python scripts/diffusion/phased_diffusion_search.py --best_vae_json exp/diffusion/best_vae_run.json --parent_root exp/diffusion/search --phases phase1,phase2,phase3 --processed_csv data/AllSZ_processed_test2.csv
+    cmd: PYTHONPATH=. python scripts/diffusion/phased_diffusion_search.py --latent_npy exp/joint_latents/latents_joint.npy --parent_root exp/diffusion/search --phases phase1,phase3 --processed_csv data/AllSZ_processed_test2.csv
     deps:
       - scripts/diffusion/phased_diffusion_search.py
       - scripts/diffusion/train.py
       - scripts/diffusion/sample.py
-      - exp/diffusion/best_vae_run.json
-      #- exp/diffusion/X_continuous.npy
-      - exp/vae/latents/
+      - exp/joint_latents/latents_joint.npy
+      - exp/joint_latents/joint_config.json
     outs:
-      - exp/diffusion/search
+      - exp/diffusion/search/
 
+  # 7. Entraînement diffusion final et génération
   diffusion_run:
-    cmd: PYTHONPATH=. python scripts/diffusion/run_diffusion.py --best_vae_json exp/diffusion/best_vae_run.json --best_diffusion_json exp/diffusion/search/best_phase.json --parent_dir exp/diffusion/run
+    cmd: PYTHONPATH=. python scripts/diffusion/run_diffusion.py --latent_npy exp/joint_latents/latents_joint.npy --best_diffusion_json exp/diffusion/search/best_phase.json --parent_dir exp/diffusion/run --num_samples 1000 --use_min_snr --snr_gamma 5.0
     deps:
       - scripts/diffusion/run_diffusion.py
       - scripts/diffusion/train.py
       - scripts/diffusion/sample.py
-      - exp/diffusion/best_vae_run.json
       - exp/diffusion/search/best_phase.json
-      #- exp/diffusion/X_continuous.npy
-      - exp/vae/latents/
+      - exp/joint_latents/latents_joint.npy
     outs:
-      - exp/diffusion/run
+      - exp/diffusion/run/
 
-  diffusion_decode:
-    cmd: PYTHONPATH=. python scripts/diffusion/decode_latents_diffusion.py --best_vae_json exp/diffusion/best_vae_run.json --best_diffusion_json exp/diffusion/search/best_phase.json --parent_dir exp/diffusion/run --processed_csv data/AllSZ_processed_test2.csv --out_csv exp/diffusion/synth_diffusion_best_encoded.csv
+  # 8. Décodage des latents joints (séparation cat/ord + continue)
+  decode_joint_latents:
+    cmd: PYTHONPATH=. python scripts/joint_pipeline/decode_joint_latents.py --latents_joint_path exp/diffusion/run/X_num_train.npy --joint_config_path exp/joint_latents/joint_config.json --vae_cat_metrics exp/vae_cat/AllSZ_run_metrics.csv --vae_cont_metrics exp/vae_continue/AllSZ_run_metrics.csv --out_csv exp/diffusion/synthetic_data_full.csv
     deps:
-      - scripts/diffusion/decode_latents_diffusion.py
-      - scripts/vae/vae_tabular.py
-      - exp/diffusion/best_vae_run.json
-      - exp/diffusion/search/best_phase.json
-      - exp/diffusion/run
-      - data/AllSZ_processed_test2.csv
+      - scripts/joint_pipeline/decode_joint_latents.py
+      - scripts/diffusion/decode_latents_diffusion_cat.py
+      - scripts/diffusion/decode_latents_diffusion_cont.py
+      - scripts/vae_cat/vae_tabular.py
+      - scripts/vae_continue/vae_tabular.py
+      - exp/diffusion/run/
+      - exp/joint_latents/joint_config.json
+      - exp/vae_cat/AllSZ_run_metrics.csv
+      - exp/vae_continue/AllSZ_run_metrics.csv
     outs:
-      - exp/diffusion/synth_diffusion_best_encoded.csv
+      - exp/diffusion/synthetic_data_full.csv

@@ -31,6 +31,15 @@ def main():
     p.add_argument("--num_timesteps", type=int, default=2000)
     p.add_argument("--scheduler", default="linear")
     p.add_argument("--gaussian_loss_type", default="mse")
+    p.add_argument(
+        "--use_min_snr",
+        action="store_true",
+    )
+    p.add_argument(
+        "--snr_gamma",
+        type=float,
+        default=5.0,
+    )
     p.add_argument("--device", default=("cuda" if torch.cuda.is_available() else "cpu"))
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--real_data_path", default="data/higgs-small")
@@ -41,14 +50,8 @@ def main():
     p.add_argument("--no-match_real_size", action="store_false", dest="match_real_size")
     p.add_argument("--sample_batch_size", type=int, default=2000)
     p.add_argument("--model_path", default=None)
-    p.add_argument("--clip_low", type=float, default=-10.0)
-    p.add_argument("--clip_high", type=float, default=10.0)
-    p.add_argument(
-        "--correlation_weight",
-        type=float,
-        default=0.3,
-        help="Weight for correlation preservation loss",
-    )
+    p.add_argument("--clip_low", type=float, default=-4.0)
+    p.add_argument("--clip_high", type=float, default=4.0)
     args = p.parse_args()
 
     if args.best_vae_json:
@@ -140,10 +143,11 @@ def main():
         num_timesteps=args.num_timesteps,
         gaussian_loss_type=args.gaussian_loss_type,
         scheduler=args.scheduler,
+        use_min_snr=args.use_min_snr,
+        snr_gamma=args.snr_gamma,
         T_dict=T_dict,
         device=torch.device(args.device),
         seed=args.seed,
-        correlation_weight=args.correlation_weight,
     )
 
     if args.sample:
@@ -155,12 +159,7 @@ def main():
 
         num_samples = args.num_samples
         if args.match_real_size or num_samples is None:
-            # Use the full whitened latents size (before train/val/test split)
-            whitened_path = os.path.join(args.parent_dir, "whitened_latents.npy")
-            if os.path.exists(whitened_path):
-                num_samples = int(np.load(whitened_path, mmap_mode="r").shape[0])
-                print(f"[INFO] Generating {num_samples} samples (full dataset size)")
-            elif args.latent_npy is not None and os.path.exists(args.latent_npy):
+            if args.latent_npy is not None and os.path.exists(args.latent_npy):
                 num_samples = int(np.load(args.latent_npy, mmap_mode="r").shape[0])
             else:
                 x_num_path = os.path.join(real_data_path, "X_num_train.npy")
@@ -186,6 +185,8 @@ def main():
             gaussian_loss_type=args.gaussian_loss_type,
             scheduler=args.scheduler,
             T_dict=T_dict,
+            clip_low=args.clip_low,
+            clip_high=args.clip_high,
             device=torch.device(args.device),
             seed=args.seed,
         )

@@ -74,6 +74,8 @@ class GaussianMultinomialDiffusion(torch.nn.Module):
         parametrization="x0",
         scheduler="cosine",
         device=torch.device("cpu"),
+        use_min_snr=False,
+        snr_gamma=5.0,
     ):
 
         super(GaussianMultinomialDiffusion, self).__init__()
@@ -107,6 +109,12 @@ class GaussianMultinomialDiffusion(torch.nn.Module):
         self.num_timesteps = num_timesteps
         self.parametrization = parametrization
         self.scheduler = scheduler
+        self.use_min_snr = use_min_snr
+        self.snr_gamma = snr_gamma
+        if use_min_snr:
+            print(
+                f"[INFO] Min-SNR weighting enabled (gamma={snr_gamma}, parametrization={gaussian_parametrization})"
+            )
 
         alphas = 1.0 - get_named_beta_schedule(scheduler, num_timesteps)
         alphas = torch.tensor(alphas.astype("float64"))
@@ -327,15 +335,44 @@ class GaussianMultinomialDiffusion(torch.nn.Module):
         )
         return mean_flat(kl_prior) / np.log(2.0)
 
+    def _compute_min_snr_weight(self, t):
+        """Compute Min-SNR weighting for the given timesteps.
+
+        Min-SNR clips the SNR to a maximum value gamma,
+        which prevents low-noise timesteps (high SNR) from dominating the loss.
+
+        - For eps prediction: weight = min(SNR, gamma) / SNR
+        - For x0 prediction: weight = min(SNR, gamma)
+        - For v  prediction: weight = min(SNR, gamma) / (SNR + 1)
+        """
+        alpha_bar_t = extract(self.alphas_cumprod, t, t.shape)
+        snr = alpha_bar_t / (1.0 - alpha_bar_t)
+        gamma = torch.tensor(self.snr_gamma, device=snr.device, dtype=snr.dtype)
+        snr_clipped = torch.minimum(snr, gamma)
+
+        if self.gaussian_parametrization == "eps":
+            weight = snr_clipped / snr
+        elif self.gaussian_parametrization == "x0":
+            weight = snr_clipped
+        elif self.gaussian_parametrization == "v":
+            weight = snr_clipped / (snr + 1.0)
+        else:
+            weight = snr_clipped / snr  # default to eps formulation
+        return weight
+
     def _gaussian_loss(self, model_out, x_start, x_t, t, noise, model_kwargs=None):
         if model_kwargs is None:
             model_kwargs = {}
 
         terms = {}
         if self.gaussian_loss_type == "mse":
-            terms["loss"] = mean_flat((noise - model_out) ** 2)
+            loss = mean_flat((noise - model_out) ** 2)
+            if self.use_min_snr:
+                weight = self._compute_min_snr_weight(t)
+                loss = loss * weight
+            terms["loss"] = loss
         elif self.gaussian_loss_type == "kl":
-            terms["loss"] = self._vb_terms_bpd(
+            loss = self._vb_terms_bpd(
                 model_output=model_out,
                 x_start=x_start,
                 x_t=x_t,
@@ -343,6 +380,10 @@ class GaussianMultinomialDiffusion(torch.nn.Module):
                 clip_denoised=False,
                 model_kwargs=model_kwargs,
             )["output"]
+            if self.use_min_snr:
+                weight = self._compute_min_snr_weight(t)
+                loss = loss * weight
+            terms["loss"] = loss
 
         return terms["loss"]
 

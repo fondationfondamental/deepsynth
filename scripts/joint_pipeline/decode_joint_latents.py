@@ -1,0 +1,316 @@
+"""scripts/joint_pipeline/decode_joint_latents.py
+
+Split joint latent vectors produced by the diffusion model back into their
+cat/ord and continuous components, decode each with its own pre-trained VAE,
+then merge the results into a single synthetic CSV.
+
+Pipeline:
+    latents_joint.npy (from diffusion)
+        → split on z_dim_cat boundary
+        → (optional) denormalise with stats stored in joint_config.json
+        → decode_latents_diffusion_cat.py  (subprocess)
+        → decode_latents_diffusion_cont.py (subprocess)
+        → pd.concat → synthetic_data_full.csv
+
+Module structure:
+    1. get_best_checkpoint()    – select the best VAE run from a metrics CSV
+    2. decode_joint_latents()   – full split → decode → merge pipeline
+    3. __main__                 – CLI entry point
+"""
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+
+import numpy as np
+import pandas as pd
+
+sys.path.insert(0, "scripts/diffusion")
+
+
+# 1. Best-checkpoint selector
+
+
+def get_best_checkpoint(metrics_csv):
+    """Select the best VAE checkpoint from a run-metrics CSV.
+
+    Valid runs are those where the β controller converged within bounds.
+    Among them, the run with the lowest composite score is chosen.  The
+    checkpoint path is reconstructed from the run number embedded in the
+    latents filename.
+
+    Args:
+        metrics_csv (str): Path to the CSV produced by run_training.py.
+                           Required columns: beta_ok (bool), score (float),
+                           latents_file (str).
+
+    Returns:
+        str: Absolute path to the best .pth model checkpoint file.
+
+    Raises:
+        ValueError: If no valid runs exist, or if the run number cannot be
+                    parsed from the latents filename.
+        FileNotFoundError: If the reconstructed checkpoint path does not exist.
+    """
+    df = pd.read_csv(metrics_csv)
+
+    # Keep only runs where β stayed within the acceptable range
+    valid_runs = df[df["beta_ok"] == True]
+    if len(valid_runs) == 0:
+        raise ValueError(f"No valid runs found in {metrics_csv}")
+
+    # Lower score is better (composite metric from evaluate_model)
+    best_run = valid_runs.loc[valid_runs["score"].idxmin()]
+    latents_file = best_run["latents_file"]
+
+    # Extract the run index from a filename like "…_run3.npy"
+    match = re.search(r"run(\d+)", latents_file)
+    if not match:
+        raise ValueError(f"Cannot extract run number from {latents_file}")
+
+    run_num = match.group(1)
+
+    # The checkpoint lives next to the metrics CSV, named "vae_run{N}_vae.pth"
+    base_dir = os.path.dirname(metrics_csv)
+    checkpoint = os.path.join(base_dir, f"vae_run{run_num}_vae.pth")
+
+    if not os.path.exists(checkpoint):
+        raise FileNotFoundError(f"Checkpoint not found: {checkpoint}")
+
+    print(f"✓ Best run: {run_num} (score={best_run['score']:.4f})")
+    print(f"  Checkpoint: {checkpoint}")
+
+    return checkpoint
+
+
+# 2. Full split → decode → merge pipeline
+
+
+def decode_joint_latents(
+    latents_joint_path="exp/diffusion/run/X_num_train.npy",
+    joint_config_path="exp/joint_latents/joint_config.json",
+    vae_cat_metrics="exp/vae_cat/AllSZ_run_metrics.csv",
+    vae_cont_metrics="exp/vae_continue/AllSZ_run_metrics.csv",
+    out_csv="exp/diffusion/synthetic_data_full.csv",
+    processed_csv="data/AllSZ_processed_test2.csv",
+):
+    """Decode joint diffusion latents back into a tabular synthetic dataset.
+
+    The joint latent vector produced by the diffusion model concatenates the
+    cat/ord VAE latents and the continuous VAE latents along the feature axis.
+    This function reverses that process:
+
+    Steps:
+        1. Load joint_config.json to recover z_dim_cat and z_dim_cont.
+        2. Select the best checkpoint for each VAE.
+        3. Load the joint latent array (N, z_dim_cat + z_dim_cont).
+        4. Split into cat/ord (N, z_dim_cat) and cont (N, z_dim_cont).
+        5. Denormalise each block if normalisation stats are stored in the config.
+        6. Decode each block by calling the respective decoding script in a
+           subprocess (avoids import conflicts between the two VAE codebases).
+        7. Concatenate the two decoded DataFrames column-wise and save.
+        8. Clean up temporary files.
+
+    Args:
+        latents_joint_path (str) : Path to the joint .npy latents from diffusion
+                                   (N, z_dim_joint).
+        joint_config_path (str)  : Path to joint_config.json written by
+                                   encode_joint_latents.py.
+        vae_cat_metrics (str)    : Metrics CSV for the categorical/ordinal VAE.
+        vae_cont_metrics (str)   : Metrics CSV for the continuous VAE.
+        out_csv (str)            : Destination path for the merged synthetic CSV.
+        processed_csv (str)      : Preprocessed data CSV (passed to the decoding
+                                   sub-scripts for column metadata).
+
+    Returns:
+        pd.DataFrame: Merged synthetic dataset (N rows, all columns).
+
+    Raises:
+        subprocess.CalledProcessError: If either decoding subprocess fails.
+    """
+
+    print("JOINT LATENT DECODING")
+
+    # Step 1: load the joint configuration
+    print("\n[1/6] Loading configuration")
+    with open(joint_config_path, "r") as f:
+        config = json.load(f)
+
+    z_dim_cat = config["z_dim_cat"]
+    z_dim_cont = config["z_dim_cont"]
+    print(f"  ✓ z_dim_cat  = {z_dim_cat}")
+    print(f"  ✓ z_dim_cont = {z_dim_cont}")
+
+    # Step 2: select the best checkpoint for each VAE
+    print("\n[2/6] Selecting best checkpoints")
+    vae_cat_checkpoint = get_best_checkpoint(vae_cat_metrics)
+    vae_cont_checkpoint = get_best_checkpoint(vae_cont_metrics)
+
+    # Step 3: load the joint latent array
+    print(f"\n[3/6] Loading joint latents")
+    latents_joint = np.load(latents_joint_path)
+    print(f"  ✓ Shape: {latents_joint.shape}")
+
+    # Step 4: split into cat/ord and continuous blocks
+    # The first z_dim_cat columns belong to the cat/ord VAE; the rest to cont.
+    print("\n[4/6] Splitting latents")
+    latents_cat = latents_joint[:, :z_dim_cat]
+    latents_cont = latents_joint[:, z_dim_cat:]
+    print(f"  ✓ Cat/Ord    : {latents_cat.shape}")
+    print(f"  ✓ Continuous : {latents_cont.shape}")
+
+    # Debug statistics help verify that the diffusion output is in the expected
+    # normalised space before denormalisation is applied.
+    print(f"\n  [DEBUG] Cat latent stats (post-diffusion, normalised space):")
+    print(f"    - min: {latents_cat.min():.4f}, max: {latents_cat.max():.4f}")
+    print(f"    - mean: {latents_cat.mean():.4f}, std: {latents_cat.std():.4f}")
+    print(f"  [DEBUG] Continuous latent stats (post-diffusion, normalised space):")
+    print(f"    - min: {latents_cont.min():.4f}, max: {latents_cont.max():.4f}")
+    print(f"    - mean: {latents_cont.mean():.4f}, std: {latents_cont.std():.4f}")
+
+    # Step 5: denormalise if stats were saved in the config
+    # The diffusion model operates in a normalised latent space; we must undo
+    # that normalisation before passing the vectors to the VAE decoders.
+    norm = config.get("latent_normalization")
+    if norm is not None:
+        cat_mean = np.asarray(norm["cat_mean"], dtype=np.float32)
+        cat_std = np.asarray(norm["cat_std"], dtype=np.float32)
+        cont_mean = np.asarray(norm["cont_mean"], dtype=np.float32)
+        cont_std = np.asarray(norm["cont_std"], dtype=np.float32)
+        latents_cat = latents_cat * cat_std + cat_mean
+        latents_cont = latents_cont * cont_std + cont_mean
+        print(
+            f"  ✓ Cat  : std after denorm = {latents_cat.std():.4f} "
+            f"(target ≈ {cat_std.mean():.4f})"
+        )
+        print(
+            f"  ✓ Cont : std after denorm = {latents_cont.std():.4f} "
+            f"(target ≈ {cont_std.mean():.4f})"
+        )
+    else:
+        print(
+            "\n[WARN] No 'latent_normalization' found in joint_config.json. "
+            "Latents will be passed to the decoders as-is."
+        )
+
+    # Step 6: decode each block via dedicated subprocess scripts
+    # Subprocesses are used to isolate the two VAE codebases, which may have
+    # conflicting module-level state.
+    temp_dir = os.path.dirname(out_csv)
+    os.makedirs(temp_dir, exist_ok=True)
+
+    temp_cat_latents = os.path.join(temp_dir, "temp_latents_cat.npy")
+    temp_cont_latents = os.path.join(temp_dir, "temp_latents_cont.npy")
+    temp_cat_csv = os.path.join(temp_dir, "temp_synth_cat.csv")
+    temp_cont_csv = os.path.join(temp_dir, "temp_synth_cont.csv")
+
+    # Persist the split latents to disk so the subprocesses can read them
+    np.save(temp_cat_latents, latents_cat)
+    np.save(temp_cont_latents, latents_cont)
+
+    # Decode the cat/ord block
+    print("\n[5/6] Decoding cat/ord latents")
+    cmd_cat = [
+        "python",
+        "scripts/diffusion/decode_latents_diffusion_cat.py",
+        "--latents",
+        temp_cat_latents,
+        "--checkpoint",
+        vae_cat_checkpoint,
+        "--processed_csv",
+        processed_csv,
+        "--out_csv",
+        temp_cat_csv,
+    ]
+    subprocess.run(cmd_cat, check=True, env={**os.environ, "PYTHONPATH": "."})
+
+    # Decode the continuous block
+    print("\n[6/6] Decoding continuous latents...")
+    cmd_cont = [
+        "python",
+        "scripts/diffusion/decode_latents_diffusion_cont.py",
+        "--latents",
+        temp_cont_latents,
+        "--checkpoint",
+        vae_cont_checkpoint,
+        "--processed_csv",
+        processed_csv,
+        "--out_csv",
+        temp_cont_csv,
+    ]
+    subprocess.run(cmd_cont, check=True, env={**os.environ, "PYTHONPATH": "."})
+
+    # Step 7: merge the two decoded DataFrames column-wise
+    print("\n[7/7] Merging decoded data")
+    df_cat = pd.read_csv(temp_cat_csv)
+    df_cont = pd.read_csv(temp_cont_csv)
+    df_full = pd.concat([df_cat, df_cont], axis=1)
+
+    # Save the final merged dataset
+    df_full.to_csv(out_csv, index=False)
+
+    # Step 8: remove temporary files
+    for f in [temp_cat_latents, temp_cont_latents, temp_cat_csv, temp_cont_csv]:
+        if os.path.exists(f):
+            os.remove(f)
+
+    print("DECODING COMPLETE")
+    print(f"\n Summary:")
+    print(f"   - Cat/Ord latents  : {latents_cat.shape}")
+    print(f"   - Continuous latents: {latents_cont.shape}")
+    print(f"   - Final dataset    : {df_full.shape}")
+    print(f"\n Output file:")
+    print(f"   - {out_csv}")
+
+    return df_full
+
+
+# 3. CLI entry point
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(
+        description="Decode joint latents into separate cat/ord and continuous data"
+    )
+    parser.add_argument(
+        "--latents_joint_path",
+        default="exp/diffusion/run/X_num_train.npy",
+        help="Path to joint latents produced by the diffusion model (.npy)",
+    )
+    parser.add_argument(
+        "--joint_config_path",
+        default="exp/joint_latents/joint_config.json",
+        help="Path to joint_config.json (written by encode_joint_latents.py)",
+    )
+    parser.add_argument(
+        "--vae_cat_metrics",
+        default="exp/vae_cat/AllSZ_run_metrics.csv",
+        help="Path to the cat/ord VAE run-metrics CSV",
+    )
+    parser.add_argument(
+        "--vae_cont_metrics",
+        default="exp/vae_continue/AllSZ_run_metrics.csv",
+        help="Path to the continuous VAE run-metrics CSV",
+    )
+    parser.add_argument(
+        "--out_csv",
+        default="exp/diffusion/synthetic_data_full.csv",
+        help="Output path for the merged synthetic dataset",
+    )
+    parser.add_argument(
+        "--processed_csv",
+        default="data/AllSZ_processed_test2.csv",
+        help="Path to the preprocessed data CSV (used for column metadata)",
+    )
+    args = parser.parse_args()
+
+    decode_joint_latents(
+        latents_joint_path=args.latents_joint_path,
+        joint_config_path=args.joint_config_path,
+        vae_cat_metrics=args.vae_cat_metrics,
+        vae_cont_metrics=args.vae_cont_metrics,
+        out_csv=args.out_csv,
+        processed_csv=args.processed_csv,
+    )

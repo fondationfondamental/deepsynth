@@ -180,7 +180,7 @@ def decode_latents(
     # Using train_config.json guarantees that the column order here matches
     # the order seen by the encoder during training.
 
-    config_path = "exp/vae/train_config.json"
+    config_path = "exp/vae_continue/train_config.json"
     with open(config_path) as f:
         cfg = json.load(f)
     continuous_cols = cfg["continuous_cols"]
@@ -431,7 +431,9 @@ def main():
         help="Path to .npy latents file (auto-selected if not provided)",
     )
     parser.add_argument("--processed", default="data/AllSZ_processed_test2.csv")
-    parser.add_argument("--output", default="exp/vae/synth_vae_best_encoded.csv")
+    parser.add_argument(
+        "--output", default="exp/vae_continue/synth_vae_best_encoded.csv"
+    )
     parser.add_argument("--hidden-dim", type=int, default=256)
     parser.add_argument("--nhead", type=int, default=8)
     parser.add_argument("--emb-dim", type=int, default=3)
@@ -464,7 +466,7 @@ def main():
         if args.checkpoint is None:
             args.checkpoint = f"vae_run{run_id}_vae.pth"
         if args.latents is None:
-            args.latents = f"exp/vae/latents/AllSZ_latents_run{run_id}.npy"
+            args.latents = f"exp/vae_continue/latents/AllSZ_latents_run{run_id}.npy"
 
     for path in (args.checkpoint, args.latents, args.processed):
         if not os.path.exists(path):

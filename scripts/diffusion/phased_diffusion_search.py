@@ -173,8 +173,8 @@ def _phase1_configs() -> List[DiffusionConfig]:
     Phase 1: Test training hyperparameters (steps, num_timesteps).
     """
     configs = []
-    for steps in [10000, 30000]:
-        for num_timesteps in [1000, 3000]:
+    for steps in [30000]:
+        for num_timesteps in [3000]:
             name = f"p1_s{steps}_t{num_timesteps}"
             configs.append(
                 DiffusionConfig(
@@ -187,7 +187,7 @@ def _phase1_configs() -> List[DiffusionConfig]:
                     sample_cats=True,
                     sample_ords=True,
                     cat_temp=1.2,
-                    ord_temp=1.2,
+                    ord_temp=1.5,
                 )
             )
     return configs
@@ -195,8 +195,8 @@ def _phase1_configs() -> List[DiffusionConfig]:
 
 def _phase3_configs(best: DiffusionConfig) -> List[DiffusionConfig]:
     configs = []
-    for lr in [5e-5, 1e-4, 2e-5]:
-        for scheduler in ["linear", "cosine"]:
+    for lr in [5e-5, 1e-4]:
+        for scheduler in ["linear"]:
             name = f"p3_lr{lr}_{scheduler}"
             configs.append(
                 DiffusionConfig(

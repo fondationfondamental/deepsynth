@@ -36,6 +36,8 @@ class Trainer:
         weight_decay,
         steps,
         device=torch.device("cuda:1"),
+        correlation_weight=0.0,
+        target_corr_matrix=None,
     ):
         """Initialize the trainer.
 
@@ -59,7 +61,11 @@ class Trainer:
             self.diffusion.parameters(), lr=lr, weight_decay=weight_decay
         )
         self.device = device
-        self.loss_history = pd.DataFrame(columns=["step", "mloss", "gloss", "loss"])
+        self.correlation_weight = correlation_weight
+        self.target_corr_matrix = target_corr_matrix
+        self.loss_history = pd.DataFrame(
+            columns=["step", "mloss", "gloss", "loss", "corr_loss"]
+        )
         self.log_every = 100
         self.print_every = 500
         self.ema_every = 1000
@@ -87,18 +93,36 @@ class Trainer:
         Returns:
             loss_multi: Multinomial loss.
             loss_gauss: Gaussian loss.
+            corr_loss: Correlation loss.
         """
         x = x.to(self.device)
         for k in out_dict:
             out_dict[k] = out_dict[k].long().to(self.device)
         self.optimizer.zero_grad()
         loss_multi, loss_gauss = self.diffusion.mixed_loss(x, out_dict)
-        loss = loss_multi + loss_gauss
+
+        # Correlation regularization
+        corr_loss = torch.tensor(0.0, device=self.device)
+        if self.correlation_weight > 0 and self.target_corr_matrix is not None:
+            if x.shape[0] >= 10 and x.shape[1] >= 2:
+                # Center and normalize
+                x_centered = x - x.mean(dim=0, keepdim=True)
+                x_std = x.std(dim=0, keepdim=True) + 1e-8
+                x_normalized = x_centered / x_std
+
+                # Compute batch correlation matrix (Pearson)
+                batch_corr = torch.mm(x_normalized.t(), x_normalized) / (x.shape[0] - 1)
+
+                # Penalize deviation from target correlation
+                target = self.target_corr_matrix.to(self.device)
+                corr_loss = torch.mean((batch_corr - target) ** 2)
+
+        loss = loss_multi + loss_gauss + self.correlation_weight * corr_loss
         loss.backward()
         torch.nn.utils.clip_grad_norm_(self.diffusion.parameters(), max_norm=1.0)
         self.optimizer.step()
 
-        return loss_multi, loss_gauss
+        return loss_multi, loss_gauss, corr_loss
 
     # boucle d'entraînement
     def run_loop(self):
@@ -106,35 +130,42 @@ class Trainer:
         step = 0
         curr_loss_multi = 0.0
         curr_loss_gauss = 0.0
+        curr_corr_loss = 0.0
 
         curr_count = 0
         while step < self.steps:
             x, out_dict = next(self.train_iter)
             out_dict = {"y": out_dict}
-            batch_loss_multi, batch_loss_gauss = self._run_step(x, out_dict)
+            batch_loss_multi, batch_loss_gauss, batch_corr_loss = self._run_step(
+                x, out_dict
+            )
 
             self._anneal_lr(step)
 
             curr_count += len(x)
             curr_loss_multi += batch_loss_multi.item() * len(x)
             curr_loss_gauss += batch_loss_gauss.item() * len(x)
+            curr_corr_loss += batch_corr_loss.item() * len(x)
 
             if (step + 1) % self.log_every == 0:
                 mloss = np.around(curr_loss_multi / curr_count, 4)
                 gloss = np.around(curr_loss_gauss / curr_count, 4)
+                closs = np.around(curr_corr_loss / curr_count, 4)
                 if (step + 1) % self.print_every == 0:
                     print(
-                        f"Step {(step + 1)}/{self.steps} MLoss: {mloss} GLoss: {gloss} Sum: {mloss + gloss}"
+                        f"Step {(step + 1)}/{self.steps} MLoss: {mloss} GLoss: {gloss} CLoss: {closs} Sum: {mloss + gloss + self.correlation_weight * closs}"
                     )
                 self.loss_history.loc[len(self.loss_history)] = [
                     step + 1,
                     mloss,
                     gloss,
                     mloss + gloss,
+                    closs,
                 ]
                 curr_count = 0
                 curr_loss_gauss = 0.0
                 curr_loss_multi = 0.0
+                curr_corr_loss = 0.0
 
             # moyenne glissante des poids
             update_ema(
@@ -282,6 +313,7 @@ def train(
     device=torch.device("cuda:1"),
     seed=0,
     change_val=False,
+    correlation_weight=0.0,
 ) -> None:
     """Train a diffusion model and write checkpoints/losses under `parent_dir`.
 
@@ -370,6 +402,19 @@ def train(
     diffusion.to(device)
     diffusion.train()
 
+    # Compute target correlation matrix from original latents
+    target_corr_matrix = None
+    if correlation_weight > 0 and latent_npy is not None:
+        latents = np.load(latent_npy)
+        print(f"[INFO] Computing target correlation matrix from latents...")
+        target_corr_np = np.corrcoef(latents, rowvar=False)
+        target_corr_matrix = torch.from_numpy(target_corr_np).float()
+        print(f"[INFO] Target correlation matrix shape: {target_corr_matrix.shape}")
+        off_diag = target_corr_np[np.triu_indices_from(target_corr_np, k=1)]
+        print(
+            f"[INFO] Mean |correlation| (off-diagonal, Pearson): {np.mean(np.abs(off_diag)):.4f}"
+        )
+
     trainer = Trainer(
         diffusion,
         train_loader,
@@ -377,6 +422,8 @@ def train(
         weight_decay=weight_decay,
         steps=steps,
         device=device,
+        correlation_weight=correlation_weight,
+        target_corr_matrix=target_corr_matrix,
     )
     trainer.run_loop()
 

@@ -570,7 +570,8 @@ def main():
     p.add_argument(
         "--sample_ords",
         action="store_true",
-        help="Sample ordinal outputs from softmax instead of expected-value rounding",
+        default=True,
+        help="Sample ordinal outputs from softmax instead of expected-value rounding (default: True)",
     )
     p.add_argument(
         "--cat_temp",
@@ -582,7 +583,7 @@ def main():
         "--ord_temp",
         type=float,
         default=1.5,
-        help="Softmax temperature for ordinal sampling",
+        help="Softmax temperature for ordinal sampling (lower = sharper, higher = more uniform)",
     )
     p.add_argument("--device", default=("cuda" if torch.cuda.is_available() else "cpu"))
     args = p.parse_args()

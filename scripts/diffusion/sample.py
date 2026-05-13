@@ -18,10 +18,44 @@ from tab_ddpm.gaussian_multinomial_diffsuion import GaussianMultinomialDiffusion
 from scripts.utils.utils_train import get_model, make_dataset
 from lib import round_columns
 import lib
+from scipy.linalg import sqrtm
 
 
 # converti proba en catégorie
 # valeur avec la + grande proba devient 1 et les autres deviennent 0
+def restore_correlations_gaussian_ot(source, target, reg=1e-3):
+    """
+    Restore correlations using Gaussian optimal transport.
+
+    Args:
+        source: Generated latents (N, D)
+        target: Original latents (N, D)
+        reg: Regularization parameter for numerical stability
+
+    Returns:
+        Transformed source latents with correlations matching target
+    """
+    # Compute means and covariances
+    mu_s = source.mean(axis=0)
+    mu_t = target.mean(axis=0)
+    cov_s = np.cov(source, rowvar=False) + reg * np.eye(source.shape[1])
+    cov_t = np.cov(target, rowvar=False) + reg * np.eye(target.shape[1])
+
+    # Compute optimal transport map for Gaussians
+    cov_s_sqrt = sqrtm(cov_s)
+    cov_s_sqrt_inv = np.linalg.inv(cov_s_sqrt)
+    cov_s_sqrt_inv_cov_t = cov_s_sqrt_inv @ cov_t @ cov_s_sqrt_inv
+    cov_t_sqrt = sqrtm(cov_s_sqrt_inv_cov_t)
+
+    # Transform
+    A = cov_s_sqrt_inv @ cov_t_sqrt
+    b = mu_t - A @ mu_s
+
+    transformed = (source @ A.T) + b
+
+    return transformed
+
+
 def to_good_ohe(ohe, X: np.ndarray) -> np.ndarray:
     """Convert soft one-hot outputs into a hard one-hot representation.
 
@@ -60,6 +94,8 @@ def sample(
     device=torch.device("cuda:1"),
     seed=0,
     change_val=False,
+    correlation_restore=False,
+    original_latents_path=None,
 ) -> None:
     """Sample synthetic rows and persist them under `parent_dir`.
 
@@ -186,6 +222,19 @@ def sample(
     X_gen, y_gen = x_gen.numpy(), y_gen.numpy()
 
     X_gen = np.clip(X_gen, clip_low, clip_high)
+
+    # Correlation restoration post-processing
+    if correlation_restore and original_latents_path is not None:
+        print("[INFO] Applying correlation restoration...")
+        original_latents = np.load(original_latents_path)
+        if original_latents.shape == X_gen.shape:
+            X_gen = restore_correlations_gaussian_ot(X_gen, original_latents)
+            print("[INFO] Correlation restoration applied")
+        else:
+            print(
+                f"[WARN] Shape mismatch: original {original_latents.shape} vs generated {X_gen.shape}, skipping restoration"
+            )
+
     stats_path = os.path.join(parent_dir, "latent_stats.npz")
 
     # Check if we have hybrid latent+continuous data

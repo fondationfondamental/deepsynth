@@ -52,6 +52,17 @@ def main():
     p.add_argument("--model_path", default=None)
     p.add_argument("--clip_low", type=float, default=-4.0)
     p.add_argument("--clip_high", type=float, default=4.0)
+    p.add_argument(
+        "--correlation_weight",
+        type=float,
+        default=0.0,
+        help="Weight for correlation regularization during diffusion training",
+    )
+    p.add_argument(
+        "--correlation_restore",
+        action="store_true",
+        help="Enable correlation restoration post-processing after sampling",
+    )
     args = p.parse_args()
 
     if args.best_vae_json:
@@ -88,28 +99,18 @@ def main():
 
     os.makedirs(args.parent_dir, exist_ok=True)
 
-    # Latents' whitening
-    raw_latents = np.load(args.latent_npy)  # (N, d)
-
-    # Σ^{-1/2} with eigenvalue decomposition
-    cov = np.cov(raw_latents, rowvar=False)  # (d, d)
-    eigvals, eigvecs = np.linalg.eigh(cov)
-    eigvals = np.clip(eigvals, 1e-8, None)  # stabilité numérique
-    sigma_inv_sqrt = eigvecs @ np.diag(eigvals**-0.5) @ eigvecs.T  # Σ^{-1/2}
-
-    np.save(os.path.join(args.parent_dir, "sigma_inv_sqrt.npy"), sigma_inv_sqrt)
-    np.save(
-        os.path.join(args.parent_dir, "sigma_sqrt.npy"),
-        eigvecs @ np.diag(eigvals**0.5) @ eigvecs.T,
-    )  # Σ^{+1/2} for decode
-
-    # Apply z' = Σ^{-1/2} z
-    whitened_latents = raw_latents @ sigma_inv_sqrt.T
-
-    # Save whitened latents temporarily
-    whitened_path = os.path.join(args.parent_dir, "whitened_latents.npy")
-    np.save(whitened_path, whitened_latents)
-    args.latent_npy = whitened_path
+    # Skip whitening - latents are already normalized in encode_joint_latents.py
+    # The whitening was destroying the normalization and causing wrong stats
+    # raw_latents = np.load(args.latent_npy)  # (N, d)
+    # cov = np.cov(raw_latents, rowvar=False)  # (d, d)
+    # eigvals, eigvecs = np.linalg.eigh(cov)
+    # eigvals = np.clip(eigvals, 1e-8, None)
+    # sigma_inv_sqrt = eigvecs @ np.diag(eigvals**-0.5) @ eigvecs.T
+    # np.save(os.path.join(args.parent_dir, "sigma_inv_sqrt.npy"), sigma_inv_sqrt)
+    # whitened_latents = raw_latents @ sigma_inv_sqrt.T
+    # whitened_path = os.path.join(args.parent_dir, "whitened_latents.npy")
+    # np.save(whitened_path, whitened_latents)
+    # args.latent_npy = whitened_path
 
     model_params = {
         "num_classes": 0,
@@ -148,6 +149,7 @@ def main():
         T_dict=T_dict,
         device=torch.device(args.device),
         seed=args.seed,
+        correlation_weight=args.correlation_weight,
     )
 
     if args.sample:
@@ -189,6 +191,8 @@ def main():
             clip_high=args.clip_high,
             device=torch.device(args.device),
             seed=args.seed,
+            correlation_restore=args.correlation_restore,
+            original_latents_path=args.latent_npy if args.correlation_restore else None,
         )
 
 

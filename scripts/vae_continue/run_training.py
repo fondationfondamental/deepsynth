@@ -245,7 +245,7 @@ for run_idx in range(3):
             Ki=best_cfg["Ki"],
             hidden_dim=best_cfg["hidden_dim"],
             nhead=best_cfg["nhead"],
-            correlation_weight=0.5,
+            correlation_weight=0.0,
         )
     finally:
         # Always restore stdout even if training raises an exception

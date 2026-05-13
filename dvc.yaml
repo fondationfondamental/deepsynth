@@ -117,7 +117,7 @@ stages:
 
   # 7. Entraînement diffusion final et génération
   diffusion_run:
-    cmd: PYTHONPATH=. python scripts/diffusion/run_diffusion.py --latent_npy exp/joint_latents/latents_joint.npy --best_diffusion_json exp/diffusion/search/best_phase.json --parent_dir exp/diffusion/run --num_samples 1000 --use_min_snr --snr_gamma 5.0
+    cmd: PYTHONPATH=. python scripts/diffusion/run_diffusion.py --latent_npy exp/joint_latents/latents_joint.npy --best_diffusion_json exp/diffusion/search/best_phase.json --parent_dir exp/diffusion/run --num_samples 1000 --use_min_snr --snr_gamma 5.0 --correlation_weight 1.0
     deps:
       - scripts/diffusion/run_diffusion.py
       - scripts/diffusion/train.py

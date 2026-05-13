@@ -252,10 +252,13 @@ def decode_joint_latents(
     # Save the final merged dataset
     df_full.to_csv(out_csv, index=False)
 
-    # Step 8: remove temporary files
-    for f in [temp_cat_latents, temp_cont_latents, temp_cat_csv, temp_cont_csv]:
+    # Step 8: remove temporary files (keep CSV files for analysis)
+    for f in [temp_cat_latents, temp_cont_latents]:
         if os.path.exists(f):
             os.remove(f)
+    print(f"\n Kept temporary CSV files for analysis:")
+    print(f"   - {temp_cat_csv}")
+    print(f"   - {temp_cont_csv}")
 
     print("DECODING COMPLETE")
     print(f"\n Summary:")

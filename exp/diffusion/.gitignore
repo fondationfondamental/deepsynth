@@ -1,3 +1,5 @@
 /search
 /run
+/search_mlp
+/run_mlp
 /best_vae_run.json

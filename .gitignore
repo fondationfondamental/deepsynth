@@ -42,6 +42,7 @@ exp/vae_continue/latents/
 
 data/AllSZ_processed*.csv
 latent_quality_analysis/*.txt
+exp/patient_similarity/
 
 configs/
 data/

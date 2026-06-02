@@ -13,9 +13,11 @@ from torch import Tensor
 
 ModuleType = Union[str, Callable[..., nn.Module]]
 
+
 class SiLU(nn.Module):
     def forward(self, x):
         return x * torch.sigmoid(x)
+
 
 def timestep_embedding(timesteps, dim, max_period=10000):
     """
@@ -29,7 +31,9 @@ def timestep_embedding(timesteps, dim, max_period=10000):
     """
     half = dim // 2
     freqs = torch.exp(
-        -math.log(max_period) * torch.arange(start=0, end=half, dtype=torch.float32) / half
+        -math.log(max_period)
+        * torch.arange(start=0, end=half, dtype=torch.float32)
+        / half
     ).to(device=timesteps.device)
     args = timesteps[:, None].float() * freqs[None]
     embedding = torch.cat([torch.cos(args), torch.sin(args)], dim=-1)
@@ -37,16 +41,18 @@ def timestep_embedding(timesteps, dim, max_period=10000):
         embedding = torch.cat([embedding, torch.zeros_like(embedding[:, :1])], dim=-1)
     return embedding
 
+
 def _is_glu_activation(activation: ModuleType):
     return (
         isinstance(activation, str)
-        and activation.endswith('GLU')
+        and activation.endswith("GLU")
         or activation in [ReGLU, GEGLU]
     )
 
 
 def _all_or_none(values):
     assert all(x is None for x in values) or all(x is not None for x in values)
+
 
 def reglu(x: Tensor) -> Tensor:
     """The ReGLU activation function from [1].
@@ -66,6 +72,7 @@ def geglu(x: Tensor) -> Tensor:
     assert x.shape[-1] % 2 == 0
     a, b = x.chunk(2, dim=-1)
     return a * F.gelu(b)
+
 
 class ReGLU(nn.Module):
     """The ReGLU activation function from [shazeer2020glu].
@@ -102,14 +109,13 @@ class GEGLU(nn.Module):
     def forward(self, x: Tensor) -> Tensor:
         return geglu(x)
 
+
 def _make_nn_module(module_type: ModuleType, *args) -> nn.Module:
     return (
         (
             ReGLU()
-            if module_type == 'ReGLU'
-            else GEGLU()
-            if module_type == 'GEGLU'
-            else getattr(nn, module_type)(*args)
+            if module_type == "ReGLU"
+            else GEGLU() if module_type == "GEGLU" else getattr(nn, module_type)(*args)
         )
         if isinstance(module_type, str)
         else module_type(*args)
@@ -174,7 +180,7 @@ class MLP(nn.Module):
         if isinstance(dropouts, float):
             dropouts = [dropouts] * len(d_layers)
         assert len(d_layers) == len(dropouts)
-        assert activation not in ['ReGLU', 'GEGLU']
+        assert activation not in ["ReGLU", "GEGLU"]
 
         self.blocks = nn.ModuleList(
             [
@@ -192,12 +198,12 @@ class MLP(nn.Module):
 
     @classmethod
     def make_baseline(
-        cls: Type['MLP'],
+        cls: Type["MLP"],
         d_in: int,
         d_layers: List[int],
         dropout: float,
         d_out: int,
-    ) -> 'MLP':
+    ) -> "MLP":
         """Create a "baseline" `MLP`.
 
         This variation of MLP was used in [gorishniy2021revisiting]. Features:
@@ -224,14 +230,14 @@ class MLP(nn.Module):
         assert isinstance(dropout, float)
         if len(d_layers) > 2:
             assert len(set(d_layers[1:-1])) == 1, (
-                'if d_layers contains more than two elements, then'
-                ' all elements except for the first and the last ones must be equal.'
+                "if d_layers contains more than two elements, then"
+                " all elements except for the first and the last ones must be equal."
             )
         return MLP(
             d_in=d_in,
             d_layers=d_layers,  # type: ignore
             dropouts=dropout,
-            activation='ReLU',
+            activation="ReLU",
             d_out=d_out,
         )
 
@@ -378,7 +384,7 @@ class ResNet(nn.Module):
 
     @classmethod
     def make_baseline(
-        cls: Type['ResNet'],
+        cls: Type["ResNet"],
         *,
         d_in: int,
         n_blocks: int,
@@ -387,7 +393,7 @@ class ResNet(nn.Module):
         dropout_first: float,
         dropout_second: float,
         d_out: int,
-    ) -> 'ResNet':
+    ) -> "ResNet":
         """Create a "baseline" `ResNet`.
         This variation of ResNet was used in [gorishniy2021revisiting]. Features:
         * :code:`Activation` = :code:`ReLU`
@@ -409,8 +415,8 @@ class ResNet(nn.Module):
             d_hidden=d_hidden,
             dropout_first=dropout_first,
             dropout_second=dropout_second,
-            normalization='BatchNorm1d',
-            activation='ReLU',
+            normalization="BatchNorm1d",
+            activation="ReLU",
             d_out=d_out,
         )
 
@@ -420,10 +426,13 @@ class ResNet(nn.Module):
         x = self.blocks(x)
         x = self.head(x)
         return x
-#### For diffusion 
+
+
+#### For diffusion
+
 
 class MLPDiffusion(nn.Module):
-    def __init__(self, d_in, num_classes, is_y_cond, rtdl_params, dim_t = 128):
+    def __init__(self, d_in, num_classes, is_y_cond, rtdl_params, dim_t=128):
         super().__init__()
         self.dim_t = dim_t
         self.num_classes = num_classes
@@ -431,8 +440,8 @@ class MLPDiffusion(nn.Module):
 
         # d0 = rtdl_params['d_layers'][0]
 
-        rtdl_params['d_in'] = dim_t
-        rtdl_params['d_out'] = d_in
+        rtdl_params["d_in"] = dim_t
+        rtdl_params["d_out"] = d_in
 
         self.mlp = MLP.make_baseline(**rtdl_params)
 
@@ -440,14 +449,12 @@ class MLPDiffusion(nn.Module):
             self.label_emb = nn.Embedding(self.num_classes, dim_t)
         elif self.num_classes == 0 and is_y_cond:
             self.label_emb = nn.Linear(1, dim_t)
-        
+
         self.proj = nn.Linear(d_in, dim_t)
         self.time_embed = nn.Sequential(
-            nn.Linear(dim_t, dim_t),
-            nn.SiLU(),
-            nn.Linear(dim_t, dim_t)
+            nn.Linear(dim_t, dim_t), nn.SiLU(), nn.Linear(dim_t, dim_t)
         )
-    
+
     def forward(self, x, timesteps, y=None):
         emb = self.time_embed(timestep_embedding(timesteps, self.dim_t))
         if self.is_y_cond and y is not None:
@@ -459,28 +466,124 @@ class MLPDiffusion(nn.Module):
         x = self.proj(x) + emb
         return self.mlp(x)
 
+
 class ResNetDiffusion(nn.Module):
-    def __init__(self, d_in, num_classes, rtdl_params, dim_t = 256):
+    def __init__(self, d_in, num_classes, rtdl_params, dim_t=256):
         super().__init__()
         self.dim_t = dim_t
         self.num_classes = num_classes
 
-        rtdl_params['d_in'] = d_in
-        rtdl_params['d_out'] = d_in
-        rtdl_params['emb_d'] = dim_t
+        rtdl_params["d_in"] = d_in
+        rtdl_params["d_out"] = d_in
+        rtdl_params["emb_d"] = dim_t
         self.resnet = ResNet.make_baseline(**rtdl_params)
 
         if self.num_classes > 0:
             self.label_emb = nn.Embedding(self.num_classes, dim_t)
-        
+
         self.time_embed = nn.Sequential(
-            nn.Linear(dim_t, dim_t),
-            nn.SiLU(),
-            nn.Linear(dim_t, dim_t)
+            nn.Linear(dim_t, dim_t), nn.SiLU(), nn.Linear(dim_t, dim_t)
         )
-    
+
     def forward(self, x, timesteps, y=None):
         emb = self.time_embed(timestep_embedding(timesteps, self.dim_t))
         if y is not None and self.num_classes > 0:
             emb += self.label_emb(y.squeeze())
         return self.resnet(x, emb)
+
+
+class MLPDiffusionMultiCond(nn.Module):
+    """MLP diffusion backbone conditioned on multiple categorical variables.
+
+    Improvements over the naive sum approach:
+    - Concatenation of per-variable embeddings (preserves per-variable info).
+    - AdaLN-style injection: conditioning computes scale+shift for the time embedding.
+    - Classifier-Free Guidance dropout: randomly nulls conditioning during training
+      so the model learns both conditional and unconditional distributions.
+      At sampling, CFG amplifies the conditioning signal via guidance scale.
+
+    Args:
+        d_in (int): Dimensionality of the diffused input.
+        cond_cardinalities (list[int]): Number of categories per conditioning variable.
+            An extra "+1" embedding row is the null/sentinel token used for CFG.
+        rtdl_params (dict): Parameters forwarded to ``MLP.make_baseline``.
+        dim_t (int): Hidden dimension for time embedding and MLP input.
+        dim_e (int): Per-variable embedding dimension (concatenated, then projected).
+        p_uncond (float): Probability of dropping conditioning during training (CFG).
+    """
+
+    def __init__(
+        self, d_in, cond_cardinalities, rtdl_params, dim_t=128, dim_e=32, p_uncond=0.15
+    ):
+        super().__init__()
+        self.dim_t = dim_t
+        self.dim_e = dim_e
+        self.cond_cardinalities = list(cond_cardinalities)
+        self.n_cond = len(self.cond_cardinalities)
+        self.p_uncond = p_uncond
+
+        rtdl_params = dict(rtdl_params)
+        rtdl_params["d_in"] = dim_t
+        rtdl_params["d_out"] = d_in
+        self.mlp = MLP.make_baseline(**rtdl_params)
+
+        # Per-variable embeddings (index c = null/sentinel token for CFG).
+        self.cond_embs = nn.ModuleList(
+            [nn.Embedding(c + 1, dim_e) for c in self.cond_cardinalities]
+        )
+        for emb in self.cond_embs:
+            nn.init.normal_(emb.weight, mean=0.0, std=1.0)
+
+        # Project concatenated embeddings → dim_t
+        self.cond_proj = nn.Linear(self.n_cond * dim_e, dim_t)
+
+        # AdaLN: from conditioning vector, produce scale and shift for time emb
+        self.adaLN_proj = nn.Sequential(
+            nn.SiLU(),
+            nn.Linear(dim_t, 2 * dim_t),
+        )
+
+        self.proj = nn.Linear(d_in, dim_t)
+        self.time_embed = nn.Sequential(
+            nn.Linear(dim_t, dim_t),
+            nn.SiLU(),
+            nn.Linear(dim_t, dim_t),
+        )
+
+    def forward(self, x, timesteps, y=None):
+        """Predict the diffusion target.
+
+        Args:
+            x (Tensor): Noised input of shape (B, d_in).
+            timesteps (Tensor): Diffusion timesteps (B,).
+            y (Tensor): Conditioning indices of shape (B, n_cond), int64.
+        """
+        emb = self.time_embed(timestep_embedding(timesteps, self.dim_t))
+
+        if y is not None:
+            if y.dim() == 1:
+                y = y.unsqueeze(1)
+            y = y.long()
+
+            # CFG dropout: replace conditioning with null sentinel token during training
+            if self.training and self.p_uncond > 0:
+                mask = (
+                    torch.rand(y.shape[0], device=y.device) < self.p_uncond
+                ).unsqueeze(1)
+                null_y = torch.tensor(
+                    self.cond_cardinalities, device=y.device
+                ).unsqueeze(0)
+                y = torch.where(mask, null_y.expand_as(y), y)
+
+            # Concatenate per-variable embeddings instead of summing
+            cond_parts = [self.cond_embs[i](y[:, i]) for i in range(self.n_cond)]
+            cond_cat = torch.cat(cond_parts, dim=-1)  # (B, n_cond * dim_e)
+            cond = self.cond_proj(cond_cat)  # (B, dim_t)
+
+            # AdaLN-style: cond modulates the time embedding via scale and shift
+            ada = self.adaLN_proj(cond)  # (B, 2 * dim_t)
+            scale, shift = ada.chunk(2, dim=-1)  # each (B, dim_t)
+            emb = emb * (1 + scale) + shift
+
+        x = self.proj(x) + emb
+        return self.mlp(x)

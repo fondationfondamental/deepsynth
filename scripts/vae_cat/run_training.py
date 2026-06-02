@@ -142,6 +142,29 @@ def get_cardinalities(X):
 cat_cardinalities = get_cardinalities(X_cat)
 ord_cardinalities = get_cardinalities(X_ord)
 
+# Auxiliary conditioning: which cat_cols are COND_COLS?
+# aux heads will supervise the latent to encode these variables geometrically.
+COND_COLS = [
+    "maristat",
+    "stprof",
+    "vie",
+    "jobclas",
+    "saltyp",
+    "dette",
+    "jobdur",
+    "rad_prisetraitement",
+    "ppartpremier_episode",
+    "cyclopremier_episode",
+    "cyclerap",
+    "remisc",
+    "saison",
+    "rad_tb_anx",
+    "rad_tb_subst",
+]
+cond_cat_indices = [cat_cols.index(c) for c in COND_COLS if c in cat_cols]
+cond_cardinalities_aux = [cat_cardinalities[i] for i in cond_cat_indices]
+print(f"Auxiliary conditioning on {len(cond_cat_indices)} COND_COLS in cat_cols")
+
 print(f"Dataset loaded: {len(df_processed)} patients")
 print(f"Continuous variables: {len(continuous_cols)}")
 print(f"Categorical variables: {len(cat_cols)}")
@@ -223,6 +246,9 @@ for run_idx in range(3):
             X_ord=X_ord,
             cat_cardinalities=cat_cardinalities,
             ord_cardinalities=ord_cardinalities,
+            cond_cat_indices=cond_cat_indices,
+            cond_cardinalities_aux=cond_cardinalities_aux,
+            aux_weight=2.0,
             out_prefix=f"vae_run{run_idx + 1}",
             batch_size=best_cfg["batch_size"],
             epochs=best_cfg["epochs"],

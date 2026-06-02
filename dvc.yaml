@@ -85,9 +85,9 @@ stages:
     outs:
       - exp/vae_continue/reconstructed_cont.csv
 
-  # 5. Encoder et joindre les latents (cat/ord + continue)
-  encode_joint_latents:
-    cmd: PYTHONPATH=. python scripts/joint_pipeline/encode_joint_latents.py --data_csv data/AllSZ_processed_test2.csv --vae_cat_metrics exp/vae_cat/AllSZ_run_metrics.csv --vae_cont_metrics exp/vae_continue/AllSZ_run_metrics.csv --out_dir exp/joint_latents
+  # 5. Copier les latents (cat/ord + continue)
+  copy_latents:
+    cmd: PYTHONPATH=. python scripts/joint_pipeline/encode_joint_latents.py --data_csv data/AllSZ_processed_test2.csv --vae_cat_metrics exp/vae_cat/AllSZ_run_metrics.csv --vae_cont_metrics exp/vae_continue/AllSZ_run_metrics.csv --out_dir exp/joint_latents --no_cross_attention
     deps:
       - scripts/joint_pipeline/encode_joint_latents.py
       - scripts/vae_cat/vae_tabular.py
@@ -100,30 +100,70 @@ stages:
     outs:
       - exp/joint_latents/latents_cat.npy
       - exp/joint_latents/latents_cont.npy
-      - exp/joint_latents/latents_joint.npy
-      - exp/joint_latents/joint_config.json
 
-  # 6. Recherche hyperparamètres diffusion (sur latents joints)
+  # 5b. Entraîner la couche de fusion
+  train_fusion:
+    cmd: PYTHONPATH=. python scripts/joint_pipeline/train_fusion.py --cat_latents exp/joint_latents/latents_cat.npy --cont_latents exp/joint_latents/latents_cont.npy --output_dir exp/joint_latents --hidden_dim 128 --dropout 0.1 --epochs 1000 --batch_size 256 --lr 0.001
+    deps:
+      - scripts/joint_pipeline/train_fusion.py
+      - scripts/joint_pipeline/cross_attention.py
+      - exp/joint_latents/latents_cat.npy
+      - exp/joint_latents/latents_cont.npy
+    outs:
+      - exp/joint_latents/fusion_checkpoint.pth
+      - exp/joint_latents/fusion_config.json
+
+  # 5c. Encoder et joindre les latents (simple concaténation, sans fusion)
+  encode_joint_latents:
+    cmd: PYTHONPATH=. python scripts/joint_pipeline/encode_joint_latents.py --data_csv data/AllSZ_processed_test2.csv --vae_cat_metrics exp/vae_cat/AllSZ_run_metrics.csv --vae_cont_metrics exp/vae_continue/AllSZ_run_metrics.csv --out_dir exp/joint_latents --use_cross_attention --fusion_checkpoint exp/joint_latents/fusion_checkpoint.pth
+    deps:
+      - scripts/joint_pipeline/encode_joint_latents.py
+      - scripts/joint_pipeline/cross_attention.py
+      - scripts/vae_cat/vae_tabular.py
+      - scripts/vae_continue/vae_tabular.py
+      - data/AllSZ_processed_test2.csv
+      - exp/vae_cat/AllSZ_run_metrics.csv
+      - exp/vae_cat/latents/
+      - exp/vae_continue/AllSZ_run_metrics.csv
+      - exp/vae_continue/latents/
+      - exp/joint_latents/fusion_checkpoint.pth
+
+  # 6. Préparation des variables de conditionnement (table social)
+  prepare_conditions:
+    cmd: PYTHONPATH=. python scripts/diffusion/prepare_conditions.py --processed_csv data/AllSZ_processed_test2.csv --out_npy exp/diffusion/cond.npy
+    deps:
+      - scripts/diffusion/prepare_conditions.py
+      - data/AllSZ_processed_test2.csv
+      - exp/vae_cat/train_config.json
+    outs:
+      - exp/diffusion/cond.npy
+      - exp/diffusion/cond_cardinalities.json
+
+  # 7. Recherche hyperparamètres diffusion (sur latents joints, avec conditioning)
   diffusion_search:
-    cmd: PYTHONPATH=. python scripts/diffusion/phased_diffusion_search.py --latent_npy exp/joint_latents/latents_joint.npy --parent_root exp/diffusion/search --phases phase1,phase3 --processed_csv data/AllSZ_processed_test2.csv
+    cmd: PYTHONPATH=. python scripts/diffusion/phased_diffusion_search.py --latent_npy exp/joint_latents/latents_joint.npy --parent_root exp/diffusion/search --phases phase1,phase3 --processed_csv data/AllSZ_processed_test2.csv --cond_npy exp/diffusion/cond.npy --cond_cardinalities_json exp/diffusion/cond_cardinalities.json
     deps:
       - scripts/diffusion/phased_diffusion_search.py
       - scripts/diffusion/train.py
       - scripts/diffusion/sample.py
       - exp/joint_latents/latents_joint.npy
       - exp/joint_latents/joint_config.json
+      - exp/diffusion/cond.npy
+      - exp/diffusion/cond_cardinalities.json
     outs:
       - exp/diffusion/search/
 
-  # 7. Entraînement diffusion final et génération
+  # 7. Entraînement diffusion final et génération (conditionné sur les variables sociales)
   diffusion_run:
-    cmd: PYTHONPATH=. python scripts/diffusion/run_diffusion.py --latent_npy exp/joint_latents/latents_joint.npy --best_diffusion_json exp/diffusion/search/best_phase.json --parent_dir exp/diffusion/run --num_samples 1000 --use_min_snr --snr_gamma 5.0 --correlation_weight 1.0
+    cmd: PYTHONPATH=. python scripts/diffusion/run_diffusion.py --latent_npy exp/joint_latents/latents_joint.npy --best_diffusion_json exp/diffusion/search/best_phase.json --parent_dir exp/diffusion/run --num_samples 1000 --use_min_snr --snr_gamma 5.0 --correlation_weight 1.0 --cond_npy exp/diffusion/cond.npy --cond_cardinalities_json exp/diffusion/cond_cardinalities.json --cfg_scale 1.5
     deps:
       - scripts/diffusion/run_diffusion.py
       - scripts/diffusion/train.py
       - scripts/diffusion/sample.py
       - exp/diffusion/search/best_phase.json
       - exp/joint_latents/latents_joint.npy
+      - exp/diffusion/cond.npy
+      - exp/diffusion/cond_cardinalities.json
     outs:
       - exp/diffusion/run/
 

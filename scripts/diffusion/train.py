@@ -134,8 +134,10 @@ class Trainer:
 
         curr_count = 0
         while step < self.steps:
-            x, out_dict = next(self.train_iter)
-            out_dict = {"y": out_dict}
+            x, y = next(self.train_iter)
+            # For multi-conditional training, y is already a tensor of shape (B, n_cond)
+            # For unconditional training, y is a scalar tensor
+            out_dict = {"y": y}
             batch_loss_multi, batch_loss_gauss, batch_corr_loss = self._run_step(
                 x, out_dict
             )
@@ -184,6 +186,7 @@ def _prepare_latent_dataset_dir(
     cat_npy: str | None = None,
     ord_npy: str | None = None,
     continuous_npy: str | None = None,
+    cond_npy: str | None = None,
 ) -> str:
     """Create a dataset folder compatible with make_dataset from latent + cat/ord arrays.
 
@@ -263,9 +266,20 @@ def _prepare_latent_dataset_dir(
         np.save(os.path.join(out_dir, "X_cat_val.npy"), X_cat_all[val_idx])
         np.save(os.path.join(out_dir, "X_cat_test.npy"), X_cat_all[test_idx])
 
-    y_train = np.zeros((n_train, 1), dtype=np.float32)
-    y_val = np.zeros((n_val, 1), dtype=np.float32)
-    y_test = np.zeros((n_test, 1), dtype=np.float32)
+    if cond_npy is not None:
+        cond = np.load(cond_npy)
+        if cond.shape[0] != latents.shape[0]:
+            raise ValueError(
+                f"cond_npy rows ({cond.shape[0]}) must match latents rows ({latents.shape[0]})"
+            )
+        cond = cond.astype(np.int64, copy=False)
+        y_train = cond[train_idx]
+        y_val = cond[val_idx]
+        y_test = cond[test_idx]
+    else:
+        y_train = np.zeros((n_train, 1), dtype=np.float32)
+        y_val = np.zeros((n_val, 1), dtype=np.float32)
+        y_test = np.zeros((n_test, 1), dtype=np.float32)
     np.save(os.path.join(out_dir, "y_train.npy"), y_train)
     np.save(os.path.join(out_dir, "y_val.npy"), y_val)
     np.save(os.path.join(out_dir, "y_test.npy"), y_test)
@@ -295,6 +309,8 @@ def train(
     real_data_path="data/higgs-small",
     latent_npy=None,
     continuous_npy=None,
+    cond_npy=None,
+    cond_cardinalities=None,
     latent_val_frac=0.1,
     latent_test_frac=0.1,
     steps=1000,
@@ -346,13 +362,31 @@ def train(
             val_frac=latent_val_frac,
             test_frac=latent_test_frac,
             continuous_npy=continuous_npy,
+            cond_npy=cond_npy,
         )
     real_data_path = os.path.normpath(real_data_path)
     parent_dir = os.path.normpath(parent_dir)
 
     zero.improve_reproducibility(seed)
 
+    # When conditioning on integer-coded variables, disable y normalization
+    # (y_policy='default' would standardize integer indices into floats).
+    if cond_npy is not None:
+        T_dict = dict(T_dict)
+        T_dict["y_policy"] = None
+
     T = lib.Transformations(**T_dict)
+
+    if model_type == "mlp_multicond":
+        if cond_cardinalities is None:
+            raise ValueError(
+                "cond_cardinalities must be provided when model_type='mlp_multicond'"
+            )
+        model_params = dict(model_params)
+        model_params["cond_cardinalities"] = list(cond_cardinalities)
+        # Forward-compatible defaults so make_dataset still works (regression, y_cond=True)
+        model_params.setdefault("num_classes", 0)
+        model_params.setdefault("is_y_cond", True)
 
     dataset = make_dataset(
         real_data_path,

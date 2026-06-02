@@ -222,6 +222,8 @@ class TabVAE(nn.Module):
         hidden_dim=128,
         z_dim=64,
         nhead=8,
+        aux_cond_indices=None,
+        aux_cond_cardinalities=None,
     ):
         """
         Architecture Overview:
@@ -261,6 +263,19 @@ class TabVAE(nn.Module):
 
         self.ord_cardinalities = ord_cardinalities or []
         self.n_ord = len(self.ord_cardinalities)
+
+        # Auxiliary heads: predict COND_COLS from mu to structure the latent
+        self.aux_cond_indices = list(aux_cond_indices) if aux_cond_indices else []
+        self.aux_cond_cardinalities = (
+            list(aux_cond_cardinalities) if aux_cond_cardinalities else []
+        )
+        self.n_aux_cond = len(self.aux_cond_cardinalities)
+        if self.n_aux_cond > 0:
+            self.aux_heads = nn.ModuleList(
+                [nn.Linear(z_dim, card) for card in self.aux_cond_cardinalities]
+            )
+        else:
+            self.aux_heads = nn.ModuleList([])
 
         # Embedding tables
         self.embs = nn.ModuleList(
@@ -422,6 +437,31 @@ class TabVAE(nn.Module):
         std = torch.exp(0.5 * logvar)
         eps = torch.randn_like(std)
         return mu + eps * std
+
+    def compute_aux_loss(self, mu, x_cat):
+        """Cross-entropy supervision on the latent mean for COND_COLS.
+
+        Forces the latent space to geometrically encode the conditioning
+        variables: each aux head predicts a COND_COL from the full mu,
+        creating gradient pressure that structures those latent dimensions.
+
+        Args:
+            mu (torch.Tensor): Latent mean (B, z_dim).
+            x_cat (torch.Tensor): Categorical codes (B, n_cat).
+
+        Returns:
+            torch.Tensor: Scalar mean aux cross-entropy (0 if no aux heads).
+        """
+        if self.n_aux_cond == 0:
+            return torch.tensor(0.0, device=mu.device)
+        total = torch.tensor(0.0, device=mu.device)
+        for k, (idx, head) in enumerate(zip(self.aux_cond_indices, self.aux_heads)):
+            logits = head(mu)  # (B, card)
+            targets = x_cat[:, idx].long()
+            valid = targets != -1  # -1 is the actual missing value in X_cat
+            if valid.any():
+                total += F.cross_entropy(logits[valid], targets[valid])
+        return total / max(self.n_aux_cond, 1)
 
     # Decoder helpers
     def _prepare_dec_input(self, z, mask_num):
@@ -730,6 +770,9 @@ def train_vae(
     nhead=8,
     emb_dim=3,
     device="cuda" if torch.cuda.is_available() else "cpu",
+    cond_cat_indices=None,
+    cond_cardinalities_aux=None,
+    aux_weight=0.5,
 ):
     """Train a TabVAE with adaptive β scheduling via a PI controller.
 
@@ -779,6 +822,8 @@ def train_vae(
         ord_cardinalities=ord_cardinalities,
         emb_dim=emb_dim,
         z_dim=z_dim,
+        aux_cond_indices=cond_cat_indices,
+        aux_cond_cardinalities=cond_cardinalities_aux,
         hidden_dim=hidden_dim,
         nhead=nhead,
     ).to(device)
@@ -838,6 +883,8 @@ def train_vae(
                 ord_cardinalities,
                 beta=beta,
             )
+            if model.n_aux_cond > 0:
+                loss = loss + aux_weight * model.compute_aux_loss(mu, x_cat)
 
             opt.zero_grad()
             loss.backward()
@@ -908,6 +955,8 @@ def train_vae(
                     ord_cardinalities,
                     beta=beta,
                 )
+                if model.n_aux_cond > 0:
+                    loss = loss + aux_weight * model.compute_aux_loss(mu, x_cat)
 
                 val_loss += loss.item() * bs
                 val_samples += bs

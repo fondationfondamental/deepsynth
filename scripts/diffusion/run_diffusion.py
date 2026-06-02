@@ -63,6 +63,28 @@ def main():
         action="store_true",
         help="Enable correlation restoration post-processing after sampling",
     )
+    p.add_argument(
+        "--cond_npy",
+        default=None,
+        help="Path to (N, n_cond) int conditioning matrix aligned with latents.",
+    )
+    p.add_argument(
+        "--cond_cardinalities_json",
+        default=None,
+        help="JSON file produced by prepare_conditions.py listing cardinalities.",
+    )
+    p.add_argument(
+        "--cfg_scale",
+        type=float,
+        default=3.0,
+        help="Classifier-Free Guidance scale at sampling. 1.0 = no guidance.",
+    )
+    p.add_argument(
+        "--p_uncond",
+        type=float,
+        default=0.15,
+        help="Probability of dropping conditioning during training (CFG dropout).",
+    )
     args = p.parse_args()
 
     if args.best_vae_json:
@@ -112,6 +134,23 @@ def main():
     # np.save(whitened_path, whitened_latents)
     # args.latent_npy = whitened_path
 
+    # If conditioning is provided, switch to the multi-cond backbone.
+    cond_cardinalities = None
+    model_type = "mlp"
+    if args.cond_npy is not None:
+        if args.cond_cardinalities_json is None:
+            raise ValueError(
+                "--cond_cardinalities_json is required when --cond_npy is set"
+            )
+        with open(args.cond_cardinalities_json, "r", encoding="utf-8") as f:
+            cond_cfg = json.load(f)
+        cond_cardinalities = cond_cfg["cardinalities"]
+        model_type = "mlp_multicond"
+        print(
+            f"[INFO] Multi-conditional diffusion enabled on columns "
+            f"{cond_cfg.get('columns')} (cardinalities={cond_cardinalities})"
+        )
+
     model_params = {
         "num_classes": 0,
         "is_y_cond": True,
@@ -120,6 +159,8 @@ def main():
             "dropout": 0.0,
         },
     }
+    if model_type == "mlp_multicond":
+        model_params["p_uncond"] = args.p_uncond
 
     T_dict = {
         "seed": args.seed,
@@ -135,11 +176,13 @@ def main():
         parent_dir=args.parent_dir,
         latent_npy=args.latent_npy,
         continuous_npy=args.continuous_npy,
+        cond_npy=args.cond_npy,
+        cond_cardinalities=cond_cardinalities,
         steps=args.steps,
         lr=args.lr,
         weight_decay=args.weight_decay,
         batch_size=args.batch_size,
-        model_type="mlp",
+        model_type=model_type,
         model_params=model_params,
         num_timesteps=args.num_timesteps,
         gaussian_loss_type=args.gaussian_loss_type,
@@ -175,24 +218,33 @@ def main():
                         "num_samples is required when no dataset arrays are found."
                     )
 
+        sample_model_params = dict(model_params)
+        sample_T_dict = dict(T_dict)
+        if model_type == "mlp_multicond":
+            sample_model_params["cond_cardinalities"] = cond_cardinalities
+            # Disable y normalization at load time (would corrupt int indices)
+            sample_T_dict["y_policy"] = None
+            sample_model_params["p_uncond"] = 0.0  # no dropout at sampling time
+
         sample_diffusion(
             parent_dir=args.parent_dir,
             real_data_path=real_data_path,
             batch_size=args.sample_batch_size,
             num_samples=num_samples,
-            model_type="mlp",
-            model_params=model_params,
+            model_type=model_type,
+            model_params=sample_model_params,
             model_path=model_path,
             num_timesteps=args.num_timesteps,
             gaussian_loss_type=args.gaussian_loss_type,
             scheduler=args.scheduler,
-            T_dict=T_dict,
+            T_dict=sample_T_dict,
             clip_low=args.clip_low,
             clip_high=args.clip_high,
             device=torch.device(args.device),
             seed=args.seed,
             correlation_restore=args.correlation_restore,
             original_latents_path=args.latent_npy if args.correlation_restore else None,
+            cfg_scale=args.cfg_scale if model_type == "mlp_multicond" else 1.0,
         )
 
 

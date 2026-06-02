@@ -1025,6 +1025,99 @@ class GaussianMultinomialDiffusion(torch.nn.Module):
         sample = torch.cat([z_norm, z_cat], dim=1).cpu()
         return sample, out_dict
 
+    @torch.no_grad()
+    def sample_with_cond(self, cond_batch, cfg_scale=1.0):
+        """Sample a batch using a pre-built conditioning matrix.
+
+        Args:
+            cond_batch (torch.Tensor): Conditioning indices, shape (B, n_cond), int64.
+            cfg_scale (float): Classifier-Free Guidance scale. 1.0 = no guidance.
+                Values > 1.0 amplify the conditioning signal:
+                pred = pred_uncond + cfg_scale * (pred_cond - pred_uncond).
+
+        Returns:
+            tuple[Tensor, dict]: (samples (B, d_in), {"y": cond_batch}).
+        """
+        device = self.log_alpha.device
+        b = cond_batch.shape[0]
+        cond_batch = cond_batch.long().to(device)
+        z_norm = torch.randn((b, self.num_numerical_features), device=device)
+
+        has_cat = self.num_classes[0] != 0
+        log_z = torch.zeros((b, 0), device=device).float()
+        if has_cat:
+            uniform_logits = torch.zeros(
+                (b, len(self.num_classes_expanded)), device=device
+            )
+            log_z = self.log_sample_categorical(uniform_logits)
+
+        out_dict = {"y": cond_batch}
+        use_cfg = cfg_scale != 1.0
+        for i in reversed(range(0, self.num_timesteps)):
+            print(f"Sample timestep {i:4d}", end="\r")
+            t = torch.full((b,), i, device=device, dtype=torch.long)
+            x_t = torch.cat([z_norm, log_z], dim=1).float()
+
+            # Conditional prediction
+            model_out = self._denoise_fn(x_t, t, **out_dict)
+
+            # CFG: blend unconditional and conditional predictions
+            if use_cfg:
+                model_out_uncond = self._denoise_fn(x_t, t)
+                model_out = model_out_uncond + cfg_scale * (
+                    model_out - model_out_uncond
+                )
+
+            model_out_num = model_out[:, : self.num_numerical_features]
+            model_out_cat = model_out[:, self.num_numerical_features :]
+            z_norm = self.gaussian_p_sample(
+                model_out_num, z_norm, t, clip_denoised=False
+            )["sample"]
+            if has_cat:
+                log_z = self.p_sample(model_out_cat, log_z, t, out_dict)
+
+        print()
+        z_ohe = torch.exp(log_z).round()
+        z_cat = log_z
+        if has_cat:
+            z_cat = ohe_to_categories(z_ohe, self.num_classes)
+        sample = torch.cat([z_norm, z_cat], dim=1).cpu()
+        return sample, out_dict
+
+    def sample_all_cond(self, num_samples, batch_size, cond_pool, cfg_scale=1.0):
+        """Generate `num_samples` rows by drawing condition vectors from `cond_pool`.
+
+        Args:
+            num_samples (int): Total number of samples to generate.
+            batch_size (int): Batch size used by the underlying sampler.
+            cond_pool (torch.Tensor): Pool of condition vectors, shape (N, n_cond).
+                Each generated row inherits one randomly drawn condition vector
+                (with replacement).
+
+        Returns:
+            tuple[Tensor, Tensor]: (x_gen (num_samples, d_in), y_gen (num_samples, n_cond)).
+        """
+        device = self.log_alpha.device
+        n_pool = cond_pool.shape[0]
+        all_x, all_y = [], []
+        num_generated = 0
+        while num_generated < num_samples:
+            b = min(batch_size, num_samples - num_generated)
+            idx = torch.randint(0, n_pool, (b,), device="cpu")
+            cond_batch = cond_pool[idx].to(device)
+            sample, out_dict = self.sample_with_cond(cond_batch, cfg_scale=cfg_scale)
+            mask_nan = torch.any(sample.isnan(), dim=1)
+            sample = sample[~mask_nan]
+            cond_used = out_dict["y"].cpu()[~mask_nan]
+            if sample.shape[0] != b:
+                raise FoundNANsError
+            all_x.append(sample)
+            all_y.append(cond_used)
+            num_generated += sample.shape[0]
+        x_gen = torch.cat(all_x, dim=0)[:num_samples]
+        y_gen = torch.cat(all_y, dim=0)[:num_samples]
+        return x_gen, y_gen
+
     def sample_all(self, num_samples, batch_size, y_dist, ddim=False):
         if ddim:
             print("Sample using DDIM.")

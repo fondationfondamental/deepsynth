@@ -103,7 +103,7 @@ stages:
 
   # 5b. Entraîner la couche de fusion
   train_fusion:
-    cmd: PYTHONPATH=. python scripts/joint_pipeline/train_fusion.py --cat_latents exp/joint_latents/latents_cat.npy --cont_latents exp/joint_latents/latents_cont.npy --output_dir exp/joint_latents --hidden_dim 128 --dropout 0.1 --epochs 1000 --batch_size 256 --lr 0.001
+    cmd: PYTHONPATH=. python scripts/joint_pipeline/train_fusion.py --cat_latents exp/joint_latents/latents_cat.npy --cont_latents exp/joint_latents/latents_cont.npy --output_dir exp/joint_latents --hidden_dim 128 --dropout 0.1 --epochs 300 --batch_size 256 --lr 0.001
     deps:
       - scripts/joint_pipeline/train_fusion.py
       - scripts/joint_pipeline/cross_attention.py

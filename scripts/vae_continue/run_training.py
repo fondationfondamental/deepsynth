@@ -233,7 +233,7 @@ for run_idx in range(3):
             X_ord=X_ord,
             cat_cardinalities=cat_cardinalities,
             ord_cardinalities=ord_cardinalities,
-            out_prefix=f"vae_run{run_idx + 1}",
+            out_prefix=f"exp/vae_continue/vae_run{run_idx + 1}",
             batch_size=best_cfg["batch_size"],
             epochs=best_cfg["epochs"],
             z_dim=best_cfg["z_dim"],
@@ -245,7 +245,7 @@ for run_idx in range(3):
             Ki=best_cfg["Ki"],
             hidden_dim=best_cfg["hidden_dim"],
             nhead=best_cfg["nhead"],
-            correlation_weight=0.0,
+            correlation_weight=0.5,
         )
     finally:
         # Always restore stdout even if training raises an exception

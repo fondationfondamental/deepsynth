@@ -149,6 +149,10 @@ def decode_joint_latents(
     vae_cat_checkpoint = get_best_checkpoint(vae_cat_metrics)
     vae_cont_checkpoint = get_best_checkpoint(vae_cont_metrics)
 
+    print(f"\n[DEBUG] Selected checkpoints:")
+    print(f"  VAE cat: {vae_cat_checkpoint}")
+    print(f"  VAE cont: {vae_cont_checkpoint}")
+
     # Step 3: load the joint latent array
     print(f"\n[3/6] Loading joint latents")
     latents_joint = np.load(latents_joint_path)
@@ -182,14 +186,42 @@ def decode_joint_latents(
         cont_std = np.asarray(norm["cont_std"], dtype=np.float32)
         latents_cat = latents_cat * cat_std + cat_mean
         latents_cont = latents_cont * cont_std + cont_mean
-        print(
-            f"  ✓ Cat  : std after denorm = {latents_cat.std():.4f} "
-            f"(target ≈ {cat_std.mean():.4f})"
-        )
-        print(
-            f"  ✓ Cont : std after denorm = {latents_cont.std():.4f} "
-            f"(target ≈ {cont_std.mean():.4f})"
-        )
+
+        target_cat_std = float(cat_std.mean())
+        target_cont_std = float(cont_std.mean())
+        current_cat_std = float(latents_cat.std())
+        current_cont_std = float(latents_cont.std())
+
+        if current_cat_std > target_cat_std * 1.5:
+            scale_cat = target_cat_std / current_cat_std
+            latents_cat = cat_mean + (latents_cat - cat_mean) * scale_cat
+            print(
+                f"  ✓ Cat  : std after denorm = {current_cat_std:.4f} → "
+                f"rescaled to {latents_cat.std():.4f} (target ≈ {target_cat_std:.4f})"
+            )
+        else:
+            print(
+                f"  ✓ Cat  : std after denorm = {current_cat_std:.4f} "
+                f"(target ≈ {target_cat_std:.4f})"
+            )
+
+        if current_cont_std > target_cont_std * 1.5:
+            scale_cont = target_cont_std / current_cont_std
+            latents_cont = cont_mean + (latents_cont - cont_mean) * scale_cont
+            print(
+                f"  ✓ Cont : std after denorm = {current_cont_std:.4f} → "
+                f"rescaled to {latents_cont.std():.4f} (target ≈ {target_cont_std:.4f})"
+            )
+        else:
+            print(
+                f"  ✓ Cont : std after denorm = {current_cont_std:.4f} "
+                f"(target ≈ {target_cont_std:.4f})"
+            )
+
+        # Debug: compare after denorm with original latents
+        print(f"\n[DEBUG] Cat latents APRÈS dénorm:")
+        print(f"  mean={latents_cat.mean():.4f}, std={latents_cat.std():.4f}")
+        print(f"  min={latents_cat.min():.4f}, max={latents_cat.max():.4f}")
     else:
         print(
             "\n[WARN] No 'latent_normalization' found in joint_config.json. "
@@ -216,13 +248,13 @@ def decode_joint_latents(
     cmd_cat = [
         "python",
         "scripts/diffusion/decode_latents_diffusion_cat.py",
-        "--latents",
-        temp_cat_latents,
         "--checkpoint",
         vae_cat_checkpoint,
-        "--processed_csv",
+        "--latents",
+        temp_cat_latents,
+        "--processed",
         processed_csv,
-        "--out_csv",
+        "--output",
         temp_cat_csv,
     ]
     subprocess.run(cmd_cat, check=True, env={**os.environ, "PYTHONPATH": "."})

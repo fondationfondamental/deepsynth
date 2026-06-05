@@ -262,7 +262,7 @@ def evaluate_model(
                     synthetic_num_vals.append(synthetic_observed.cpu().numpy())
 
             # β=1 gives the standard ELBO for a fair cross-config comparison
-            loss, _, _, _, _, _, _ = vae_loss(
+            loss, _, _, _, _, _, _, _ = vae_loss(
                 num_mu,
                 num_logsigma,
                 cat_logits,

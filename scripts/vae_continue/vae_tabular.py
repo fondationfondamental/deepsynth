@@ -639,6 +639,7 @@ def vae_loss(
     mask_weight=0.5,
     correlation_weight=0.5,
     target_corr_matrix=None,
+    latent_correlation_weight=0.0,
 ):
     """Compute the total VAE loss for a mixed-type tabular batch.
 
@@ -813,12 +814,44 @@ def vae_loss(
     if not torch.isnan(corr_loss) and correlation_weight > 0:
         total_loss += correlation_weight * corr_loss
 
+    # Latent correlation penalty to preserve covariance structure in latent space
+    latent_corr_loss = torch.tensor(0.0, device=device)
+    if latent_correlation_weight > 0 and mu is not None and mu.numel() > 0:
+        if mu.shape[0] >= 10 and mu.shape[1] >= 2:
+            # Center the latent means
+            mu_centered = mu - mu.mean(dim=0, keepdim=True)
+            mu_std = mu.std(dim=0, keepdim=True) + 1e-8
+            mu_normalized = mu_centered / mu_std
+
+            # Compute correlation matrix of latent means
+            batch_latent_corr = torch.mm(mu_normalized.t(), mu_normalized) / (
+                mu.shape[0] - 1
+            )
+
+            # For latent space, encourage decorrelation (off-diagonal elements → 0)
+            # This helps preserve information by preventing redundancy in latent dimensions
+            n_features = batch_latent_corr.shape[0]
+            mask = 1.0 - torch.eye(n_features, device=device)
+            latent_corr_loss = torch.mean((batch_latent_corr * mask) ** 2)
+
+    if not torch.isnan(latent_corr_loss) and latent_correlation_weight > 0:
+        total_loss += latent_correlation_weight * latent_corr_loss
+
     # Vérification finale
     if torch.isnan(total_loss):
         print("Warning: total_loss is NaN, setting to 0")
         total_loss = torch.tensor(0.0, device=device)
 
-    return total_loss, rec_num, rec_cat, rec_ord, kld, mask_loss, corr_loss
+    return (
+        total_loss,
+        rec_num,
+        rec_cat,
+        rec_ord,
+        kld,
+        mask_loss,
+        corr_loss,
+        latent_corr_loss,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -849,6 +882,7 @@ def train_vae(
     emb_dim=3,
     device="cuda" if torch.cuda.is_available() else "cpu",
     correlation_weight=0.3,
+    latent_correlation_weight=0.0,
 ):
     """Train a TabVAE with adaptive β scheduling via a PI controller.
 
@@ -908,8 +942,11 @@ def train_vae(
     target_corr_matrix = None
     if correlation_weight > 0 and X_num is not None and X_num.shape[1] > 1:
         print(f"[INFO] Computing target correlation matrix from real data...")
-        # Compute correlation matrix of real numeric data
-        target_corr_np = np.corrcoef(X_num, rowvar=False)
+        # Compute correlation matrix of real numeric data, handling NaN via pairwise complete observations
+        df_num = pd.DataFrame(X_num)
+        target_corr_np = df_num.corr().values
+        # Replace any remaining NaN with 0 (no correlation)
+        target_corr_np = np.nan_to_num(target_corr_np, nan=0.0)
         target_corr_matrix = torch.from_numpy(target_corr_np).float().to(device)
         print(f"[INFO] Target correlation matrix shape: {target_corr_matrix.shape}")
         print(
@@ -974,7 +1011,7 @@ def train_vae(
                 logvar,
             ) = model(x_num, x_cat, x_ord, mask_num, mask_cat, mask_ord)
 
-            loss, rn, rc, ro, kld, mask_loss, corr_loss = vae_loss(
+            loss, rn, rc, ro, kld, mask_loss, corr_loss, latent_corr_loss = vae_loss(
                 num_mu,
                 num_logsigma,
                 cat_logits,
@@ -995,6 +1032,7 @@ def train_vae(
                 beta=beta,
                 correlation_weight=correlation_weight,
                 target_corr_matrix=target_corr_matrix,
+                latent_correlation_weight=latent_correlation_weight,
             )
 
             opt.zero_grad()
@@ -1065,29 +1103,37 @@ def train_vae(
 
                 mu_vals.append(mu.cpu().numpy())
 
-                loss, rn_val, rc_val, ro_val, kld_val, mask_loss_val, corr_loss_val = (
-                    vae_loss(
-                        num_mu,
-                        num_logsigma,
-                        cat_logits,
-                        ord_logits,
-                        num_mask_logits,
-                        cat_mask_logits,
-                        ord_mask_logits,
-                        x_num,
-                        x_cat,
-                        x_ord,
-                        mask_num,
-                        mask_cat,
-                        mask_ord,
-                        mu,
-                        logvar,
-                        cat_cardinalities,
-                        ord_cardinalities,
-                        beta=beta,
-                        correlation_weight=correlation_weight,
-                        target_corr_matrix=target_corr_matrix,
-                    )
+                (
+                    loss,
+                    rn_val,
+                    rc_val,
+                    ro_val,
+                    kld_val,
+                    mask_loss_val,
+                    corr_loss_val,
+                    latent_corr_loss_val,
+                ) = vae_loss(
+                    num_mu,
+                    num_logsigma,
+                    cat_logits,
+                    ord_logits,
+                    num_mask_logits,
+                    cat_mask_logits,
+                    ord_mask_logits,
+                    x_num,
+                    x_cat,
+                    x_ord,
+                    mask_num,
+                    mask_cat,
+                    mask_ord,
+                    mu,
+                    logvar,
+                    cat_cardinalities,
+                    ord_cardinalities,
+                    beta=beta,
+                    correlation_weight=correlation_weight,
+                    target_corr_matrix=target_corr_matrix,
+                    latent_correlation_weight=latent_correlation_weight,
                 )
 
                 val_loss += loss.item() * bs

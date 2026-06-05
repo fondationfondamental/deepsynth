@@ -203,6 +203,7 @@ def decode_latents(
         raise ValueError(f"Expected 2D latents array, got shape {latents.shape}")
 
     # Step 4: introspect the checkpoint to infer parameters
+    print(f"[DEBUG] Loading checkpoint from: {checkpoint_path}")
     state = torch.load(checkpoint_path, map_location=device)
 
     inferred_hidden_dim = hidden_dim
@@ -226,6 +227,11 @@ def decode_latents(
         z_dim=z_dim,
         nhead=nhead,
     ).to(device)
+
+    print(f"[DEBUG] Model type: {type(model)}")
+    print(f"[DEBUG] Model class: {model.__class__}")
+    print(f"[DEBUG] Model params: {sum(p.numel() for p in model.parameters())}")
+    print(f"[DEBUG] Checkpoint keys: {len(state)}")
 
     load_state_dict_safe(model, state)
     model.eval()
@@ -351,7 +357,7 @@ def main():
             run_id = 1
 
         if args.checkpoint is None:
-            args.checkpoint = f"vae_run{run_id}_vae.pth"
+            args.checkpoint = f"exp/vae_cat/vae_run{run_id}_vae.pth"
         if args.latents is None:
             args.latents = f"exp/vae_cat/latents/AllSZ_latents_run{run_id}.npy"
 

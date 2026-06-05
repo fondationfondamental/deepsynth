@@ -724,13 +724,20 @@ class GaussianMultinomialDiffusion(torch.nn.Module):
                 model_out_cat, log_x_cat, log_x_cat_t, t, pt, out_dict
             ) / len(self.num_classes)
 
+        pred_xstart_num = None
         if x_num.shape[1] > 0:
             loss_gauss = self._gaussian_loss(model_out_num, x_num, x_num_t, t, noise)
+            if self.gaussian_parametrization == "eps":
+                pred_xstart_num = self._predict_xstart_from_eps(
+                    x_num_t, t, model_out_num
+                )
+            else:
+                pred_xstart_num = model_out_num
 
         # loss_multi = torch.where(out_dict['y'] == 1, loss_multi, 2 * loss_multi)
         # loss_gauss = torch.where(out_dict['y'] == 1, loss_gauss, 2 * loss_gauss)
 
-        return loss_multi.mean(), loss_gauss.mean()
+        return loss_multi.mean(), loss_gauss.mean(), pred_xstart_num
 
     @torch.no_grad()
     def mixed_elbo(self, x0, out_dict):

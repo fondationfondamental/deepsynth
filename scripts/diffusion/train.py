@@ -99,23 +99,36 @@ class Trainer:
         for k in out_dict:
             out_dict[k] = out_dict[k].long().to(self.device)
         self.optimizer.zero_grad()
-        loss_multi, loss_gauss = self.diffusion.mixed_loss(x, out_dict)
+        loss_multi, loss_gauss, pred_xstart = self.diffusion.mixed_loss(x, out_dict)
 
-        # Correlation regularization
+        # Correlation + variance regularization on pred_xstart (predicted x_0)
+        # Operating on pred_xstart is more meaningful than on x (noisy input):
+        #   - Variance loss forces std(pred_xstart)≈1 per dim → prevents latent explosion
+        #   - Correlation loss aligns the predicted x_0 distribution with real latent correlations
         corr_loss = torch.tensor(0.0, device=self.device)
-        if self.correlation_weight > 0 and self.target_corr_matrix is not None:
-            if x.shape[0] >= 10 and x.shape[1] >= 2:
-                # Center and normalize
-                x_centered = x - x.mean(dim=0, keepdim=True)
-                x_std = x.std(dim=0, keepdim=True) + 1e-8
-                x_normalized = x_centered / x_std
+        if self.correlation_weight > 0 and pred_xstart is not None:
+            if pred_xstart.shape[0] >= 10 and pred_xstart.shape[1] >= 2:
+                # Clamp to data range: at t→T, pred_xstart is amplified by 1/sqrt(alpha_bar)→∞
+                # which makes (std-1)² blow up. Clamping to [-6,6] keeps it in the data range.
+                pred_for_reg = pred_xstart.clamp(-6.0, 6.0)
+                pred_std_per_dim = pred_for_reg.std(dim=0)
 
-                # Compute batch correlation matrix (Pearson)
-                batch_corr = torch.mm(x_normalized.t(), x_normalized) / (x.shape[0] - 1)
+                # Variance penalty normalised to [0,1]: max std for clamp[-6,6] is ~3.46
+                # so max (std-1)²/25 ≈ 0.24, comparable with GLoss ~0.4
+                var_loss = torch.mean((pred_std_per_dim - 1.0) ** 2) / 25.0
 
-                # Penalize deviation from target correlation
-                target = self.target_corr_matrix.to(self.device)
-                corr_loss = torch.mean((batch_corr - target) ** 2)
+                # Correlation loss: compare batch corr of pred_xstart vs target
+                corr_loss = var_loss
+                if self.target_corr_matrix is not None:
+                    pred_centered = pred_for_reg - pred_for_reg.mean(
+                        dim=0, keepdim=True
+                    )
+                    pred_norm = pred_centered / (pred_std_per_dim.unsqueeze(0) + 1e-8)
+                    batch_corr = torch.mm(pred_norm.t(), pred_norm) / (
+                        pred_for_reg.shape[0] - 1
+                    )
+                    target = self.target_corr_matrix.to(self.device)
+                    corr_loss = var_loss + torch.mean((batch_corr - target) ** 2)
 
         loss = loss_multi + loss_gauss + self.correlation_weight * corr_loss
         loss.backward()

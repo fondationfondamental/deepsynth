@@ -249,7 +249,7 @@ for run_idx in range(3):
             cond_cat_indices=cond_cat_indices,
             cond_cardinalities_aux=cond_cardinalities_aux,
             aux_weight=2.0,
-            out_prefix=f"vae_run{run_idx + 1}",
+            out_prefix=f"exp/vae_cat/vae_run{run_idx + 1}",
             batch_size=best_cfg["batch_size"],
             epochs=best_cfg["epochs"],
             z_dim=best_cfg["z_dim"],

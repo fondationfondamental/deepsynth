@@ -103,6 +103,7 @@ def encode_joint_latents(
     vae_cont_metrics="exp/vae_continue/AllSZ_run_metrics.csv",
     out_dir="exp/joint_latents",
     use_cross_attention=True,
+    no_normalize=False,
     hidden_dim=128,
     dropout=0.1,
     fusion_checkpoint=None,
@@ -178,26 +179,41 @@ def encode_joint_latents(
     print(f"  Cat/Ord  : {latents_cat_arr.shape}")
     print(f"  Continue : {latents_cont_arr.shape}")
 
-    # Step 4: Normalize latents for diffusion training
-    print("\n[4/5] Normalizing latents for diffusion")
-    cat_mean = latents_cat_arr.mean(axis=0)
-    cat_std = latents_cat_arr.std(axis=0)
-    cont_mean = latents_cont_arr.mean(axis=0)
-    cont_std = latents_cont_arr.std(axis=0)
+    # Step 4: Normalize latents for diffusion training (unless --no_normalize)
+    if no_normalize:
+        print("\n[4/5] Skipping normalization (using raw VAE latents)")
+        latents_cat_norm = latents_cat_arr
+        latents_cont_norm = latents_cont_arr
+        cat_mean = np.zeros_like(latents_cat_arr.mean(axis=0))
+        cat_std = np.ones_like(latents_cat_arr.std(axis=0))
+        cont_mean = np.zeros_like(latents_cont_arr.mean(axis=0))
+        cont_std = np.ones_like(latents_cont_arr.std(axis=0))
+        print(
+            f"  Cat  : mean={latents_cat_norm.mean():.4f}, std={latents_cat_norm.std():.4f}"
+        )
+        print(
+            f"  Cont : mean={latents_cont_norm.mean():.4f}, std={latents_cont_norm.std():.4f}"
+        )
+    else:
+        print("\n[4/5] Normalizing latents for diffusion")
+        cat_mean = latents_cat_arr.mean(axis=0)
+        cat_std = latents_cat_arr.std(axis=0)
+        cont_mean = latents_cont_arr.mean(axis=0)
+        cont_std = latents_cont_arr.std(axis=0)
 
-    # Avoid division by zero
-    cat_std = np.where(cat_std < 1e-8, 1.0, cat_std)
-    cont_std = np.where(cont_std < 1e-8, 1.0, cont_std)
+        # Avoid division by zero
+        cat_std = np.where(cat_std < 1e-8, 1.0, cat_std)
+        cont_std = np.where(cont_std < 1e-8, 1.0, cont_std)
 
-    latents_cat_norm = (latents_cat_arr - cat_mean) / cat_std
-    latents_cont_norm = (latents_cont_arr - cont_mean) / cont_std
+        latents_cat_norm = (latents_cat_arr - cat_mean) / cat_std
+        latents_cont_norm = (latents_cont_arr - cont_mean) / cont_std
 
-    print(
-        f"  Cat  : mean={latents_cat_norm.mean():.4f}, std={latents_cat_norm.std():.4f}"
-    )
-    print(
-        f"  Cont : mean={latents_cont_norm.mean():.4f}, std={latents_cont_norm.std():.4f}"
-    )
+        print(
+            f"  Cat  : mean={latents_cat_norm.mean():.4f}, std={latents_cat_norm.std():.4f}"
+        )
+        print(
+            f"  Cont : mean={latents_cont_norm.mean():.4f}, std={latents_cont_norm.std():.4f}"
+        )
 
     # Step 5: with or without fusion
     if use_cross_attention:
@@ -329,6 +345,11 @@ if __name__ == "__main__":
         help="Disable cross-attention (simple concatenation)",
     )
     parser.add_argument(
+        "--no_normalize",
+        action="store_true",
+        help="Skip per-dimension normalization (keep raw VAE latents)",
+    )
+    parser.add_argument(
         "--hidden_dim",
         type=int,
         default=128,
@@ -357,6 +378,7 @@ if __name__ == "__main__":
         vae_cont_metrics=args.vae_cont_metrics,
         out_dir=args.out_dir,
         use_cross_attention=args.use_cross_attention,
+        no_normalize=args.no_normalize,
         hidden_dim=args.hidden_dim,
         dropout=args.dropout,
         fusion_checkpoint=args.fusion_checkpoint,

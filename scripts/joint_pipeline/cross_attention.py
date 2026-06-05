@@ -12,6 +12,7 @@ Architecture:
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
 
 class LatentFusion(nn.Module):
@@ -44,31 +45,83 @@ class LatentFusion(nn.Module):
         z_cat_out = z_fused[:, : self.d_cat]
         z_cont_out = z_fused[:, self.d_cat :]
 
-        z_cat_enriched = self.norm_cat(z_cat + z_cat_out)
-        z_cont_enriched = self.norm_cont(z_cont + z_cont_out)
+        z_cat_enriched = z_cat + z_cat_out
+        z_cont_enriched = z_cont + z_cont_out
 
         return z_cat_enriched, z_cont_enriched
 
-    def compute_loss(self, z_cat, z_cont, z_cat_e, z_cont_e):
-        mse = nn.functional.mse_loss
+    def compute_loss(
+        self,
+        z_cat,
+        z_cont,
+        z_cat_e,
+        z_cont_e,
+        cat_model=None,
+        cont_model=None,
+        cat_denorm=None,
+        cont_denorm=None,
+    ):
+        B = z_cat.shape[0]
 
-        # 1. Prédiction croisée (signal principal)
-        loss_cross = mse(self.cat_predicts_cont(z_cat_e), z_cont) + mse(
-            self.cont_predicts_cat(z_cont_e), z_cat
-        )
+        # 1. Primary: keep enriched latents close to originals so frozen decoders
+        #    still receive inputs similar to their training distribution
+        loss_recon = F.mse_loss(z_cat_e, z_cat) + F.mse_loss(z_cont_e, z_cont)
 
-        # 2. Barlow Twins
-        N, D = z_cat_e.shape
-        z_a = (z_cat_e - z_cat_e.mean(0)) / (z_cat_e.std(0) + 1e-6)
-        z_b = (z_cont_e - z_cont_e.mean(0)) / (z_cont_e.std(0) + 1e-6)
-        # Matrice de corrélation croisée (D_cat × D_cont)
-        C = (z_a.T @ z_b) / N
-        loss_bt = (C.pow(2)).sum()  # tout → 0 sauf diag impossible ici, donc tout → 0
+        if cat_model is None or cont_model is None:
+            # Proxy fallback when decoders are not available
+            loss_proxy = F.mse_loss(
+                self.cat_predicts_cont(z_cat_e), z_cont
+            ) + F.mse_loss(self.cont_predicts_cat(z_cont_e), z_cat)
+            return loss_recon + 0.1 * loss_proxy
 
-        # 3. Reconstruction légère (régularisation)
-        loss_recon = mse(z_cat_e, z_cat) + mse(z_cont_e, z_cont)
+        # 2. Denormalize before decoding (VAE decoders expect original distribution)
+        z_cat_dec = z_cat_e
+        z_cont_dec = z_cont_e
+        if cat_denorm is not None:
+            mean, std = cat_denorm
+            z_cat_dec = z_cat_e * std + mean
+        if cont_denorm is not None:
+            mean, std = cont_denorm
+            z_cont_dec = z_cont_e * std + mean
 
-        return loss_cross + 0.01 * loss_bt + 0.05 * loss_recon
+        # 3. Decode enriched latents through frozen VAEs
+        # Continuous: z_cont_dec → num_mu  [B, n_num]
+        cont_out = cont_model.decode_from_latent(z_cont_dec)
+        x_cont = cont_out[0]  # num_mu
+
+        # Cat/Ord: z_cat_dec → soft expected values  [B, n_cat + n_ord]
+        cat_out = cat_model.decode_from_latent(z_cat_dec)
+        cat_logits = cat_out[2]  # list of [B, c+1] per categorical variable
+        ord_logits = cat_out[3]  # list of [B, c]   per ordinal variable
+
+        parts = []
+        for l in cat_logits:
+            if l.dim() < 2 or l.shape[1] == 0:
+                continue
+            # Expected class index (soft argmax)
+            idx = torch.arange(l.shape[1], dtype=l.dtype, device=l.device)
+            parts.append((F.softmax(l, dim=1) * idx).sum(1, keepdim=True))
+        for l in ord_logits:
+            if l.dim() < 2 or l.shape[1] == 0:
+                continue
+            # Expected rank = Σ P(Y > k) = Σ sigmoid(cumulative logits)
+            parts.append(torch.sigmoid(l).sum(1, keepdim=True))
+
+        if not parts:
+            return loss_recon
+
+        x_cat = torch.cat(parts, dim=1)  # [B, n_cat + n_ord]
+
+        # 4. Cross-correlation loss: maximize |Pearson(x_cat_i, x_cont_j)|
+        #    This directly optimises the cross-modal correlation structure that
+        #    the decoder pipeline needs to reproduce.
+        x_cat_n = (x_cat - x_cat.mean(0)) / (x_cat.std(0) + 1e-8)
+        x_cont_n = (x_cont - x_cont.mean(0)) / (x_cont.std(0) + 1e-8)
+
+        C = torch.mm(x_cat_n.T, x_cont_n) / B  # [n_cat+n_ord, n_cont]
+        loss_corr = -C.abs().mean()  # maximise absolute cross-correlation
+
+        return loss_recon + 0.15 * loss_corr
 
 
 CrossAttentionFusion = LatentFusion

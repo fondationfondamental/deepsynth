@@ -98,7 +98,7 @@ def get_best_checkpoint(metrics_csv):
 
 
 def encode_joint_latents(
-    data_csv="data/AllSZ_processed_test2.csv",
+    data_csv="data/AllSZ_processed_test3.csv",
     vae_cat_metrics="exp/vae_cat/AllSZ_run_metrics.csv",
     vae_cont_metrics="exp/vae_continue/AllSZ_run_metrics.csv",
     out_dir="exp/joint_latents",
@@ -228,14 +228,29 @@ def encode_joint_latents(
         # Instantiate the fusion module with the correct input dimensions
         d_cat = z_cat.shape[1]
         d_cont = z_cont.shape[1]
-        fusion = CrossAttentionFusion(
-            d_cat=d_cat, d_cont=d_cont, hidden_dim=hidden_dim, dropout=dropout
-        ).to(device)
 
-        # Load trained checkpoint if provided
+        # Load checkpoint first to recover architecture params saved during training
+        checkpoint = None
         if fusion_checkpoint and Path(fusion_checkpoint).exists():
             print(f"  Loading trained fusion from {fusion_checkpoint}")
             checkpoint = torch.load(fusion_checkpoint, map_location=device)
+
+        ckpt_hidden_dim = (checkpoint or {}).get("hidden_dim", hidden_dim)
+        ckpt_d_tok      = (checkpoint or {}).get("d_tok",       None)
+        ckpt_n_cat      = (checkpoint or {}).get("n_cat_features", None)
+        ckpt_n_cont     = (checkpoint or {}).get("n_cont_features", None)
+
+        fusion = CrossAttentionFusion(
+            d_cat=d_cat,
+            d_cont=d_cont,
+            hidden_dim=ckpt_hidden_dim,
+            dropout=dropout,
+            n_cat_features=ckpt_n_cat,
+            n_cont_features=ckpt_n_cont,
+            d_tok=ckpt_d_tok,
+        ).to(device)
+
+        if checkpoint is not None:
             fusion.load_state_dict(checkpoint["fusion_state_dict"])
             print(
                 f"  Loaded checkpoint (trained for {checkpoint.get('epochs_trained', 'unknown')} epochs)"
@@ -315,7 +330,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--data_csv",
-        default="data/AllSZ_processed_test2.csv",
+        default="data/AllSZ_processed_test3.csv",
         help="Path to preprocessed data CSV",
     )
     parser.add_argument(

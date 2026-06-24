@@ -1,4 +1,4 @@
-"""scripts/vae/phased_search.py
+"""scripts/vae_cat/phased_search.py
 
 Phased hyperparameter search for TabVAE.
 
@@ -146,7 +146,7 @@ def load_dataset(csv_path):
     cat_cardinalities = get_cardinalities(X_cat)
     ord_cardinalities = get_cardinalities(X_ord)
 
-    return X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalities
+    return X_cat, X_ord, cat_cardinalities, ord_cardinalities
 
 
 # ---------------------------------------------------------------------------
@@ -156,7 +156,6 @@ def load_dataset(csv_path):
 
 def evaluate_model(
     model,
-    X_num,
     X_cat,
     X_ord,
     cat_cardinalities,
@@ -164,6 +163,8 @@ def evaluate_model(
     batch_size,
     target_kld,
     device,
+    # X_num kept for backward-compat call sites; always ignored
+    X_num=None,
 ):
     """Evaluate a trained TabVAE and return a composite quality score.
 
@@ -183,7 +184,6 @@ def evaluate_model(
 
     Args:
         model (nn.Module)              : Trained TabVAE.
-        X_num (np.ndarray | None)      : Numeric data (N, n_num).
         X_cat (np.ndarray)             : Categorical data (N, n_cat).
         X_ord (np.ndarray)             : Ordinal data (N, n_ord).
         cat_cardinalities (list[int])  : Classes per categorical column.
@@ -196,7 +196,7 @@ def evaluate_model(
         dict[str, float]: Keys: val_elbo, kld_mean, latent_var, latent_indep,
                           dead_dims, score.
     """
-    full_ds = TabularDataset(X_num, X_cat, X_ord)
+    full_ds = TabularDataset(None, X_cat, X_ord)
     val_size = int(len(full_ds) * 0.2)
     train_size = len(full_ds) - val_size
     _, val_ds = random_split(full_ds, [train_size, val_size])
@@ -212,13 +212,11 @@ def evaluate_model(
 
     with torch.no_grad():
         for x_num, x_cat, x_ord, mask_num, mask_cat, mask_ord in val_dl:
-            x_num = x_num.to(device)
             x_cat = x_cat.to(device)
             x_ord = x_ord.to(device)
-            mask_num = mask_num.to(device)
             mask_cat = mask_cat.to(device)
             mask_ord = mask_ord.to(device)
-            bs = x_num.shape[0]
+            bs = x_cat.shape[0]
 
             (
                 num_out,
@@ -232,7 +230,7 @@ def evaluate_model(
             ) = model(x_num, x_cat, x_ord, mask_num, mask_cat, mask_ord)
 
             # β=1 gives the standard ELBO for a fair cross-config comparison
-            loss, _, _, _, _, _ = vae_loss(
+            loss, _, _, _, _, _, _ = vae_loss(
                 num_out,
                 cat_logits,
                 ord_logits,
@@ -321,13 +319,14 @@ def _set_seed(seed):
 
 
 def train_and_eval(
-    cfg, X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalities, device, seed=None
+    cfg, X_cat, X_ord, cat_cardinalities, ord_cardinalities, device, seed=None,
+    # X_num kept for backward-compat call sites; always ignored
+    X_num=None,
 ):
     """Train a TabVAE with the given config, then evaluate it.
 
     Args:
         cfg (SearchConfig)             : Hyperparameter configuration.
-        X_num (np.ndarray | None)      : Numeric data (N, n_num).
         X_cat (np.ndarray)             : Categorical data (N, n_cat).
         X_ord (np.ndarray)             : Ordinal data (N, n_ord).
         cat_cardinalities (list[int])  : Classes per categorical column.
@@ -365,7 +364,6 @@ def train_and_eval(
 
     try:
         model = train_vae(
-            X_num=X_num,
             X_cat=X_cat,
             X_ord=X_ord,
             cat_cardinalities=cat_cardinalities,
@@ -404,7 +402,6 @@ def train_and_eval(
 
     metrics = evaluate_model(
         model,
-        X_num,
         X_cat,
         X_ord,
         cat_cardinalities,
@@ -492,13 +489,14 @@ def get_config_key(cfg):
 def run_phase(
     label,
     configs,
-    X_num,
     X_cat,
     X_ord,
     cat_cardinalities,
     ord_cardinalities,
     device,
     n_runs=1,
+    # X_num kept for backward-compat call sites; always ignored
+    X_num=None,
 ):
     """Run one search phase: train + evaluate every config, aggregate runs.
 
@@ -513,7 +511,6 @@ def run_phase(
     Args:
         label (str)                    : Phase identifier ("phase1", …).
         configs (list[SearchConfig])   : Configurations to evaluate.
-        X_num (np.ndarray | None)      : Numeric data (N, n_num).
         X_cat (np.ndarray)             : Categorical data (N, n_cat).
         X_ord (np.ndarray)             : Ordinal data (N, n_ord).
         cat_cardinalities (list[int])  : Classes per categorical column.
@@ -550,7 +547,6 @@ def run_phase(
         for run_idx in range(n_runs):
             metrics = train_and_eval(
                 cfg,
-                X_num,
                 X_cat,
                 X_ord,
                 cat_cardinalities,
@@ -615,7 +611,7 @@ def main():
     parser.add_argument(
         "--processed_csv",
         type=str,
-        default="AllSZ_processed_test2.csv",
+        default="AllSZ_processed_test3.csv",
         help="Path to processed CSV file",
     )
     parser.add_argument(
@@ -639,7 +635,7 @@ def main():
     args = parser.parse_args()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalities = load_dataset(
+    X_cat, X_ord, cat_cardinalities, ord_cardinalities = load_dataset(
         args.processed_csv
     )
 
@@ -663,7 +659,6 @@ def main():
         phase1_results = run_phase(
             "phase1",
             phase1_configs,
-            X_num,
             X_cat,
             X_ord,
             cat_cardinalities,
@@ -697,7 +692,6 @@ def main():
         phase2_results = run_phase(
             "phase2",
             phase2_configs,
-            X_num,
             X_cat,
             X_ord,
             cat_cardinalities,
@@ -739,7 +733,6 @@ def main():
         phase3_results = run_phase(
             "phase3",
             phase3_configs,
-            X_num,
             X_cat,
             X_ord,
             cat_cardinalities,
@@ -785,7 +778,6 @@ def main():
         phase4_results = run_phase(
             "phase4",
             phase4_configs,
-            X_num,
             X_cat,
             X_ord,
             cat_cardinalities,

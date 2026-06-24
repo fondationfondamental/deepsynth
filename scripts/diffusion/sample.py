@@ -93,6 +93,21 @@ def _multicond_postprocess(
     legacy first-column-y manipulation (no scalar y to extract here) and
     saves the multi-dim conditioning matrix verbatim as `y_train.npy`.
     """
+    # Moment-matching normalization: generated latents have inflated std due to DDPM
+    # reverse-chain variance drift. Rescale each dimension to match training distribution.
+    ref_path = os.path.join(real_data_path, "X_num_train.npy")
+    if os.path.exists(ref_path):
+        X_ref = np.load(ref_path)
+        ref_mean = X_ref.mean(axis=0)
+        ref_std = X_ref.std(axis=0)
+        gen_mean = X_gen.mean(axis=0)
+        gen_std = X_gen.std(axis=0)
+        X_gen = (X_gen - gen_mean) / (gen_std + 1e-8) * ref_std + ref_mean
+        print(
+            f"[INFO] Latent moment-matching: gen std {gen_std.mean():.3f} → {X_gen.std():.3f}"
+            f"  (target {ref_std.mean():.3f})"
+        )
+
     # Optional correlation restoration on raw normalized latents.
     if correlation_restore and original_latents_path is not None:
         original_latents = np.load(original_latents_path)
@@ -182,6 +197,7 @@ def sample(
     model_path=None,
     num_timesteps=1000,
     gaussian_loss_type="mse",
+    gaussian_parametrization="eps",
     scheduler="cosine",
     T_dict=None,
     num_numerical_features=0,
@@ -218,7 +234,8 @@ def sample(
     Returns:
         None.
     """
-    zero.improve_reproducibility(seed)
+    torch.manual_seed(seed)
+    np.random.seed(seed)
 
     T = lib.Transformations(**T_dict)
     D = make_dataset(
@@ -252,6 +269,7 @@ def sample(
         denoise_fn=model,
         num_timesteps=num_timesteps,
         gaussian_loss_type=gaussian_loss_type,
+        gaussian_parametrization=gaussian_parametrization,
         scheduler=scheduler,
         device=device,
     )
@@ -343,18 +361,6 @@ def sample(
 
     X_gen = np.clip(X_gen, clip_low, clip_high)
 
-    # Correlation restoration post-processing
-    if correlation_restore and original_latents_path is not None:
-        print("[INFO] Applying correlation restoration...")
-        original_latents = np.load(original_latents_path)
-        if original_latents.shape == X_gen.shape:
-            X_gen = restore_correlations_gaussian_ot(X_gen, original_latents)
-            print("[INFO] Correlation restoration applied")
-        else:
-            print(
-                f"[WARN] Shape mismatch: original {original_latents.shape} vs generated {X_gen.shape}, skipping restoration"
-            )
-
     stats_path = os.path.join(parent_dir, "latent_stats.npz")
 
     # Check if we have hybrid latent+continuous data
@@ -405,6 +411,18 @@ def sample(
         print(
             "[WARNING] latent_stats.npz not found; keeping normalized latents after clipping."
         )
+
+    # Correlation restoration — après dénormalisation, sur les latents bruts
+    if correlation_restore and original_latents_path is not None:
+        print("[INFO] Applying correlation restoration...")
+        original_latents = np.load(original_latents_path)
+        if original_latents.shape == X_gen.shape:
+            X_gen = restore_correlations_gaussian_ot(X_gen, original_latents)
+            print("[INFO] Correlation restoration applied")
+        else:
+            print(
+                f"[WARN] Shape mismatch: original {original_latents.shape} vs generated {X_gen.shape}, skipping restoration"
+            )
 
     ###
     # X_num_unnorm = X_gen[:, :num_numerical_features]

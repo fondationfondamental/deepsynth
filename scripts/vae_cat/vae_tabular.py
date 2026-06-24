@@ -1,18 +1,25 @@
-"""scripts/vae/vae_tabular.py
+"""scripts/vae_cat/vae_tabular.py
 
-VAE for mixed-type tabular data (numeric, categorical, ordinal) -> can handle missing values.
+VAE for categorical and ordinal tabular data with missing-value support.
+
+Encodes each patient's categorical and ordinal features into a continuous
+latent vector z, then reconstructs the original columns via per-feature
+output heads. Numeric features are not handled here; see vae_continue for
+the continuous-variable VAE.
 
 Pipeline:
-    processed data → TabularDataset → TabVAE (encode → sample → decode) → latents.npy
+    processed CSV  →  TabularDataset
+                   →  TabVAE (encode → reparameterize → decode)
+                   →  train_vae() with adaptive β via PI controller
+                   →  encode_dataset_and_save() → latents.npy
 
 Module structure:
-    1. TransformerBlock      – self-attention encoder block used inside TabVAE
-    2. TabularDataset        – PyTorch Dataset wrapping the three input arrays
+    1. ResidualMLP           – encoder backbone (projection + N residual FFN blocks)
+    2. TabularDataset        – PyTorch Dataset wrapping cat / ord arrays
     3. TabVAE                – full VAE model (encode / reparameterize / decode)
-    4. Loss functions        – vae_loss() and ordinal_loss()
+    4. Loss functions        – ordinal_loss(), ssim_correlation_loss(), vae_loss()
     5. Training pipeline     – train_vae()
     6. Inference helper      – encode_dataset_and_save()
-
 """
 
 import numpy as np
@@ -27,30 +34,36 @@ from torch.utils.data import Dataset, DataLoader, random_split
 # ---------------------------------------------------------------------------
 
 
-class TransformerBlock(nn.Module):
-    """Transformer block for encoding tabular data.
+class ResidualMLP(nn.Module):
+    """Encoder backbone: optional input projection + N residual FFN blocks.
+
     Args:
-        d_model (int): Dimension of the model.
-        nhead (int): Number of parallel attention heads.
-        num_layers (int): Number of transformer layers.
-        dropout (float): Dropout probability applied inside each layer.
+        hidden_dim: width of all internal layers.
+        n_layers: number of residual blocks.
+        in_dim: if provided, a Linear(in_dim → hidden_dim) is prepended.
+        dropout: dropout inside each FFN block.
     """
 
-    def __init__(self, d_model=128, nhead=8, num_layers=2, dropout=0.1):
+    def __init__(self, hidden_dim=128, n_layers=2, in_dim=None, dropout=0.1):
         super().__init__()
-
-        encoder_layer = nn.TransformerEncoderLayer(
-            d_model=d_model,
-            nhead=nhead,
-            dim_feedforward=d_model * 4,
-            dropout=dropout,
-            batch_first=True,
-        )
-
-        self.encoder = nn.TransformerEncoder(encoder_layer, num_layers)
+        self.proj = nn.Linear(in_dim, hidden_dim) if in_dim is not None else None
+        self.blocks = nn.ModuleList([
+            nn.Sequential(
+                nn.LayerNorm(hidden_dim),
+                nn.Linear(hidden_dim, hidden_dim * 4),
+                nn.GELU(),
+                nn.Dropout(dropout),
+                nn.Linear(hidden_dim * 4, hidden_dim),
+            )
+            for _ in range(n_layers)
+        ])
 
     def forward(self, x):
-        return self.encoder(x)
+        if self.proj is not None:
+            x = self.proj(x)
+        for block in self.blocks:
+            x = x + block(x)
+        return x
 
 
 # ---------------------------------------------------------------------------
@@ -180,7 +193,7 @@ class TabularDataset(Dataset):
 
 
 class TabVAE(nn.Module):
-    """Variational Autoencoder for mixed-type tabular data.
+    """Variational Autoencoder for categorical and ordinal tabular data.
 
     Architecture Overview:
 
@@ -188,23 +201,20 @@ class TabVAE(nn.Module):
     -------
     Each feature modality is independently projected to a common token
     dimension (hidden_dim):
-      - Numeric  : (value, mask) → Linear(2, hidden_dim)
       - Cat/Ord  : Embedding(c+1) + mask → Linear(emb_dim+1, hidden_dim)
 
-    All tokens are concatenated, passed through two FC layers, then through
-    a TransformerBlock (to capture feature interactions).  The result is
-    projected to μ and log σ² via two separate linear heads.
+    All tokens are concatenated and passed through a ResidualMLP encoder
+    (two residual FFN blocks with LayerNorm).  The result is projected to
+    μ and log σ² via two separate linear heads.
 
     Decoder
     -------
-    z (sampled from q(z|x)) is concatenated with the numeric presence mask
-    and passed through two FC layers.  Separate output heads reconstruct:
-      - Numeric  : MSE-optimised scalar per feature
+    z (sampled from q(z|x)) is passed through two FC layers.  Separate
+    output heads reconstruct:
       - Cat/Ord  : Logits over categories (cross-entropy / ordinal BCE)
       - Masks    : Binary logits predicting which values were observed
 
     Args:
-        n_num (int): Number of numeric features.
         cat_cardinalities (list[int]): Number of categories per cat feature.
         ord_cardinalities (list[int] | None): Number of levels per ord feature.
         emb_dim (int): Base embedding size (capped at 50).
@@ -215,7 +225,6 @@ class TabVAE(nn.Module):
 
     def __init__(
         self,
-        n_num,
         cat_cardinalities,
         ord_cardinalities=None,
         emb_dim=3,
@@ -224,31 +233,29 @@ class TabVAE(nn.Module):
         nhead=8,
         aux_cond_indices=None,
         aux_cond_cardinalities=None,
+        # n_num kept for backward-compat call sites; always treated as 0
+        n_num=0,
     ):
         """
         Architecture Overview:
 
         1. Input Processing:
-            - Numeric: Linear projection from (value + mask) to hidden_dim
             - Categorical: Embedding + mask → projection to hidden_dim
             - Ordinal: Embedding + mask → projection to hidden_dim
 
         2. Encoder Pipeline:
             - Concatenate all processed features
-            - FC layers (enc_in → hidden_dim → hidden_dim)
-            - Transformer encoder for feature interactions
+            - ResidualMLP (in_dim → hidden_dim → 2 residual FFN blocks)
             - Split into μ (mean) and logvar (log-variance) for latent space
 
         3. Decoder Pipeline:
-            - FC layers from (z + numeric_mask) to hidden_dim
+            - FC layers from z to hidden_dim
             - Multi-head reconstruction:
-                * Numeric: MSE reconstruction
                 * Categorical: Cross-Entropy per variable
                 * Ordinal: Cumulative probability loss per variable
                 * Masks: Binary Cross-Entropy for missing value prediction
 
         Args:
-            n_num (int): Number of numeric features
             cat_cardinalities (list[int]): Cardinalities for categorical features
             ord_cardinalities (list[int] | None): Cardinalities for ordinal features
             emb_dim (int): Embedding dimension (capped at 50 for efficiency)
@@ -257,7 +264,6 @@ class TabVAE(nn.Module):
             nhead (int): Number of attention heads in transformer
         """
         super().__init__()
-        self.n_num = n_num
         self.cat_cardinalities = cat_cardinalities
         self.n_cat = len(cat_cardinalities)
 
@@ -287,7 +293,6 @@ class TabVAE(nn.Module):
 
         # Per-feature token projections (→ hidden_dim)
 
-        self.num_token = nn.Linear(2, hidden_dim)
         self.cat_token_proj = nn.ModuleList(
             [nn.Linear(e.embedding_dim + 1, hidden_dim) for e in self.embs]
         )
@@ -298,29 +303,19 @@ class TabVAE(nn.Module):
         # Encoder: flat concat → FC → Transformer → μ / logvar
 
         enc_in = (
-            n_num * 2  # value + mask
-            + sum(e.embedding_dim for e in self.embs)  # cat embeddings
+            sum(e.embedding_dim for e in self.embs)  # cat embeddings
             + self.n_cat  # cat masks
             + sum(e.embedding_dim for e in self.ord_embs)  # ord embeddings
             + self.n_ord  # ord masks
         )
 
-        self.enc = nn.Sequential(
-            nn.Linear(enc_in, hidden_dim),
-            nn.ReLU(),
-            nn.Linear(hidden_dim, hidden_dim),
-            nn.ReLU(),
-        )
-
-        self.transformer = TransformerBlock(
-            d_model=hidden_dim, nhead=nhead, num_layers=2
-        )
+        self.enc = ResidualMLP(hidden_dim=hidden_dim, n_layers=2, in_dim=enc_in)
 
         self.fc_mu = nn.Linear(hidden_dim, z_dim)
         self.fc_logvar = nn.Linear(hidden_dim, z_dim)
 
-        # Decoder: z + mask_num → FC → output heads
-        dec_in = z_dim + self.n_num
+        # Decoder: z → FC → output heads
+        dec_in = z_dim
         self.dec_fc = nn.Sequential(
             nn.Linear(dec_in, hidden_dim),
             nn.ReLU(),
@@ -329,9 +324,6 @@ class TabVAE(nn.Module):
         )
 
         # Reconstruction heads
-        self.dec_num = nn.Sequential(
-            nn.Linear(hidden_dim, hidden_dim), nn.ReLU(), nn.Linear(hidden_dim, n_num)
-        )
         self.dec_cat = nn.ModuleList(
             [nn.Linear(hidden_dim, c + 1) for c in cat_cardinalities]
         )
@@ -341,7 +333,6 @@ class TabVAE(nn.Module):
         )
 
         # Missing-value mask prediction heads (one logit per feature)
-        self.dec_mask_num = nn.Sequential(nn.ReLU(), nn.Linear(hidden_dim, n_num))
         self.dec_mask_cat = nn.ModuleList(
             [nn.Linear(hidden_dim, 1) for _ in cat_cardinalities]
         )
@@ -351,17 +342,17 @@ class TabVAE(nn.Module):
 
     # Encoder
     def encode(self, x_num, x_cat, x_ord, mask_num, mask_cat, mask_ord):
-        """Encode mixed-type inputs to latent distribution parameters (μ, logvar).
+        """Encode categorical/ordinal inputs to latent distribution parameters (μ, logvar).
 
         Missing values are replaced by a dedicated sentinel embedding/token so
         the encoder always receives a valid input, while the mask tensors tell
         the model which values were actually observed.
 
         Args:
-            x_num (torch.Tensor): Numeric values (B, n_num).
+            x_num: Unused (kept for API compatibility); pass empty tensor or None.
             x_cat (torch.Tensor): Categorical codes (B, n_cat); -1 = missing.
             x_ord (torch.Tensor): Ordinal codes (B, n_ord);    -1 = missing.
-            mask_num (torch.Tensor): Numeric presence mask (B, n_num).
+            mask_num: Unused (kept for API compatibility).
             mask_cat (torch.Tensor): Categorical presence mask (B, n_cat).
             mask_ord (torch.Tensor): Ordinal presence mask (B, n_ord).
 
@@ -371,11 +362,6 @@ class TabVAE(nn.Module):
                 - logvar : Log-variance of q(z|x) (B, z_dim).
         """
         parts = []
-
-        # Numeric: concatenate values and their mask
-        if self.n_num > 0:
-            parts.append(x_num)
-            parts.append(mask_num)
 
         if self.n_cat > 0:
             # Replace missing indices (-1) with the sentinel embedding index c
@@ -415,9 +401,6 @@ class TabVAE(nn.Module):
         # Combine all parts and pass through encoder
         x = torch.cat(parts, dim=1)
         h = self.enc(x)
-        h = h.unsqueeze(1)
-        h = self.transformer(h)
-        h = h.squeeze(1)
         return self.fc_mu(h), self.fc_logvar(h)
 
     # Reparameterization
@@ -463,57 +446,36 @@ class TabVAE(nn.Module):
                 total += F.cross_entropy(logits[valid], targets[valid])
         return total / max(self.n_aux_cond, 1)
 
-    # Decoder helpers
-    def _prepare_dec_input(self, z, mask_num):
-        """Concatenate z with the numeric presence mask before decoding.
-
-        Providing the mask lets the decoder know which numeric values were
-        observed, giving it extra context when reconstructing missing entries.
-
-        Args:
-            z (torch.Tensor): Latent vectors (B, z_dim).
-            mask_num (torch.Tensor | None): Numeric mask (B, n_num).
-
-        Returns:
-            torch.Tensor: Decoder input (B, z_dim + n_num).
-        """
-        if self.n_num > 0:
-            if mask_num is None:
-                mask_num = torch.zeros((z.size(0), self.n_num), device=z.device)
-            return torch.cat([z, mask_num], dim=1)
-        return z
-
     def decode_from_latent(self, z, mask_num=None):
         """Decode a batch of latent vectors.
 
+        mask_num is accepted for API compatibility but ignored (n_num is always 0).
+
         Args:
             z (torch.Tensor): Latent vectors (B, z_dim).
-            mask_num (torch.Tensor | None): Numeric presence mask (B, n_num).
+            mask_num: Unused; kept so external callers need not change their signatures.
 
         Returns:
             tuple:
-                - num_out          : Numeric reconstructions (B, n_num).
+                - num_out          : Empty tensor (B, 0) — no numeric features.
                 - cat_logits       : List of categorical logit tensors [(B, cᵢ+1)].
                 - ord_out          : List of ordinal logit tensors [(B, oᵢ+1)].
-                - num_mask_logits  : Numeric mask logits (B, n_num).
+                - num_mask_logits  : Empty tensor (B, 0) — no numeric masks.
                 - cat_mask_logits  : List of cat mask logits [(B, 1)].
                 - ord_mask_logits  : List of ord mask logits [(B, 1)].
         """
-        dec_in = self._prepare_dec_input(z, mask_num)
-        h = self.dec_fc(dec_in)
-        num_out = self.dec_num(h)
+        B = z.shape[0]
+        h = self.dec_fc(z)
         cat_logits = [head(h) for head in self.dec_cat]
         ord_out = [head(h) for head in self.dec_ord]
-
-        num_mask_logits = self.dec_mask_num(h)
         cat_mask_logits = [head(h) for head in self.dec_mask_cat]
         ord_mask_logits = [head(h) for head in self.dec_mask_ord]
 
         return (
-            num_out,
+            torch.empty(B, 0, device=z.device),
             cat_logits,
             ord_out,
-            num_mask_logits,
+            torch.empty(B, 0, device=z.device),
             cat_mask_logits,
             ord_mask_logits,
         )
@@ -522,36 +484,38 @@ class TabVAE(nn.Module):
     def forward(self, x_num, x_cat, x_ord, mask_num, mask_cat, mask_ord):
         """Run the complete VAE pipeline: encode → sample → decode.
 
+        x_num and mask_num are accepted for API compatibility but ignored.
+
         Args:
-            x_num (torch.Tensor): Numeric values (B, n_num).
+            x_num: Unused (kept for API compatibility).
             x_cat (torch.Tensor): Categorical codes (B, n_cat); -1 = missing.
             x_ord (torch.Tensor): Ordinal codes (B, n_ord);    -1 = missing.
-            mask_num (torch.Tensor): Numeric presence mask (B, n_num).
+            mask_num: Unused (kept for API compatibility).
             mask_cat (torch.Tensor): Categorical presence mask (B, n_cat).
             mask_ord (torch.Tensor): Ordinal presence mask (B, n_ord).
 
         Returns:
             tuple: All decoder outputs plus the latent distribution parameters:
-                num_out, cat_logits, ord_out,
-                num_mask_logits, cat_mask_logits, ord_mask_logits,
+                num_out (empty), cat_logits, ord_out,
+                num_mask_logits (empty), cat_mask_logits, ord_mask_logits,
                 mu, logvar
         """
-
+        B = x_cat.shape[0]
         mu, logvar = self.encode(x_num, x_cat, x_ord, mask_num, mask_cat, mask_ord)
         z = self.reparameterize(mu, logvar)
         (
-            num_out,
+            _,
             cat_logits,
             ord_out,
-            num_mask_logits,
+            _,
             cat_mask_logits,
             ord_mask_logits,
-        ) = self.decode_from_latent(z, mask_num)
+        ) = self.decode_from_latent(z)
         return (
-            num_out,
+            torch.empty(B, 0, device=x_cat.device),
             cat_logits,
             ord_out,
-            num_mask_logits,
+            torch.empty(B, 0, device=x_cat.device),
             cat_mask_logits,
             ord_mask_logits,
             mu,
@@ -602,6 +566,165 @@ def ordinal_loss(logits, targets, mask):
     return loss.sum() / (mask.sum() + 1e-8)
 
 
+# ---------------------------------------------------------------------------
+# 4b. SSIM correlation loss helpers
+# ---------------------------------------------------------------------------
+
+
+def _gaussian_kernel_2d(size: int, sigma: float, device) -> torch.Tensor:
+    """Build a 2-D Gaussian kernel of shape [1, 1, size, size] for SSIM convolution."""
+    coords = torch.arange(size, dtype=torch.float32, device=device) - size // 2
+    g = torch.exp(-(coords ** 2) / (2 * sigma ** 2))
+    g = g / g.sum()
+    kernel = g.unsqueeze(0) * g.unsqueeze(1)           # [size, size]
+    return kernel.unsqueeze(0).unsqueeze(0)             # [1, 1, size, size]
+
+
+def _ssim_2d(A: torch.Tensor, B: torch.Tensor, kernel: torch.Tensor,
+             c1: float = 1e-4, c2: float = 9e-4) -> torch.Tensor:
+    """Compute SSIM between two [F, F] matrices using a sliding Gaussian convolution."""
+    pad = kernel.shape[-1] // 2
+    A = A.unsqueeze(0).unsqueeze(0)
+    B = B.unsqueeze(0).unsqueeze(0)
+    mu_A  = F.conv2d(A,   kernel, padding=pad)
+    mu_B  = F.conv2d(B,   kernel, padding=pad)
+    sig_A = F.conv2d(A*A, kernel, padding=pad) - mu_A ** 2
+    sig_B = F.conv2d(B*B, kernel, padding=pad) - mu_B ** 2
+    sig_AB= F.conv2d(A*B, kernel, padding=pad) - mu_A * mu_B
+    num = (2 * mu_A * mu_B + c1) * (2 * sig_AB + c2)
+    den = (mu_A ** 2 + mu_B ** 2 + c1) * (sig_A + sig_B + c2)
+    return (num / den).mean()
+
+
+def _logits_to_expected(cat_logits, ord_logits) -> torch.Tensor | None:
+    """Convert cat/ord logits to continuous expected values of shape [B, F]."""
+    parts = []
+    for l in cat_logits:
+        if l.shape[1] == 0:
+            continue
+        idx = torch.arange(l.shape[1], dtype=l.dtype, device=l.device)
+        parts.append((F.softmax(l, dim=1) * idx).sum(1, keepdim=True))
+    for l in ord_logits:
+        if l.shape[1] == 0:
+            continue
+        parts.append(torch.sigmoid(l).sum(1, keepdim=True))
+    return torch.cat(parts, dim=1) if parts else None
+
+
+def _block_corr_loss(C_real: torch.Tensor, C_hat: torch.Tensor,
+                     groups: list[list[int]]) -> torch.Tensor:
+    """L1 on mean off-diagonal correlations per questionnaire block.
+
+    For each feature group (one questionnaire), compares the reconstructed
+    vs. real mean off-diagonal correlation. Measures whether the intra-
+    questionnaire correlation ratio is preserved.
+    """
+    device = C_real.device
+    losses = []
+    for idx in groups:
+        if len(idx) < 2:
+            continue
+        t = torch.tensor(idx, dtype=torch.long, device=device)
+        block_real = C_real[t][:, t]
+        block_hat  = C_hat[t][:, t]
+        off = 1.0 - torch.eye(len(idx), device=device)
+        l = (off * (block_hat - block_real).abs()).sum() / (off.sum() + 1e-8)
+        losses.append(l)
+    if not losses:
+        return torch.tensor(0.0, device=device)
+    return torch.stack(losses).mean()
+
+
+def ssim_correlation_loss(
+    cat_logits,
+    ord_logits,
+    x_cat: torch.Tensor,
+    x_ord: torch.Tensor,
+    questionnaire_groups=None,
+    mask_threshold: float = 0.3,
+    alpha: float = 0.5,
+    min_batch: int = 20,
+) -> torch.Tensor:
+    """Loss SSIM sur la matrice de corrélation cat/ord.
+
+    Étapes :
+      1. Convertit les logits en valeurs continues (valeur espérée).
+      2. Calcule la matrice de Pearson reconstruite C_hat et réelle C_real.
+      3. Masque binaire sur les régions où |C_real| > threshold → focalise
+         le gradient sur les paires vraiment corrélées.
+      4. L1 masqué + 1 − SSIM sur les régions masquées.
+      5. (optionnel) L1 sur les corrélations moyennes par bloc questionnaire
+         via convolution → ratio inter-questionnaire.
+
+    Args:
+        cat_logits       : liste de Tensors [B, cᵢ+1] (logits catégoriels).
+        ord_logits       : liste de Tensors [B, oᵢ] (logits ordinaux).
+        x_cat            : codes catégoriels réels [B, n_cat].
+        x_ord            : codes ordinaux réels [B, n_ord].
+        questionnaire_groups : liste de listes d'indices (features par questionnaire).
+        mask_threshold   : seuil |r| pour le masque binaire (défaut 0.3).
+        alpha            : poids L1 vs SSIM  (défaut 0.5).
+        min_batch        : taille minimale de batch pour activer la loss.
+
+    Returns:
+        Scalar tensor (0.0 si pas assez de features ou de samples).
+    """
+    device = x_cat.device if x_cat.numel() > 0 else x_ord.device
+    B = x_cat.shape[0] if x_cat.numel() > 0 else x_ord.shape[0]
+
+    if B < min_batch:
+        return torch.tensor(0.0, device=device)
+
+    # --- Valeurs décodées continues [B, F] ---
+    x_hat = _logits_to_expected(cat_logits, ord_logits)
+    if x_hat is None or x_hat.shape[1] < 2:
+        return torch.tensor(0.0, device=device)
+
+    # --- Valeurs réelles continues [B, F] (codes as float) ---
+    real_parts = []
+    if x_cat.numel() > 0:
+        real_parts.append(x_cat.float())
+    if x_ord.numel() > 0:
+        real_parts.append(x_ord.float())
+    x_real = torch.cat(real_parts, dim=1)
+
+    # --- Normalisation par feature ---
+    def _norm(x):
+        return (x - x.mean(0)) / (x.std(0) + 1e-8)
+
+    C_hat  = _norm(x_hat).T  @ _norm(x_hat)  / B   # [F, F]
+    C_real = _norm(x_real).T @ _norm(x_real) / B    # [F, F]
+
+    # --- Masque binaire sur les régions corrélées ---
+    mask = (C_real.abs() > mask_threshold).float()
+    if mask.sum() < 4:
+        return torch.tensor(0.0, device=device)
+
+    # --- L1 masqué ---
+    n_active = mask.sum() + 1e-8
+    l1 = (mask * (C_hat - C_real).abs()).sum() / n_active
+
+    # --- SSIM sur matrices masquées ---
+    F_size = C_real.shape[0]
+    k_size = min(7, F_size if F_size % 2 == 1 else F_size - 1)
+    kernel = _gaussian_kernel_2d(k_size, sigma=1.5, device=device)
+    ssim_val  = _ssim_2d(C_real * mask, C_hat * mask, kernel)
+    ssim_loss = 1.0 - ssim_val.clamp(-1, 1)
+
+    loss = alpha * l1 + (1.0 - alpha) * ssim_loss
+
+    # --- Ratio inter-questionnaire via convolution par blocs ---
+    if questionnaire_groups is not None:
+        loss = loss + 0.1 * _block_corr_loss(C_real, C_hat, questionnaire_groups)
+
+    return loss
+
+
+# ---------------------------------------------------------------------------
+# 4c. VAE loss
+# ---------------------------------------------------------------------------
+
+
 def vae_loss(
     num_out,
     cat_logits,
@@ -621,34 +744,38 @@ def vae_loss(
     ord_cardinalities,
     beta=1.0,
     mask_weight=0.5,
+    corr_ssim_weight=0.0,
+    questionnaire_groups=None,
 ):
-    """Compute the total VAE loss for a mixed-type tabular batch.
+    """Compute the total VAE loss for a categorical/ordinal tabular batch.
 
     The loss is:
-        L = rec_num + rec_cat + rec_ord + β·KLD + mask_weight·mask_loss
+        L = rec_cat + rec_ord + β·KLD + mask_weight·mask_loss
 
     where:
-      - rec_num   : Masked MSE over numeric features.
       - rec_cat   : Masked cross-entropy per categorical feature, averaged.
       - rec_ord   : Masked cumulative-BCE per ordinal feature, averaged.
       - KLD       : KL divergence  −½ Σ(1 + logvar - μ² - e^logvar).
-      - mask_loss : BCE predicting which values were observed (numeric,
-                    categorical, ordinal), averaged per group.
+      - mask_loss : BCE predicting which values were observed
+                    (categorical, ordinal), averaged per group.
 
     Missing values (mask == 0) are excluded from reconstruction terms so
     the model is not penalised for imputing unobserved data.
 
+    num_out, num_mask_logits, x_num, mask_num are accepted for API
+    compatibility with external callers but are ignored here (n_num == 0).
+
     Args:
-        num_out (torch.Tensor)         : Numeric reconstructions (B, n_num).
+        num_out: Unused (kept for API compatibility).
         cat_logits (list[Tensor])      : Categorical logits [(B, cᵢ+1)].
         ord_logits (list[Tensor])      : Ordinal logits [(B, oᵢ+1)].
-        num_mask_logits (Tensor)       : Numeric mask predictions (B, n_num).
+        num_mask_logits: Unused (kept for API compatibility).
         cat_mask_logits (list[Tensor]) : Cat. mask logits [(B, 1)].
         ord_mask_logits (list[Tensor]) : Ord. mask logits [(B, 1)].
-        x_num (torch.Tensor)           : Target numeric values (B, n_num).
+        x_num: Unused (kept for API compatibility).
         x_cat (torch.Tensor)           : Target categorical codes (B, n_cat).
         x_ord (torch.Tensor)           : Target ordinal codes (B, n_ord).
-        mask_num (torch.Tensor)        : Numeric presence mask (B, n_num).
+        mask_num: Unused (kept for API compatibility).
         mask_cat (torch.Tensor)        : Categorical presence mask (B, n_cat).
         mask_ord (torch.Tensor)        : Ordinal presence mask (B, n_ord).
         mu (torch.Tensor)              : Latent mean (B, z_dim).
@@ -659,17 +786,14 @@ def vae_loss(
         mask_weight (float)            : Weight on the mask prediction loss.
 
     Returns:
-        tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor]:
-            total_loss, rec_num, rec_cat, rec_ord, kld, mask_loss
+        tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor]:
+            total_loss, rec_num (0), rec_cat, rec_ord, kld, mask_loss, ssim_loss
     """
 
     device = mu.device
 
-    # Numeric reconstruction (masked MSE)
+    # Numeric reconstruction: always 0 (n_num == 0 for this VAE)
     rec_num = torch.tensor(0.0, device=device)
-    if x_num.numel() > 0 and num_out.numel() > 0:
-        mse = (num_out - x_num) ** 2
-        rec_num = (mse * mask_num).sum() / (mask_num.sum() + 1e-8)
 
     # Categorical reconstruction (masked cross-entropy)
     rec_cat = torch.tensor(0.0, device=device)
@@ -705,15 +829,6 @@ def vae_loss(
     mask_loss = torch.tensor(0.0, device=device)
 
     if (
-        num_mask_logits is not None
-        and mask_num is not None
-        and mask_num.numel() > 0
-        and num_mask_logits.numel() > 0
-    ):
-        mask_bce = F.binary_cross_entropy_with_logits(num_mask_logits, mask_num)
-        mask_loss += mask_bce
-
-    if (
         cat_mask_logits is not None
         and mask_cat is not None
         and len(cat_mask_logits) > 0
@@ -739,8 +854,26 @@ def vae_loss(
             ord_mask_total += ord_mask_bce
         mask_loss += ord_mask_total / len(ord_mask_logits)
 
-    total_loss = rec_num + rec_cat + rec_ord + beta * kld + mask_weight * mask_loss
-    return total_loss, rec_num, rec_cat, rec_ord, kld, mask_loss
+    # SSIM correlation loss (cat/ord structural similarity)
+    ssim_loss = torch.tensor(0.0, device=device)
+    if corr_ssim_weight > 0.0:
+        ssim_loss = ssim_correlation_loss(
+            cat_logits=cat_logits,
+            ord_logits=ord_logits,
+            x_cat=x_cat,
+            x_ord=x_ord,
+            questionnaire_groups=questionnaire_groups,
+        )
+
+    total_loss = (
+        rec_num
+        + rec_cat
+        + rec_ord
+        + beta * kld
+        + mask_weight * mask_loss
+        + corr_ssim_weight * ssim_loss
+    )
+    return total_loss, rec_num, rec_cat, rec_ord, kld, mask_loss, ssim_loss
 
 
 # ---------------------------------------------------------------------------
@@ -749,7 +882,6 @@ def vae_loss(
 
 
 def train_vae(
-    X_num,
     X_cat,
     X_ord,
     cat_cardinalities,
@@ -773,6 +905,10 @@ def train_vae(
     cond_cat_indices=None,
     cond_cardinalities_aux=None,
     aux_weight=0.5,
+    corr_ssim_weight=0.0,
+    questionnaire_groups=None,
+    # X_num kept for backward-compat call sites; always ignored
+    X_num=None,
 ):
     """Train a TabVAE with adaptive β scheduling via a PI controller.
 
@@ -780,7 +916,6 @@ def train_vae(
     `patience` epochs the loop exits and the best checkpoint is reloaded.
 
     Args:
-        X_num (np.ndarray): Numeric data (N, n_num).
         X_cat (np.ndarray): Categorical data (N, n_cat); -1 = missing.
         X_ord (np.ndarray): Ordinal data (N, n_ord); -1 = missing.
         cat_cardinalities (list[int]): Number of classes per cat. feature.
@@ -807,7 +942,7 @@ def train_vae(
     """
 
     # Dataset and DataLoaders
-    full_ds = TabularDataset(X_num, X_cat, X_ord)
+    full_ds = TabularDataset(None, X_cat, X_ord)
     val_size = int(len(full_ds) * val_ratio)
     train_size = len(full_ds) - val_size
     train_ds, val_ds = random_split(full_ds, [train_size, val_size])
@@ -817,7 +952,6 @@ def train_vae(
 
     # Model and optimiser
     model = TabVAE(
-        n_num=X_num.shape[1] if X_num is not None else 0,
         cat_cardinalities=cat_cardinalities,
         ord_cardinalities=ord_cardinalities,
         emb_dim=emb_dim,
@@ -845,13 +979,11 @@ def train_vae(
         kld_batches = 0
 
         for x_num, x_cat, x_ord, mask_num, mask_cat, mask_ord in train_dl:
-            x_num = x_num.to(device)
             x_cat = x_cat.to(device)
             x_ord = x_ord.to(device)
-            mask_num = mask_num.to(device)
             mask_cat = mask_cat.to(device)
             mask_ord = mask_ord.to(device)
-            bs = x_num.shape[0]
+            bs = x_cat.shape[0]
 
             (
                 num_out,
@@ -864,7 +996,7 @@ def train_vae(
                 logvar,
             ) = model(x_num, x_cat, x_ord, mask_num, mask_cat, mask_ord)
 
-            loss, rn, rc, ro, kld, mask_loss = vae_loss(
+            loss, _, _, _, kld, _, _ = vae_loss(
                 num_out,
                 cat_logits,
                 ord_logits,
@@ -882,6 +1014,8 @@ def train_vae(
                 cat_cardinalities,
                 ord_cardinalities,
                 beta=beta,
+                corr_ssim_weight=corr_ssim_weight,
+                questionnaire_groups=questionnaire_groups,
             )
             if model.n_aux_cond > 0:
                 loss = loss + aux_weight * model.compute_aux_loss(mu, x_cat)
@@ -915,13 +1049,11 @@ def train_vae(
 
         with torch.no_grad():
             for x_num, x_cat, x_ord, mask_num, mask_cat, mask_ord in val_dl:
-                x_num = x_num.to(device)
                 x_cat = x_cat.to(device)
                 x_ord = x_ord.to(device)
-                mask_num = mask_num.to(device)
                 mask_cat = mask_cat.to(device)
                 mask_ord = mask_ord.to(device)
-                bs = x_num.shape[0]
+                bs = x_cat.shape[0]
 
                 (
                     num_out,
@@ -936,7 +1068,7 @@ def train_vae(
 
                 mu_vals.append(mu.cpu().numpy())
 
-                loss, rn_val, rc_val, ro_val, kld_val, mask_loss_val = vae_loss(
+                loss, _, _, _, _, _, ssim_val = vae_loss(
                     num_out,
                     cat_logits,
                     ord_logits,
@@ -954,6 +1086,8 @@ def train_vae(
                     cat_cardinalities,
                     ord_cardinalities,
                     beta=beta,
+                    corr_ssim_weight=corr_ssim_weight,
+                    questionnaire_groups=questionnaire_groups,
                 )
                 if model.n_aux_cond > 0:
                     loss = loss + aux_weight * model.compute_aux_loss(mu, x_cat)
@@ -979,10 +1113,12 @@ def train_vae(
             ).mean()
         )
 
+        ssim_str = f" | ssim={ssim_val.item():.4f}" if corr_ssim_weight > 0.0 else ""
         print(
             f"Epoch {epoch+1}/{epochs} | beta={beta:.5f} | KLD={epoch_kld:.4f} | "
             f"train={train_loss:.4f} | val={val_loss:.4f} | "
             f"latent_var={latent_variance:.4f} | latent_indep={latent_independence:.4f}"
+            + ssim_str
         )
 
         # Early stopping and checkpointing
@@ -1004,11 +1140,12 @@ def train_vae(
 
 def encode_dataset_and_save(
     model,
-    X_num,
     X_cat,
     X_ord,
     out_file="latents.npy",
     device="cuda" if torch.cuda.is_available() else "cpu",
+    # X_num kept for backward-compat call sites; always ignored
+    X_num=None,
 ):
     """Encode the entire dataset with a trained TabVAE and save the latents.
 
@@ -1017,65 +1154,42 @@ def encode_dataset_and_save(
 
     Args:
         model (nn.Module): Trained TabVAE.
-        X_num (np.ndarray | None): Numeric data (N, n_num).
         X_cat (np.ndarray | None): Categorical data (N, n_cat); -1 = missing.
         X_ord (np.ndarray | None): Ordinal data (N, n_ord); -1 = missing.
         out_file (str): Path where the (N, z_dim) array will be saved (.npy).
         device (str): Inference device ("cuda" or "cpu").
 
     Raises:
-        ValueError: If all three input arrays are None.
+        ValueError: If both X_cat and X_ord are None.
     """
 
     model.eval()
     with torch.no_grad():
 
-        if X_num is not None:
-            N = X_num.shape[0]
-        elif X_cat is not None:
+        if X_cat is not None:
             N = X_cat.shape[0]
         elif X_ord is not None:
             N = X_ord.shape[0]
         else:
             raise ValueError("All entries are None")
 
-        if X_num is not None:
-
-            mask_num = (~np.isnan(X_num)).astype(np.float32)
-            X_num = np.nan_to_num(X_num, nan=0.0)
-
-            X_num_t = torch.from_numpy(X_num.astype(np.float32)).to(device)
-
-            mask_num_t = torch.from_numpy(mask_num).to(device)
-
-        else:
-
-            X_num_t = torch.empty((N, 0), device=device)
-            mask_num_t = torch.empty((N, 0), device=device)
+        # Numeric modality is absent — pass empty tensors to satisfy the API
+        X_num_t = torch.empty((N, 0), device=device)
+        mask_num_t = torch.empty((N, 0), device=device)
 
         if X_cat is not None:
-
             mask_cat = (~(X_cat == -1)).astype(np.float32)
-
             X_cat_t = torch.from_numpy(X_cat.astype(np.int64)).to(device)
-
             mask_cat_t = torch.from_numpy(mask_cat).to(device)
-
         else:
-
             X_cat_t = torch.empty((N, 0), dtype=torch.int64, device=device)
             mask_cat_t = torch.empty((N, 0), device=device)
 
         if X_ord is not None:
-
             mask_ord = (~(X_ord == -1)).astype(np.float32)
-
             X_ord_t = torch.from_numpy(X_ord.astype(np.int64)).to(device)
-
             mask_ord_t = torch.from_numpy(mask_ord).to(device)
-
         else:
-
             X_ord_t = torch.empty((N, 0), dtype=torch.int64, device=device)
             mask_ord_t = torch.empty((N, 0), device=device)
 

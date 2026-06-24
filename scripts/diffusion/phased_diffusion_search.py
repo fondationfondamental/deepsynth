@@ -1,3 +1,33 @@
+"""scripts/diffusion/phased_diffusion_search.py
+
+Search for the best diffusion model hyperparameters using a two-phase grid
+search over training steps, learning rate, number of diffusion timesteps,
+and noise scheduler type.
+
+Each candidate configuration is trained once and the result is cached in
+memory so that configurations shared across phases are never retrained.
+The best configuration (lowest score) from each phase is saved to a JSON
+file and the overall best across all phases is written to best_phase.json.
+
+Score (lower is better) combines:
+    - latent_mean_abs     : deviation of generated latent means from zero
+    - latent_std_abs_err  : deviation of generated latent stds from one
+
+Phase 1: grid search over (steps, num_timesteps).
+Phase 3: grid search over (lr, scheduler) using the best Phase 1 config.
+
+Module structure:
+    1. DiffusionConfig       – dataclass holding one run's hyperparameters
+    2. get_config_key()      – cache key for a DiffusionConfig
+    3. _latent_stats()       – compute quality statistics on generated latents
+    4. _score()              – aggregate quality statistics into a scalar score
+    5. _run_config()         – train + sample one configuration
+    6. _phase1_configs()     – generate Phase 1 candidate configurations
+    7. _phase3_configs()     – generate Phase 3 candidate configurations
+    8. _run_phase()          – run all configurations in one phase with caching
+    9. main()                – CLI entry point
+"""
+
 import argparse
 import json
 import os
@@ -32,7 +62,18 @@ config_cache = {}
 
 
 def get_config_key(cfg: DiffusionConfig) -> tuple:
-    """Generate a unique key for a DiffusionConfig to use in the cache."""
+    """Generate a hashable cache key from the training-relevant fields of a DiffusionConfig.
+
+    Only fields that affect training are included (steps, lr, num_timesteps,
+    scheduler). Decoding fields (cat_temp, ord_temp, sample_*) are included
+    because they affect the sampling output stored on disk.
+
+    Args:
+        cfg (DiffusionConfig): Configuration to hash.
+
+    Returns:
+        tuple: Hashable key suitable for use as a dict key.
+    """
     key_parts = [
         cfg.steps,
         cfg.lr,
@@ -50,6 +91,22 @@ def get_config_key(cfg: DiffusionConfig) -> tuple:
 
 
 def _latent_stats(path: str) -> dict:
+    """Compute quality statistics on a generated latent array.
+
+    Measures how close the generated latents are to a standard normal
+    distribution (mean ≈ 0, std ≈ 1), which is the target distribution
+    imposed by the VAE and used by the diffusion model.
+
+    Args:
+        path (str): Path to a .npy file of shape (N, d_latent).
+
+    Returns:
+        dict with keys:
+            latent_mean_abs     (float): Mean absolute value of per-dim means.
+            latent_std_abs_err  (float): Mean absolute deviation of per-dim stds from 1.
+            latent_min          (float): Global minimum value.
+            latent_max          (float): Global maximum value.
+    """
     arr = np.load(path)
     mean = arr.mean(axis=0)
     std = arr.std(axis=0)
@@ -89,8 +146,31 @@ def _run_config(
     model_params: dict,
     T_dict: dict,
 ) -> dict:
+    """Train and sample one diffusion configuration, then evaluate it.
+
+    Skips training if model_ema.pt already exists in the run directory, and
+    skips sampling if X_num_train.npy already exists. This makes the search
+    resumable after interruption.
+
+    Args:
+        cfg (DiffusionConfig)       : Hyperparameters for this run.
+        args (argparse.Namespace)   : Parsed CLI arguments (device, seed, etc.).
+        model_params (dict)         : Architecture parameters forwarded to train().
+        T_dict (dict)               : Tabular data processing parameters.
+
+    Returns:
+        dict: Merged result containing all DiffusionConfig fields, run_dir,
+              latent statistics, and the scalar score.
+    """
     run_dir = os.path.join(args.parent_root, cfg.name)
     os.makedirs(run_dir, exist_ok=True)
+
+    cond_cardinalities = getattr(args, "cond_cardinalities", None)
+    cond_npy = getattr(args, "cond_npy", None)
+    model_type = "mlp_multicond" if cond_cardinalities else "mlp"
+    run_model_params = dict(model_params)
+    if model_type == "mlp_multicond":
+        run_model_params["p_uncond"] = 0.1
 
     # Check if model already exists (skip training if it does)
     model_path = os.path.join(run_dir, "model_ema.pt")
@@ -101,13 +181,15 @@ def _run_config(
             parent_dir=run_dir,
             latent_npy=args.latent_npy,
             continuous_npy=args.continuous_npy,
+            cond_npy=cond_npy,
+            cond_cardinalities=cond_cardinalities,
             steps=cfg.steps,
             batch_size=args.batch_size,
             lr=cfg.lr,
             weight_decay=args.weight_decay,
             num_timesteps=cfg.num_timesteps,
-            model_type="mlp",
-            model_params=model_params,
+            model_type=model_type,
+            model_params=run_model_params,
             gaussian_loss_type=args.gaussian_loss_type,
             scheduler=cfg.scheduler,
             use_min_snr=args.use_min_snr,
@@ -142,18 +224,25 @@ def _run_config(
                         "num_samples is required when no dataset arrays are found."
                     )
 
+        sample_model_params = dict(run_model_params)
+        sample_T_dict = dict(T_dict)
+        if model_type == "mlp_multicond":
+            sample_model_params["cond_cardinalities"] = cond_cardinalities
+            sample_T_dict["y_policy"] = None
+            sample_model_params["p_uncond"] = 0.0
+
         sample(
             parent_dir=run_dir,
             real_data_path=os.path.join(run_dir, "vae_latents_dataset"),
             batch_size=cfg.sample_batch_size,
             num_samples=num_samples,
-            model_type="mlp",
-            model_params=model_params,
+            model_type=model_type,
+            model_params=sample_model_params,
             model_path=os.path.join(run_dir, "model_ema.pt"),
             num_timesteps=cfg.num_timesteps,
             gaussian_loss_type=args.gaussian_loss_type,
             scheduler=cfg.scheduler,
-            T_dict=T_dict,
+            T_dict=sample_T_dict,
             clip_low=cfg.clip_low,
             clip_high=cfg.clip_high,
             device=torch.device(args.device),
@@ -169,8 +258,13 @@ def _run_config(
 
 
 def _phase1_configs() -> List[DiffusionConfig]:
-    """
-    Phase 1: Test training hyperparameters (steps, num_timesteps).
+    """Generate Phase 1 candidate configurations.
+
+    Performs a grid search over (steps, num_timesteps) to find the best
+    combination of training length and diffusion schedule granularity.
+
+    Returns:
+        list[DiffusionConfig]: One config per (steps, num_timesteps) pair.
     """
     configs = []
     for steps in [30000]:
@@ -194,9 +288,20 @@ def _phase1_configs() -> List[DiffusionConfig]:
 
 
 def _phase3_configs(best: DiffusionConfig) -> List[DiffusionConfig]:
+    """Generate Phase 3 candidate configurations.
+
+    Performs a grid search over (lr, scheduler) while keeping the best
+    (steps, num_timesteps) found in Phase 1 fixed.
+
+    Args:
+        best (DiffusionConfig): Best configuration from Phase 1.
+
+    Returns:
+        list[DiffusionConfig]: One config per (lr, scheduler) pair.
+    """
     configs = []
     for lr in [5e-5, 1e-4]:
-        for scheduler in ["linear"]:
+        for scheduler in ["linear", "cosine"]:
             name = f"p3_lr{lr}_{scheduler}"
             configs.append(
                 DiffusionConfig(
@@ -271,6 +376,26 @@ def _run_phase(
 
 
 def main() -> None:
+    """CLI entry point for the phased diffusion hyperparameter search.
+
+    Parses command-line arguments, runs the requested phases in order, saves
+    per-phase best configs as JSON, and writes the overall best config to
+    best_phase.json in the parent_root directory. Also saves a CSV of all
+    evaluated configurations for analysis.
+
+    Inputs (CLI args):
+        --latent_npy                : Joint latent vectors (.npy) to train on.
+        --parent_root               : Directory where all run subdirs are created.
+        --phases                    : Comma-separated list of phases to run (phase1, phase3).
+        --cond_npy                  : Optional conditioning matrix for CFG diffusion.
+        --cond_cardinalities_json   : JSON with cardinalities for conditioning columns.
+
+    Outputs:
+        {parent_root}/best_phase1.json        : Best config from Phase 1.
+        {parent_root}/best_phase3.json        : Best config from Phase 3.
+        {parent_root}/best_phase.json         : Overall best config across all phases.
+        {parent_root}/diffusion_search_results.csv : All evaluated configurations.
+    """
     p = argparse.ArgumentParser()
     p.add_argument(
         "--best_vae_json", default=None, help="JSON with best VAE run (latents_file)."
@@ -307,6 +432,16 @@ def main() -> None:
         default=None,
         help="Path to preprocessed CSV for reconstruction evaluation",
     )
+    p.add_argument(
+        "--cond_npy",
+        default=None,
+        help="Path to conditioning array .npy (multi-conditional diffusion)",
+    )
+    p.add_argument(
+        "--cond_cardinalities_json",
+        default=None,
+        help="Path to JSON with conditioning cardinalities",
+    )
     args = p.parse_args()
 
     if args.best_vae_json:
@@ -333,6 +468,13 @@ def main() -> None:
                 )
     else:
         args.continuous_npy = None
+
+    if args.cond_cardinalities_json:
+        with open(args.cond_cardinalities_json, "r") as f:
+            cond_cfg = json.load(f)
+        args.cond_cardinalities = cond_cfg["cardinalities"]
+    else:
+        args.cond_cardinalities = None
 
     model_params = {
         "num_classes": 0,

@@ -1,13 +1,20 @@
 """scripts/diffusion/decode_latents_diffusion_cont.py
 
 Decode latent vectors produced by the diffusion model back into continuous
-synthetic tabular data using a trained TabVAE decoder.
+synthetic tabular data using a trained MDN-VAE decoder (Bishop, 1994).
+
+The numerical decoder is a Mixture Density Network (MDN): for each feature
+the decoder predicts K mixing weights π_k, K means μ_k and K log-scales
+log σ_k.  Sampling draws one component k ~ Categorical(π) then samples
+x ~ N(μ_k, σ_k), which preserves the full conditional distribution rather
+than collapsing to the Gaussian mean.
 
 Pipeline:
     diffusion latents (.npy)
         → optional latent variance rescaling
-        → latent decoding through TabVAE
-        → Gaussian numerical sampling
+        → MDN-VAE decoder  →  (gmm_pi_logits, gmm_mus, gmm_log_sigmas)
+        → per-feature component sampling  k ~ Cat(π)
+        → continuous sample  x ~ N(μ_k, σ_k)
         → calibrated missing-value masking
         → synthetic encoded CSV export
 
@@ -20,7 +27,7 @@ Module structure:
     6. load_state_dict_safe()         – safe checkpoint loading
     7. get_column_names_from_processed()
                                       – recover dataset column names
-    8. decode_latents()               – main latent decoding pipeline
+    8. decode_latents()               – main latent decoding pipeline (MDN)
     9. _resolve_latents()             – resolve latent file path
     10. main()                        – CLI entry point
 """
@@ -43,7 +50,7 @@ DEFAULT_PARENT_DIR = "exp/diffusion_latent_test_run4"
 DEFAULT_LATENT_DIR = "exp/diffusion_latent_test_run4/vae_latents_dataset"
 DEFAULT_CHECKPOINT = "vae_test_run4_vae.pth"
 DEFAULT_OUT_CSV = "exp/Face_BP/synth_diffusion_run4_encoded.csv"
-DEFAULT_PROCESSED = "data/AllSZ_processed_test2.csv"
+DEFAULT_PROCESSED = "data/AllSZ_processed_test3.csv"
 
 
 # 1. CLI utilities
@@ -68,10 +75,17 @@ def _parse_int_list(value: str) -> List[int]:
 
 
 def _cardinalities(data: pd.DataFrame, cols):
-    """Infer the cardinality of categorical / ordinal columns.
+    """Infer the cardinality of categorical or ordinal columns.
 
-    Cardinality corresponds to:
-        max(column_values) + 1
+    Cardinality is defined as max(valid_values) + 1, assuming integer-coded
+    columns starting at 0. Missing values (-1 or NaN) are excluded.
+
+    Args:
+        data (pd.DataFrame): Dataset rows without the metadata header row.
+        cols (list[str]): Column names to process.
+
+    Returns:
+        list[int]: Cardinality for each column (0 if the column has no valid values).
     """
     cards = []
 
@@ -201,7 +215,20 @@ def load_state_dict_safe(model: torch.nn.Module, state: dict) -> None:
 
 
 def get_column_names_from_processed(csv_path: str):
-    """Retrieve column names."""
+    """Retrieve column names grouped by type from the preprocessed CSV.
+
+    Reads the metadata row (row 0) to identify each column as continuous
+    ("continue"), categorical ("cat"), or ordinal ("ord").
+
+    Args:
+        csv_path (str): Path to the preprocessed CSV file.
+
+    Returns:
+        tuple:
+            continuous_cols (list[str]): Names of continuous columns.
+            cat_cols (list[str])       : Names of categorical columns.
+            ord_cols (list[str])       : Names of ordinal columns.
+    """
     raw = pd.read_csv(csv_path, header=0, low_memory=False)
 
     metadata_row = raw.iloc[0].astype(str).str.lower().str.strip()
@@ -232,17 +259,36 @@ def decode_latents(
     cat_cols: list = None,
     ord_cols: list = None,
 ):
-    """Decode diffusion latents back into synthetic tabular data.
+    """Decode diffusion latents into continuous synthetic tabular data via MDN sampling.
+
+    Runs the continuous TabVAE decoder on the latent matrix. For each patient
+    and each feature, the GMM decoder outputs K mixing weights, K means, and K
+    log-scales. One component is drawn from Categorical(π), then a value is
+    sampled from the corresponding Gaussian (Bishop 1994). Numerical masks
+    are calibrated per column to match the empirical presence rate from the
+    real data. Categorical and ordinal columns (if present in the model) are
+    decoded by argmax or temperature-scaled sampling.
 
     Args:
-        latents (np.ndarray): Latent vectors (N, z_dim).
-        model (TabVAE): Trained TabVAE decoder.
+        latents (np.ndarray)       : Latent vectors of shape (N, z_dim).
+        model (TabVAE)             : Trained continuous TabVAE decoder.
+        device (torch.device)      : Device to run inference on.
+        cat_cardinalities (list)   : Cardinalities for categorical columns.
+        ord_cardinalities (list)   : Cardinalities for ordinal columns.
+        sample_cats (bool)         : If True, sample categoricals; else argmax.
+        sample_ords (bool)         : If True, sample ordinals; else expected value.
+        cat_temp (float)           : Temperature for categorical sampling.
+        ord_temp (float)           : Temperature for ordinal sampling.
+        processed_csv (str | None) : Path to real CSV for presence-rate calibration.
+        continuous_cols (list)     : Names of continuous columns.
+        cat_cols (list)            : Names of categorical columns.
+        ord_cols (list)            : Names of ordinal columns.
 
     Returns:
         tuple:
-            - numerical array
-            - categorical array
-            - ordinal array
+            num_np (np.ndarray) : Continuous values, shape (N, n_num); NaN for missing.
+            cat_np (np.ndarray) : Integer category indices, shape (N, n_cat); -1 for missing.
+            ord_np (np.ndarray) : Integer ordinal indices, shape (N, n_ord); -1 for missing.
     """
 
     # Evaluation mode disables dropout / training behaviour
@@ -253,18 +299,22 @@ def decode_latents(
 
         # Convert latent vectors into torch tensors
         z = torch.from_numpy(latents.astype(np.float32)).to(device)
+        N = z.size(0)
 
+        # Numerical mask placeholder (all observed — decoder uses it as context)
         mask_num = None
-
-        # Numerical mask placeholder
         if getattr(model, "n_num", 0) > 0:
-            mask_num = torch.ones((z.size(0), model.n_num), device=device)
+            mask_num = torch.ones((N, model.n_num), device=device)
 
-        # Decode latent vectors
-
+        # ── MDN-VAE decode ────────────────────────────────────────────────
+        # Returns: num_mu (expected value), gmm_pi_logits, gmm_mus,
+        #          gmm_log_sigmas, cat_logits, ord_logits,
+        #          num_mask_logits, cat_mask_logits, ord_mask_logits
         (
             num_mu,
-            num_logvar,
+            gmm_pi_logits,
+            gmm_mus,
+            gmm_log_sigmas,
             cat_logits,
             ord_logits,
             num_mask_logits,
@@ -272,28 +322,29 @@ def decode_latents(
             ord_mask_logits,
         ) = model.decode_from_latent(z, mask_num)
 
-        # Numerical reconstruction
-
-        # Instead of using only the decoder mean (mu), sample from:
-        #     N(mu, sigma²)
-        #
-        # This preserves variance and avoids over-smoothed outputs.
-
-        if num_logvar is not None:
-
-            # Convert log-variance into standard deviation
-            num_std = torch.exp(0.5 * num_logvar)
-
-            # Gaussian noise
-            eps = torch.randn_like(num_mu)
-
-            # Reparameterised Gaussian sampling
-            num_sample = num_mu + eps * num_std
-
-            num_np = num_sample.cpu().numpy()
-
+        # ── MDN sampling (Bishop 1994) ────────────────────────────────────
+        # For each patient i and feature j:
+        #   1. Draw component  k_{ij} ~ Categorical(softmax(π_{ij}))
+        #   2. Sample          x_{ij} ~ N(μ_{ij,k}, σ_{ij,k})
+        # This preserves the full conditional distribution; using num_mu
+        # (the weighted mean) would collapse multimodal features.
+        if gmm_mus.numel() > 0:
+            K = gmm_mus.shape[-1]
+            pi = torch.softmax(gmm_pi_logits, dim=-1)           # (N, n_num, K)
+            # Flatten (N × n_num) for multinomial, then restore shape
+            k_idx = torch.multinomial(
+                pi.view(-1, K), num_samples=1
+            ).view(N, gmm_mus.shape[1])                         # (N, n_num)
+            k_exp    = k_idx.unsqueeze(-1)                       # (N, n_num, 1)
+            mu_k     = gmm_mus.gather(-1, k_exp).squeeze(-1)    # (N, n_num)
+            sigma_k  = torch.exp(gmm_log_sigmas).clamp(1e-4, 1e4).gather(
+                -1, k_exp
+            ).squeeze(-1)                                        # (N, n_num)
+            num_np = (
+                torch.distributions.Normal(mu_k, sigma_k).rsample().cpu().numpy()
+            )
         else:
-            num_np = num_mu.cpu().numpy()
+            num_np = np.empty((N, 0), dtype=np.float32)
 
         # Calibrated numerical masking
 
@@ -576,14 +627,14 @@ def main():
     p.add_argument(
         "--cat_temp",
         type=float,
-        default=1.5,
-        help="Softmax temperature for categorical sampling",
+        default=None,
+        help="Softmax temperature for categorical sampling (overrides best_diffusion_json)",
     )
     p.add_argument(
         "--ord_temp",
         type=float,
-        default=1.5,
-        help="Softmax temperature for ordinal sampling (lower = sharper, higher = more uniform)",
+        default=None,
+        help="Softmax temperature for ordinal sampling (overrides best_diffusion_json)",
     )
     p.add_argument("--device", default=("cuda" if torch.cuda.is_available() else "cpu"))
     args = p.parse_args()
@@ -611,10 +662,17 @@ def main():
             args.sample_cats = True
         if best_diff.get("sample_ords"):
             args.sample_ords = True
-        if best_diff.get("cat_temp") is not None:
+        # CLI a priorité sur le JSON — ne remplacer que si non fourni explicitement
+        if args.cat_temp is None and best_diff.get("cat_temp") is not None:
             args.cat_temp = float(best_diff["cat_temp"])
-        if best_diff.get("ord_temp") is not None:
+        if args.ord_temp is None and best_diff.get("ord_temp") is not None:
             args.ord_temp = float(best_diff["ord_temp"])
+
+    # Défaut final si ni CLI ni JSON n'ont fourni de valeur
+    if args.cat_temp is None:
+        args.cat_temp = 1.5
+    if args.ord_temp is None:
+        args.ord_temp = 1.5
 
     latents_path = _resolve_latents(
         args.parent_dir, args.latent_dir, args.split, args.latents
@@ -655,17 +713,22 @@ def main():
     state = torch.load(args.checkpoint, map_location=args.device)
     inferred_hidden_dim = args.hidden_dim
     inferred_emb_dim = args.emb_dim
+    inferred_k = 4  # default MDN components
     if "enc.0.weight" in state:
         inferred_hidden_dim = int(state["enc.0.weight"].shape[0])
     if "embs.0.weight" in state:
         inferred_emb_dim = int(state["embs.0.weight"].shape[1])
     elif "cat_token_proj.0.weight" in state:
         inferred_emb_dim = int(state["cat_token_proj.0.weight"].shape[1] - 1)
+    # Infer K from the GMM pi head output dimension: shape = [n_num * K, hidden]
+    if "dec_gmm_pi.2.weight" in state and args.n_num and args.n_num > 0:
+        inferred_k = int(state["dec_gmm_pi.2.weight"].shape[0]) // args.n_num
     if inferred_hidden_dim != args.hidden_dim or inferred_emb_dim != args.emb_dim:
         print(
             f"[INFO] Inferred architecture from checkpoint: "
             f"hidden_dim={inferred_hidden_dim} (was {args.hidden_dim}), "
-            f"emb_dim={inferred_emb_dim} (was {args.emb_dim})"
+            f"emb_dim={inferred_emb_dim} (was {args.emb_dim}), "
+            f"n_gmm_components={inferred_k}"
         )
     args.hidden_dim = inferred_hidden_dim
     args.emb_dim = inferred_emb_dim
@@ -678,6 +741,7 @@ def main():
         hidden_dim=args.hidden_dim,
         z_dim=args.z_dim,
         nhead=args.nhead,
+        n_gmm_components=inferred_k,
     ).to(args.device)
 
     load_state_dict_safe(model, state)

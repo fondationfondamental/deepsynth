@@ -1,12 +1,25 @@
-"""scripts/vae/decode_latents_VAE.py
+"""scripts/diffusion/decode_latents_diffusion_cat.py
 
-Decode latent vectors back to tabular data using a trained TabVAE.
+Decode latent vectors produced by the diffusion model back into synthetic
+categorical and ordinal tabular data using a trained cat/ord TabVAE.
+
+This script handles only the categorical and ordinal modalities; continuous
+variables are decoded separately by decode_latents_diffusion_cont.py.
+It is typically called as a subprocess from decode_joint_latents.py.
 
 Pipeline:
-    .pth checkpoint + .npy latents + processed CSV
-        → TabVAE.decode()
-        → post-process predictions (argmax, mask NaN)
-        → output CSV  (same format as the input: metadata row + data rows)
+    diffusion latents (.npy, cat/ord block)
+        → cat/ord TabVAE decoder  →  (cat_logits, ord_logits)
+        → categorical: argmax or multinomial sampling with temperature
+        → ordinal: expected-value decoding or multinomial sampling
+        → missing-value masking (mask logits → Bernoulli)
+        → synthetic encoded CSV export (metadata row + data rows)
+
+Module structure:
+    1. load_metadata_and_cardinalities()  – parse column types and cardinalities
+    2. load_state_dict_safe()             – safe checkpoint loading
+    3. decode_latents()                   – main decoding pipeline
+    4. main()                             – CLI entry point
 """
 
 import argparse
@@ -24,7 +37,11 @@ from scripts.vae_cat.vae_tabular import TabVAE
 
 
 def load_metadata_and_cardinalities(processed_path):
-    """Parse a preprocessed CSV to recover column types and category counts.
+    """Parse a preprocessed CSV to recover column types and cardinalities.
+
+    Reads the first row of the CSV as type metadata (values: "continue", "cat",
+    "ord") and the remaining rows as data. Infers the cardinality of each
+    categorical and ordinal column as max_observed_value + 1.
 
     Args:
         processed_path (str): Path to the preprocessed CSV file.
@@ -36,9 +53,9 @@ def load_metadata_and_cardinalities(processed_path):
             ord_cols (list[str])             : Names of ordinal columns.
             cat_cardinalities (list[int])    : Number of classes per cat. col.
             ord_cardinalities (list[int])    : Number of levels per ord. col.
-            meta_row (pd.Series)             : Type tag per column (indexed by column name).
-            missing_rates (tuple[float,...]) : Placeholder (all zeros) for num / cat / ord missing rates.
-            ord_values (list[np.ndarray])    : Unique observed values per ord colums.
+            meta_row (pd.Series)             : Type tag per column (indexed by name).
+            missing_rates (tuple[float,...]) : Placeholder (all zeros).
+            ord_values (list[np.ndarray])    : Unique observed values per ord col.
 
     Raises:
         ValueError: If the dataset is empty after reading.
@@ -110,11 +127,18 @@ def load_metadata_and_cardinalities(processed_path):
 
 
 def load_state_dict_safe(model: torch.nn.Module, state: dict) -> None:
-    """Load a checkpoint while skipping shape-mismatched keys.
+    """Load a checkpoint while silently skipping shape-mismatched keys.
+
+    Allows loading a checkpoint into a model whose architecture was slightly
+    modified (e.g., after a hyperparameter change) without crashing. Keys
+    whose tensor shapes do not match the current model are ignored.
 
     Args:
         model (torch.nn.Module): The model to load weights into.
         state (dict): Raw state dict loaded from a .pth file.
+
+    Returns:
+        None. Prints a warning if any keys were skipped.
     """
     model_state = model.state_dict()
     filtered = {}
@@ -142,33 +166,37 @@ def decode_latents(
     nhead=8,
     emb_dim=3,
     device=None,
+    sample_cats=False,
+    sample_ords=False,
+    cat_temp=1.0,
+    ord_temp=1.0,
 ):
-    """Decode a .npy latents file back to a tabular CSV using a trained TabVAE.
+    """Decode a .npy latents file back into a cat/ord tabular CSV.
 
-    Steps:
-        1. Load column configuration from exp/vae/train_config.json.
-        2. Parse the processed CSV to recover cardinalities and metadata.
-        3. Load the latent vectors from the .npy file.
-        4. Infer model hyperparameters (hidden_dim, emb_dim, z_dim) from the
-           checkpoint so the architecture matches exactly.
-        5. Run TabVAE.decode_from_latent() on the full latent matrix.
-        6. Post-process each modality:
-              - Numeric  : apply stochastic mask (missing → NaN).
-              - Cat/Ord  : argmax over logits; sentinel or masked → -1.
-        7. Reassemble a DataFrame with the same column order as the input and
-           prepend the type-metadata row before saving.
+    Loads the cat/ord TabVAE from a checkpoint, runs decode_from_latent() on
+    the full latent matrix, then post-processes each modality: categorical
+    columns are decoded by argmax or temperature-scaled multinomial sampling;
+    ordinal columns use expected-value decoding or multinomial sampling;
+    missing-value masks are applied via Bernoulli draws on mask logits.
+    The output CSV preserves the same column order and metadata row format
+    as the preprocessed input.
 
     Args:
         checkpoint_path (str) : Path to the .pth model checkpoint.
         latents_path (str)    : Path to the .npy latent vectors (N, z_dim).
         processed_path (str)  : Path to the preprocessed CSV (for metadata).
         output_csv (str)      : Destination path for the decoded CSV.
-        hidden_dim (int)      : Fallback hidden dimension (overridden by
-                                checkpoint introspection when possible).
+        hidden_dim (int)      : Fallback hidden dim if not readable from checkpoint.
         nhead (int)           : Number of transformer attention heads.
-        emb_dim (int)         : Fallback embedding dimension (overridden by
-                                checkpoint introspection when possible).
+        emb_dim (int)         : Fallback embedding dim if not readable from checkpoint.
         device (str | None)   : Torch device; auto-detected when None.
+        sample_cats (bool)    : If True, sample categories; else use argmax.
+        sample_ords (bool)    : If True, sample ordinals; else use expected value.
+        cat_temp (float)      : Temperature for categorical sampling.
+        ord_temp (float)      : Temperature for ordinal sampling.
+
+    Returns:
+        None. Writes the decoded CSV to output_csv.
     """
     if device is None:
         device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -180,7 +208,7 @@ def decode_latents(
     config_path = "exp/vae_cat/train_config.json"
     with open(config_path) as f:
         cfg = json.load(f)
-    continuous_cols = cfg["continuous_cols"]
+    continuous_cols = cfg.get("continuous_cols", [])
     cat_cols = cfg["cat_cols"]
     ord_cols = cfg["ord_cols"]
 
@@ -276,9 +304,15 @@ def decode_latents(
 
     cat_np = []
     for i, logits in enumerate(cat_logits):
-        preds = torch.argmax(logits, dim=1).cpu().numpy()
         missing_token = cat_cardinalities[i]
-        preds[preds == missing_token] = -1
+        # Zero out missing-token logit before sampling so it can't be selected
+        logits_valid = logits.clone()
+        logits_valid[:, missing_token] = -1e9
+        if sample_cats:
+            probs = torch.softmax(logits_valid / cat_temp, dim=1)
+            preds = torch.multinomial(probs, num_samples=1).squeeze(1).cpu().numpy()
+        else:
+            preds = torch.argmax(logits_valid, dim=1).cpu().numpy()
         preds[cat_mask[:, i] == 0] = -1
         cat_np.append(preds)
 
@@ -290,9 +324,17 @@ def decode_latents(
 
     ord_np = []
     for i, logits in enumerate(ord_logits):
-        preds = torch.argmax(logits, dim=1).cpu().numpy()
         missing_token = ord_cardinalities[i]
-        preds[preds == missing_token] = -1
+        logits_valid = logits[:, :missing_token]  # keep only valid ordinal classes
+        if sample_ords:
+            probs = torch.softmax(logits_valid / ord_temp, dim=1)
+            preds = torch.multinomial(probs, num_samples=1).squeeze(1).cpu().numpy()
+        else:
+            # Expected-value decoding: E[class] = Σ prob_i * i, then round
+            probs = torch.softmax(logits_valid / ord_temp, dim=1)
+            class_ids = torch.arange(logits_valid.size(1), device=logits.device).float()
+            preds = torch.round((probs * class_ids).sum(dim=1)).long().cpu().numpy()
+            preds = np.clip(preds, 0, missing_token - 1)
         preds[ord_mask[:, i] == 0] = -1
         ord_np.append(preds)
 
@@ -325,7 +367,7 @@ def main():
         default=None,
         help="Path to .npy latents file (auto-selected if not provided)",
     )
-    parser.add_argument("--processed", default="data/AllSZ_processed_test2.csv")
+    parser.add_argument("--processed", default="data/AllSZ_processed_test3.csv")
     parser.add_argument("--output", default="exp/vae_cat/synth_vae_best_encoded.csv")
     parser.add_argument("--hidden-dim", type=int, default=256)
     parser.add_argument("--nhead", type=int, default=8)
@@ -343,6 +385,10 @@ def main():
         help="Use best run from metrics CSV",
     )
     parser.add_argument("--out_prefix", default="vae_model", help="Checkpoint prefix")
+    parser.add_argument("--sample_cats", action="store_true", default=False)
+    parser.add_argument("--sample_ords", action="store_true", default=False)
+    parser.add_argument("--cat_temp", type=float, default=1.0)
+    parser.add_argument("--ord_temp", type=float, default=1.0)
     args = parser.parse_args()
 
     if args.checkpoint is None or args.latents is None:
@@ -374,6 +420,10 @@ def main():
         nhead=args.nhead,
         emb_dim=args.emb_dim,
         device=args.device,
+        sample_cats=args.sample_cats,
+        sample_ords=args.sample_ords,
+        cat_temp=args.cat_temp,
+        ord_temp=args.ord_temp,
     )
 
 

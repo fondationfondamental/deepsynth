@@ -111,6 +111,15 @@ class GaussianMultinomialDiffusion(torch.nn.Module):
         self.scheduler = scheduler
         self.use_min_snr = use_min_snr
         self.snr_gamma = snr_gamma
+        # Clip range for pred_xstart during sampling.
+        # x0-prediction: use wider range to cover full data range (~±5.5).
+        # eps-prediction: default ±4.0.
+        if gaussian_parametrization == "x0":
+            self.clip_value_low = -6.0
+            self.clip_value_high = 6.0
+        else:
+            self.clip_value_low = -4.0
+            self.clip_value_high = 4.0
         if use_min_snr:
             print(
                 f"[INFO] Min-SNR weighting enabled (gamma={snr_gamma}, parametrization={gaussian_parametrization})"
@@ -272,6 +281,9 @@ class GaussianMultinomialDiffusion(torch.nn.Module):
         else:
             raise NotImplementedError
 
+        if clip_denoised:
+            pred_xstart = pred_xstart.clamp(self.clip_value_low, self.clip_value_high)
+
         model_mean, _, _ = self.gaussian_q_posterior_mean_variance(
             x_start=pred_xstart, x_t=x, t=t
         )
@@ -366,7 +378,8 @@ class GaussianMultinomialDiffusion(torch.nn.Module):
 
         terms = {}
         if self.gaussian_loss_type == "mse":
-            loss = mean_flat((noise - model_out) ** 2)
+            target = x_start if self.gaussian_parametrization == "x0" else noise
+            loss = mean_flat((target - model_out) ** 2)
             if self.use_min_snr:
                 weight = self._compute_min_snr_weight(t)
                 loss = loss * weight
@@ -1019,8 +1032,10 @@ class GaussianMultinomialDiffusion(torch.nn.Module):
             model_out_num = model_out[:, : self.num_numerical_features]
             model_out_cat = model_out[:, self.num_numerical_features :]
             z_norm = self.gaussian_p_sample(
-                model_out_num, z_norm, t, clip_denoised=False
+                model_out_num, z_norm, t, clip_denoised=True
             )["sample"]
+            if i % 500 == 0:
+                print(f"\n  [DBG t={i:4d}] z_norm std={z_norm.std():.4f} mean={z_norm.mean():.4f} max={z_norm.abs().max():.4f}")
             if has_cat:
                 log_z = self.p_sample(model_out_cat, log_z, t, out_dict)
 
@@ -1070,7 +1085,15 @@ class GaussianMultinomialDiffusion(torch.nn.Module):
 
             # CFG: blend unconditional and conditional predictions
             if use_cfg:
-                model_out_uncond = self._denoise_fn(x_t, t)
+                # Use null sentinel tokens (same as training dropout), not y=None
+                # which skips AdaLN entirely — a distribution the model never saw
+                if hasattr(self._denoise_fn, "cond_cardinalities"):
+                    null_y = torch.tensor(
+                        self._denoise_fn.cond_cardinalities, device=device
+                    ).unsqueeze(0).expand(b, -1)
+                    model_out_uncond = self._denoise_fn(x_t, t, y=null_y)
+                else:
+                    model_out_uncond = self._denoise_fn(x_t, t)
                 model_out = model_out_uncond + cfg_scale * (
                     model_out - model_out_uncond
                 )
@@ -1078,8 +1101,10 @@ class GaussianMultinomialDiffusion(torch.nn.Module):
             model_out_num = model_out[:, : self.num_numerical_features]
             model_out_cat = model_out[:, self.num_numerical_features :]
             z_norm = self.gaussian_p_sample(
-                model_out_num, z_norm, t, clip_denoised=False
+                model_out_num, z_norm, t, clip_denoised=True
             )["sample"]
+            if i % 500 == 0:
+                print(f"\n  [DBG t={i:4d}] z_norm std={z_norm.std():.4f} mean={z_norm.mean():.4f} max={z_norm.abs().max():.4f}")
             if has_cat:
                 log_z = self.p_sample(model_out_cat, log_z, t, out_dict)
 

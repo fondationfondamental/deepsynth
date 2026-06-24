@@ -95,7 +95,11 @@ def decode_joint_latents(
     vae_cat_metrics="exp/vae_cat/AllSZ_run_metrics.csv",
     vae_cont_metrics="exp/vae_continue/AllSZ_run_metrics.csv",
     out_csv="exp/diffusion/synthetic_data_full.csv",
-    processed_csv="data/AllSZ_processed_test2.csv",
+    processed_csv="data/AllSZ_processed_test3.csv",
+    sample_cats=False,
+    sample_ords=False,
+    cat_temp=1.0,
+    ord_temp=1.0,
 ):
     """Decode joint diffusion latents back into a tabular synthetic dataset.
 
@@ -256,7 +260,13 @@ def decode_joint_latents(
         processed_csv,
         "--output",
         temp_cat_csv,
+        "--cat_temp", str(cat_temp),
+        "--ord_temp", str(ord_temp),
     ]
+    if sample_cats:
+        cmd_cat.append("--sample_cats")
+    if sample_ords:
+        cmd_cat.append("--sample_ords")
     subprocess.run(cmd_cat, check=True, env={**os.environ, "PYTHONPATH": "."})
 
     # Decode the continuous block
@@ -272,7 +282,13 @@ def decode_joint_latents(
         processed_csv,
         "--out_csv",
         temp_cont_csv,
+        "--cat_temp", str(cat_temp),
+        "--ord_temp", str(ord_temp),
     ]
+    if sample_cats:
+        cmd_cont.append("--sample_cats")
+    if sample_ords:
+        cmd_cont.append("--sample_ords")
     subprocess.run(cmd_cont, check=True, env={**os.environ, "PYTHONPATH": "."})
 
     # Step 7: merge the two decoded DataFrames column-wise
@@ -336,8 +352,24 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--processed_csv",
-        default="data/AllSZ_processed_test2.csv",
+        default="data/AllSZ_processed_test3.csv",
         help="Path to the preprocessed data CSV (used for column metadata)",
+    )
+    parser.add_argument(
+        "--sample_cats", action="store_true", default=False,
+        help="Sample categoricals stochastically (softmax) instead of argmax",
+    )
+    parser.add_argument(
+        "--sample_ords", action="store_true", default=False,
+        help="Sample ordinals stochastically (softmax) instead of expected-value",
+    )
+    parser.add_argument(
+        "--cat_temp", type=float, default=1.0,
+        help="Temperature for categorical softmax sampling (>1 = flatter distribution)",
+    )
+    parser.add_argument(
+        "--ord_temp", type=float, default=1.0,
+        help="Temperature for ordinal softmax (>1 = flatter distribution)",
     )
     args = parser.parse_args()
 
@@ -348,4 +380,8 @@ if __name__ == "__main__":
         vae_cont_metrics=args.vae_cont_metrics,
         out_csv=args.out_csv,
         processed_csv=args.processed_csv,
+        sample_cats=args.sample_cats,
+        sample_ords=args.sample_ords,
+        cat_temp=args.cat_temp,
+        ord_temp=args.ord_temp,
     )

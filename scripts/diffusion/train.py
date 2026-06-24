@@ -208,8 +208,9 @@ def _prepare_latent_dataset_dir(
     """
     latents = np.load(latents_path)
     mean_latent = latents.mean(axis=0, keepdims=True)
-    latents = latents - mean_latent
-    std_latent = np.ones_like(mean_latent)
+    std_latent = latents.std(axis=0, keepdims=True)
+    std_latent = np.where(std_latent < 1e-6, 1.0, std_latent)
+    latents = (latents - mean_latent) / std_latent
 
     # Concatenate continuous variables with latents if provided
     if continuous_npy is not None:
@@ -334,6 +335,7 @@ def train(
     model_params=None,
     num_timesteps=1000,
     gaussian_loss_type="mse",
+    gaussian_parametrization="eps",
     scheduler="cosine",
     use_min_snr=False,
     snr_gamma=5.0,
@@ -440,6 +442,7 @@ def train(
         num_numerical_features=num_numerical_features,
         denoise_fn=model,
         gaussian_loss_type=gaussian_loss_type,
+        gaussian_parametrization=gaussian_parametrization,
         num_timesteps=num_timesteps,
         scheduler=scheduler,
         device=device,

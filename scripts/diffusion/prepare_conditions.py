@@ -15,7 +15,7 @@ Outputs:
 
 Usage:
     python scripts/diffusion/prepare_conditions.py \
-        --processed_csv data/AllSZ_processed_test2.csv \
+        --processed_csv data/AllSZ_processed_test3.csv \
         --out_npy exp/diffusion/cond.npy
 """
 
@@ -28,26 +28,38 @@ import pandas as pd
 
 # Extended set of categorical variables for conditioning
 DEFAULT_COLS = [
-    "maristat",
+    "sex",
+    "arm",
+    "siteid",
     "stprof",
-    "vie",
     "jobclas",
-    "saltyp",
-    "dette",
-    "jobdur",
-    "rad_prisetraitement",
-    "ppartpremier_episode",
-    "cyclopremier_episode",
-    "cyclerap",
-    "remisc",
-    "saison",
-    "rad_tb_anx",
-    "rad_tb_subst",
+    "lvsbjind",
+    "hooccur_arret_travail_actuel",
+    "naisstyp",
+    "prembrth",
+    "honeonat",
+    "mere_structure",
+    "pere_structure",
+    "somat_all",
+    "suncf_cigarettes_lt",
 ]
 
 
 def load_preprocessed(csv_path):
-    """Load a two-row-header preprocessed CSV (header + type metadata)."""
+    """Load a preprocessed CSV that uses the first two rows as header and type metadata.
+
+    The file format has: row 0 = column names, row 1 = type tags ("cat", "ord",
+    "continue"), rows 2+ = data. This function returns the data rows with the
+    correct column names and the type metadata as a separate Series.
+
+    Args:
+        csv_path (str): Path to the preprocessed CSV file.
+
+    Returns:
+        tuple:
+            df_data (pd.DataFrame): Data rows with column names set.
+            metadata_row (pd.Series): Type tag per column, indexed by column name.
+    """
     df = pd.read_csv(
         csv_path, header=None, sep=",", low_memory=False, encoding="utf-8-sig"
     )
@@ -60,13 +72,27 @@ def load_preprocessed(csv_path):
 
 
 def extract_conditions(csv_path, cond_cols):
-    """Extract integer-coded conditioning columns from the preprocessed CSV.
+    """Extract and encode conditioning columns from the preprocessed CSV.
+
+    Reads the requested columns, converts them to integer indices, and remaps
+    the missing-value sentinel (-1 or NaN) to a dedicated "missing token"
+    placed at index = cardinality, consistent with the embedding convention
+    used in the multi-conditional diffusion backbone.
+
+    Args:
+        csv_path (str)      : Path to the preprocessed CSV file.
+        cond_cols (list[str]): Names of conditioning columns to extract.
 
     Returns:
-        cond (np.ndarray): (N, n_cond) int64 with -1 remapped to cardinality
-                           (the dedicated "missing" token used by embeddings).
-        cardinalities (list[int]): Number of valid categories per column,
-                                   excluding the missing token.
+        tuple:
+            cond (np.ndarray)       : Integer conditioning matrix of shape (N, n_cond),
+                                      where missing values are encoded as cardinality[j].
+            cardinalities (list[int]): Number of valid categories per column,
+                                       excluding the missing token.
+
+    Raises:
+        ValueError: If any requested column is absent from the CSV.
+        ValueError: If a column contains no valid (non-missing) values.
     """
     df_data, metadata = load_preprocessed(csv_path)
     missing = [c for c in cond_cols if c not in df_data.columns]
@@ -95,8 +121,25 @@ def extract_conditions(csv_path, cond_cols):
 
 
 def main():
+    """CLI entry point for conditioning variable preparation.
+
+    Extracts the specified conditioning columns from the preprocessed CSV,
+    encodes them as integer arrays with a dedicated missing token, and saves
+    the result as a .npy file alongside a JSON file listing column names and
+    cardinalities. The output is row-aligned with the joint latent array so
+    that row i of cond.npy corresponds to row i of latents_joint.npy.
+
+    Inputs (CLI args):
+        --processed_csv : Preprocessed CSV with type metadata row.
+        --out_npy       : Destination path for the conditioning matrix (.npy).
+        --cond_cols     : Column names to use as conditioning variables.
+
+    Outputs:
+        {out_npy}                          : (N, n_cond) int64 conditioning matrix.
+        {out_npy without .npy}_cardinalities.json : Column names and cardinalities.
+    """
     p = argparse.ArgumentParser()
-    p.add_argument("--processed_csv", default="data/AllSZ_processed_test2.csv")
+    p.add_argument("--processed_csv", default="data/AllSZ_processed_test3.csv")
     p.add_argument("--out_npy", default="exp/diffusion/cond.npy")
     p.add_argument(
         "--cond_cols",

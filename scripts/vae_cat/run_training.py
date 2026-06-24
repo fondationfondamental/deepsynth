@@ -1,20 +1,25 @@
-"""scripts/vae/run_training.py
+"""scripts/vae_cat/run_training.py
 
-Train a TabVAE on preprocessed tabular data, run it N times with different
-seeds, evaluate each run, and select the best one based on a composite score.
+Train a cat/ord TabVAE on preprocessed tabular data, run it N times with
+different seeds, evaluate each run, and select the best one based on a
+composite score.
+
+Numeric columns are disabled in this script (continuous_cols = []); only
+categorical and ordinal features are encoded. Auxiliary conditioning heads
+supervise the latent mean to encode the COND_COLS variables geometrically.
 
 Pipeline:
     CSV  →  load_preprocessed_data()
-         →  train_vae()  (repeated N times)
+         →  train_vae()  (repeated N times with seeds 42, 43, 44)
          →  evaluate_model()
          →  encode_dataset_and_save()
-         →  select_best_run()
-         →  exp/vae/latents/AllSZ_latents_run<k>.npy
+         →  select best run by composite score among beta_ok runs
+         →  exp/vae_cat/latents/AllSZ_latents_run<k>.npy
 
 Output files:
-    exp/vae/AllSZ_run_metrics.csv   Per-run metrics + config.
-    exp/vae/train_config.json       Column lists used during training.
-    exp/vae/latents/*.npy           Latent vectors for each run.
+    exp/vae_cat/AllSZ_run_metrics.csv   Per-run metrics + config.
+    exp/vae_cat/train_config.json       Column lists (cat_cols, ord_cols) for decoding.
+    exp/vae_cat/latents/*.npy           Latent vectors for each run.
 """
 
 import json
@@ -81,7 +86,7 @@ def load_preprocessed_data(filename):
 # Dataset preparation
 # ---------------------------------------------------------------------------
 
-df_processed, metadata = load_preprocessed_data("data/AllSZ_processed_test2.csv")
+df_processed, metadata = load_preprocessed_data("data/AllSZ_processed_test3.csv")
 
 # Continuous columns are disabled for this experiment (kept as an empty list).
 # To re-enable them, uncomment the first assignment.
@@ -145,21 +150,21 @@ ord_cardinalities = get_cardinalities(X_ord)
 # Auxiliary conditioning: which cat_cols are COND_COLS?
 # aux heads will supervise the latent to encode these variables geometrically.
 COND_COLS = [
-    "maristat",
+    "sex",
+    "arm",
+    "siteid",
     "stprof",
-    "vie",
     "jobclas",
-    "saltyp",
-    "dette",
-    "jobdur",
-    "rad_prisetraitement",
-    "ppartpremier_episode",
-    "cyclopremier_episode",
-    "cyclerap",
-    "remisc",
-    "saison",
-    "rad_tb_anx",
-    "rad_tb_subst",
+    "lvsbjind",
+    "hooccur_arret_travail_actuel",
+    "naisstyp",
+    "prembrth",
+    "honeonat",
+    "mdq_",
+    "mere_structure",
+    "pere_structure",
+    "somat_all",
+    "suncf_cigarettes_lt",
 ]
 cond_cat_indices = [cat_cols.index(c) for c in COND_COLS if c in cat_cols]
 cond_cardinalities_aux = [cat_cardinalities[i] for i in cond_cat_indices]
@@ -172,6 +177,11 @@ print(f"Ordinal variables: {len(ord_cols)}")
 
 
 def set_seed(seed):
+    """Set random seeds for NumPy, PyTorch CPU, and all CUDA devices.
+
+    Args:
+        seed (int): Seed value.
+    """
     np.random.seed(seed)
     torch.manual_seed(seed)
     if torch.cuda.is_available():
@@ -241,7 +251,6 @@ for run_idx in range(3):
     try:
         # Train the VAE for this run; the model is returned for evaluation
         model = train_vae(
-            X_num=X_num,
             X_cat=X_cat,
             X_ord=X_ord,
             cat_cardinalities=cat_cardinalities,
@@ -261,6 +270,7 @@ for run_idx in range(3):
             Ki=best_cfg["Ki"],
             hidden_dim=best_cfg["hidden_dim"],
             nhead=best_cfg["nhead"],
+            corr_ssim_weight=0.1
         )
     finally:
         # Always restore stdout even if training raises an exception
@@ -304,7 +314,6 @@ for run_idx in range(3):
     os.makedirs(os.path.dirname(out_file), exist_ok=True)
     encode_dataset_and_save(
         model=model,
-        X_num=X_num,
         X_cat=X_cat,
         X_ord=X_ord,
         out_file=out_file,
@@ -340,7 +349,6 @@ for run_idx in range(3):
 
 os.makedirs("exp/vae_cat", exist_ok=True)
 config = {
-    "continuous_cols": continuous_cols,
     "cat_cols": cat_cols,
     "ord_cols": ord_cols,
 }

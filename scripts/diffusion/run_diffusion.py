@@ -1,3 +1,23 @@
+"""scripts/diffusion/run_diffusion.py
+
+Train a diffusion model on joint VAE latents and sample new synthetic latents
+from it. Supports conditional generation via Classifier-Free Guidance (CFG)
+when conditioning variables (social / demographic) are provided.
+
+The latent space is assumed to be already normalized (mean ≈ 0, std ≈ 1)
+by encode_joint_latents.py, so no whitening is applied here.
+
+Pipeline:
+    joint latents (.npy) [+ optional conditioning matrix (.npy)]
+        → diffusion training (Gaussian multinomial diffusion, x0 or eps parametrization)
+        → EMA model checkpoint (model_ema.pt)
+        → diffusion sampling with CFG
+        → synthetic latents (X_num_train.npy in parent_dir)
+
+Module structure:
+    1. main() – CLI entry point: parses args, trains, and samples.
+"""
+
 import argparse
 import json
 import os
@@ -10,6 +30,32 @@ from scripts.diffusion.train import train
 
 
 def main():
+    """CLI entry point for diffusion training and sampling.
+
+    Reads hyperparameters from CLI (or overrides them from best_diffusion_json),
+    optionally loads conditioning cardinalities from a JSON file, then:
+      - Trains a Gaussian diffusion model on the joint latent vectors unless
+        --skip_train is set (in which case it reuses an existing model_ema.pt).
+      - Samples num_samples new latent vectors from the trained model using
+        Classifier-Free Guidance when conditioning is provided.
+
+    The number of samples defaults to the size of the real latent dataset so
+    the synthetic dataset matches the real one in size.
+
+    Inputs (CLI args):
+        --latent_npy              : Joint latent vectors to train on (.npy).
+        --best_diffusion_json     : Optional JSON with best hyperparameters
+                                    (overrides steps, lr, num_timesteps, scheduler).
+        --parent_dir              : Directory for model checkpoints and outputs.
+        --cond_npy                : Optional conditioning matrix for CFG.
+        --cond_cardinalities_json : JSON with cardinalities for conditioning columns.
+        --skip_train              : Skip training and use existing model_ema.pt.
+        --cfg_scale               : CFG guidance scale at sampling (1.0 = no guidance).
+
+    Outputs:
+        {parent_dir}/model_ema.pt        : Trained EMA diffusion model checkpoint.
+        {parent_dir}/X_num_train.npy     : Sampled synthetic latent vectors.
+    """
     p = argparse.ArgumentParser()
     p.add_argument(
         "--best_vae_json", default=None, help="JSON with best VAE run (latents_file)."
@@ -31,6 +77,7 @@ def main():
     p.add_argument("--num_timesteps", type=int, default=2000)
     p.add_argument("--scheduler", default="linear")
     p.add_argument("--gaussian_loss_type", default="mse")
+    p.add_argument("--gaussian_parametrization", default="eps", choices=["eps", "x0"])
     p.add_argument(
         "--use_min_snr",
         action="store_true",
@@ -45,6 +92,8 @@ def main():
     p.add_argument("--real_data_path", default="data/higgs-small")
     p.add_argument("--sample", action="store_true", default=True)
     p.add_argument("--no-sample", action="store_false", dest="sample")
+    p.add_argument("--skip_train", action="store_true", default=False,
+                   help="Skip training and only run sampling (model_ema.pt must already exist)")
     p.add_argument("--num_samples", type=int, default=None)
     p.add_argument("--match_real_size", action="store_true", default=True)
     p.add_argument("--no-match_real_size", action="store_false", dest="match_real_size")
@@ -172,28 +221,32 @@ def main():
         "y_policy": "default",
     }
 
-    train(
-        parent_dir=args.parent_dir,
-        latent_npy=args.latent_npy,
-        continuous_npy=args.continuous_npy,
-        cond_npy=args.cond_npy,
-        cond_cardinalities=cond_cardinalities,
-        steps=args.steps,
-        lr=args.lr,
-        weight_decay=args.weight_decay,
-        batch_size=args.batch_size,
-        model_type=model_type,
-        model_params=model_params,
-        num_timesteps=args.num_timesteps,
-        gaussian_loss_type=args.gaussian_loss_type,
-        scheduler=args.scheduler,
-        use_min_snr=args.use_min_snr,
-        snr_gamma=args.snr_gamma,
-        T_dict=T_dict,
-        device=torch.device(args.device),
-        seed=args.seed,
-        correlation_weight=args.correlation_weight,
-    )
+    if args.skip_train:
+        print("[INFO] --skip_train: skipping training, using existing model_ema.pt")
+    else:
+        train(
+            parent_dir=args.parent_dir,
+            latent_npy=args.latent_npy,
+            continuous_npy=args.continuous_npy,
+            cond_npy=args.cond_npy,
+            cond_cardinalities=cond_cardinalities,
+            steps=args.steps,
+            lr=args.lr,
+            weight_decay=args.weight_decay,
+            batch_size=args.batch_size,
+            model_type=model_type,
+            model_params=model_params,
+            num_timesteps=args.num_timesteps,
+            gaussian_loss_type=args.gaussian_loss_type,
+            gaussian_parametrization=args.gaussian_parametrization,
+            scheduler=args.scheduler,
+            use_min_snr=args.use_min_snr,
+            snr_gamma=args.snr_gamma,
+            T_dict=T_dict,
+            device=torch.device(args.device),
+            seed=args.seed,
+            correlation_weight=args.correlation_weight,
+        )
 
     if args.sample:
         model_path = args.model_path or os.path.join(args.parent_dir, "model_ema.pt")
@@ -236,6 +289,7 @@ def main():
             model_path=model_path,
             num_timesteps=args.num_timesteps,
             gaussian_loss_type=args.gaussian_loss_type,
+            gaussian_parametrization=args.gaussian_parametrization,
             scheduler=args.scheduler,
             T_dict=sample_T_dict,
             clip_low=args.clip_low,

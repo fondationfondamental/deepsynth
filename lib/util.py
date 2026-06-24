@@ -46,7 +46,15 @@ class TaskType(enum.Enum):
         return self.value
 
 
-class Timer(zero.Timer):
+import time as _time
+
+class Timer:
+    def __init__(self):
+        self._start = None
+    def run(self):
+        self._start = _time.time()
+    def __call__(self):
+        return _time.time() - (self._start or _time.time())
     @classmethod
     def launch(cls) -> 'Timer':
         timer = cls()

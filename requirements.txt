@@ -1,4 +1,5 @@
 catboost==1.2.8
+dvc==3.55.2
 category-encoders==2.6.3
 dython==0.7.4
 icecream==2.1.3

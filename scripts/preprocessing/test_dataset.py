@@ -29,7 +29,9 @@ Output
 """
 
 import csv
+import json
 import os
+import pickle
 from functools import reduce
 
 import numpy as np
@@ -42,7 +44,9 @@ from sklearn.preprocessing import QuantileTransformer
 # ---------------------------------------------------------------------------
 
 DATA_DIR          = "data/Data_new2"
-OUTPUT_CSV        = "data/AllSZ_processed_test3.csv"
+OUTPUT_CSV        = "data/BP_processed.csv"
+OUTPUT_META       = "data/BP_processed_metadata.json"
+OUTPUT_QT         = "data/BP_processed_quantile_transformers.pkl"
 MISSING_THRESHOLD = 0.95   # drop columns with more than 95% missing/−1
 DOMINANCE_THRESH  = 0.98   # drop cat/ord columns where one value > 98%
 VALID_TYPES       = {"cat", "ord", "continue", "heure"}
@@ -205,7 +209,7 @@ def filter_dominant(df, cols, threshold=DOMINANCE_THRESH):
 
 
 def encode_categorical(df, cols):
-    X, cards = [], []
+    X, cards, legends = [], [], {}
     for col in cols:
         s    = df[col]
         mask = s.notna() & ~s.eq(-1) & ~s.astype(str).eq("-1")
@@ -214,15 +218,17 @@ def encode_categorical(df, cols):
             codes, uniques = pd.factorize(s[mask].astype(str), sort=True)
             enc[mask.values] = codes
             cards.append(len(uniques))
+            legends[col] = list(uniques)
         else:
             cards.append(0)
+            legends[col] = []
         X.append(enc)
     arr = np.stack(X, axis=1) if X else np.empty((len(df), 0), dtype=np.int64)
-    return arr, cards
+    return arr, cards, legends
 
 
 def encode_ordinal(df, cols):
-    X, cards = [], []
+    X, cards, legends = [], [], {}
     for col in cols:
         s    = df[col]
         mask = s.notna() & ~s.eq(-1) & ~s.astype(str).eq("-1")
@@ -239,11 +245,13 @@ def encode_ordinal(df, cols):
                 mapping = {v: i for i, v in enumerate(uniques)}
                 enc[mask.values] = vals.astype(str).map(mapping).astype(np.int64)
             cards.append(len(uniques))
+            legends[col] = list(uniques)
         else:
             cards.append(0)
+            legends[col] = []
         X.append(enc)
     arr = np.stack(X, axis=1) if X else np.empty((len(df), 0), dtype=np.int64)
-    return arr, cards
+    return arr, cards, legends
 
 
 def encode_time_cyclic(t):
@@ -342,6 +350,7 @@ if time_features:
 else:
     num_cols = continuous_cols
 
+quantile_transformers = {}
 for i in range(X_num.shape[1]):
     col  = X_num[:, i]
     mask = ~np.isnan(col)
@@ -352,7 +361,11 @@ for i in range(X_num.shape[1]):
             random_state=42,
         )
         col[mask] = qt.fit_transform(col[mask].reshape(-1, 1)).flatten()
+        quantile_transformers[num_cols[i]] = qt
     X_num[:, i] = col
+
+with open(OUTPUT_QT, "wb") as f:
+    pickle.dump(quantile_transformers, f)
 
 # ------------------------------------------------------------------
 # Cat / Ord: dominance filter then encode
@@ -365,8 +378,8 @@ removed = (set(cat_cols) - set(cat_cols_f)) | (set(ord_cols) - set(ord_cols_f))
 if removed:
     metadata = metadata.drop(list(removed), errors="ignore")
 
-X_cat, _ = encode_categorical(df_merged, cat_cols_f)
-X_ord, _ = encode_ordinal(df_merged, ord_cols_f)
+X_cat, cat_cards, cat_legends = encode_categorical(df_merged, cat_cols_f)
+X_ord, ord_cards, ord_legends = encode_ordinal(df_merged, ord_cols_f)
 
 # ------------------------------------------------------------------
 # Assemble and save
@@ -392,3 +405,39 @@ df_export.to_csv(OUTPUT_CSV, index=False, quoting=csv.QUOTE_MINIMAL,
 
 print(f"\nDataset saved to {OUTPUT_CSV}")
 print(f"  {df_processed.shape[0]} patients × {df_processed.shape[1] - 1} variables")
+
+# ------------------------------------------------------------------
+# Export JSON legend (code -> original category value, per cat/ord column)
+# ------------------------------------------------------------------
+
+
+def _build_categorical_struct(legends):
+    struct = {}
+    for col, cats in legends.items():
+        code_to_value = {str(i): str(v) for i, v in enumerate(cats)}
+        value_to_code = {str(v): i for i, v in enumerate(cats)}
+        struct[col] = {
+            "cardinality": len(cats),
+            # -1 is the missing-value sentinel used throughout the encoded CSV,
+            # not one of the fitted categories below.
+            "missing_code": -1,
+            "code_to_value": code_to_value,
+            "value_to_code": value_to_code,
+        }
+    return struct
+
+
+categorical_struct = _build_categorical_struct(cat_legends)
+categorical_struct.update(_build_categorical_struct(ord_legends))
+
+meta = {
+    "continuous_cols": continuous_cols,
+    "ordinal_cols": ord_cols_f,
+    "cat_cols": cat_cols_f,
+    "heure_cols": time_cols,
+    "categorical": categorical_struct,
+}
+with open(OUTPUT_META, "w") as f:
+    json.dump(meta, f, indent=4, ensure_ascii=False)
+
+print(f"Metadata legend saved to {OUTPUT_META}")

@@ -95,11 +95,14 @@ def decode_joint_latents(
     vae_cat_metrics="exp/vae_cat/AllSZ_run_metrics.csv",
     vae_cont_metrics="exp/vae_continue/AllSZ_run_metrics.csv",
     out_csv="exp/diffusion/synthetic_data_full.csv",
-    processed_csv="data/AllSZ_processed_test3.csv",
+    processed_csv="data/BP_processed.csv",
     sample_cats=False,
     sample_ords=False,
     cat_temp=1.0,
     ord_temp=1.0,
+    decoded_out_csv=None,
+    metadata_json="data/BP_processed_metadata.json",
+    quantile_transformers_pkl="data/BP_processed_quantile_transformers.pkl",
 ):
     """Decode joint diffusion latents back into a tabular synthetic dataset.
 
@@ -128,6 +131,13 @@ def decode_joint_latents(
         out_csv (str)            : Destination path for the merged synthetic CSV.
         processed_csv (str)      : Preprocessed data CSV (passed to the decoding
                                    sub-scripts for column metadata).
+        decoded_out_csv (str)    : If set, also run scripts/preprocessing/decode_dataset.py
+                                   on out_csv to recover human-readable values
+                                   (original units/labels) at this path.
+        metadata_json (str)      : Metadata JSON produced by test_dataset.py, passed
+                                   through to decode_dataset.py.
+        quantile_transformers_pkl (str): Fitted QuantileTransformers pickle produced
+                                   by test_dataset.py, passed through to decode_dataset.py.
 
     Returns:
         pd.DataFrame: Merged synthetic dataset (N rows, all columns).
@@ -294,6 +304,10 @@ def decode_joint_latents(
     # Step 7: merge the two decoded DataFrames column-wise
     print("\n[7/7] Merging decoded data")
     df_cat = pd.read_csv(temp_cat_csv)
+    # decode_latents_diffusion_cat.py prepends a metadata/type row (unlike
+    # decode_latents_diffusion_cont.py, which doesn't) — drop it here so both
+    # blocks have the same row count and align sample-for-sample.
+    df_cat = df_cat.iloc[1:].reset_index(drop=True)
     df_cont = pd.read_csv(temp_cont_csv)
     df_full = pd.concat([df_cat, df_cont], axis=1)
 
@@ -315,6 +329,24 @@ def decode_joint_latents(
     print(f"   - Final dataset    : {df_full.shape}")
     print(f"\n Output file:")
     print(f"   - {out_csv}")
+
+    # Step 9 (optional): recover human-readable values via decode_dataset.py.
+    # out_csv above keeps the encoded layout (integer cat/ord codes,
+    # quantile-normalized continuous floats) — decode_dataset.py inverts that
+    # back to the original units/labels using the metadata + fitted
+    # QuantileTransformers saved by test_dataset.py.
+    if decoded_out_csv:
+        print(f"\n[8/8] Decoding to human-readable values")
+        cmd_decode = [
+            "python",
+            "scripts/preprocessing/decode_dataset.py",
+            "--input", out_csv,
+            "--output", decoded_out_csv,
+            "--metadata", metadata_json,
+            "--quantile-transformers", quantile_transformers_pkl,
+        ]
+        subprocess.run(cmd_decode, check=True, env={**os.environ, "PYTHONPATH": "."})
+        print(f"   - {decoded_out_csv}")
 
     return df_full
 
@@ -352,7 +384,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--processed_csv",
-        default="data/AllSZ_processed_test3.csv",
+        default="data/BP_processed.csv",
         help="Path to the preprocessed data CSV (used for column metadata)",
     )
     parser.add_argument(
@@ -371,6 +403,22 @@ if __name__ == "__main__":
         "--ord_temp", type=float, default=1.0,
         help="Temperature for ordinal softmax (>1 = flatter distribution)",
     )
+    parser.add_argument(
+        "--decoded_out_csv", default=None,
+        help="If set, also decode out_csv into human-readable values (original "
+             "units/labels) at this path via scripts/preprocessing/decode_dataset.py",
+    )
+    parser.add_argument(
+        "--metadata_json",
+        default="data/BP_processed_metadata.json",
+        help="Metadata JSON produced by test_dataset.py (for --decoded_out_csv)",
+    )
+    parser.add_argument(
+        "--quantile_transformers_pkl",
+        default="data/BP_processed_quantile_transformers.pkl",
+        help="Fitted QuantileTransformers pickle produced by test_dataset.py "
+             "(for --decoded_out_csv)",
+    )
     args = parser.parse_args()
 
     decode_joint_latents(
@@ -384,4 +432,7 @@ if __name__ == "__main__":
         sample_ords=args.sample_ords,
         cat_temp=args.cat_temp,
         ord_temp=args.ord_temp,
+        decoded_out_csv=args.decoded_out_csv,
+        metadata_json=args.metadata_json,
+        quantile_transformers_pkl=args.quantile_transformers_pkl,
     )

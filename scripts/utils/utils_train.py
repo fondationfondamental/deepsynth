@@ -12,16 +12,14 @@ Main responsibilities:
 import numpy as np
 import os
 import lib
-from tab_ddpm.modules import MLPDiffusion, ResNetDiffusion
+from tab_ddpm.modules import MLPDiffusion, MLPDiffusionMultiCond, ResNetDiffusion
+
 
 # crée le modèle de diffusion qui va prédire les paramètres du bruit
 # reçoit xt et t et renvoie x0 ou bruit
 def get_model(
-    model_name: str,
-    model_params: dict,
-    n_num_features: int,
-    category_sizes: list
-) -> object: 
+    model_name: str, model_params: dict, n_num_features: int, category_sizes: list
+) -> object:
     """Create the denoising network given a name and parameter dict.
 
     Args:
@@ -34,13 +32,24 @@ def get_model(
         Instantiated torch model.
     """
     print(model_name)
-    if model_name == 'mlp':
+    if model_name == "mlp":
         model = MLPDiffusion(**model_params)
-    elif model_name == 'resnet':
+    elif model_name == "mlp_multicond":
+        # Multi-variable conditioning: model_params must contain
+        # 'd_in', 'cond_cardinalities', 'rtdl_params' and optionally 'dim_t'.
+        # Drop legacy keys that don't apply to MLPDiffusionMultiCond.
+        params = {
+            k: v
+            for k, v in model_params.items()
+            if k not in ("num_classes", "is_y_cond")
+        }
+        model = MLPDiffusionMultiCond(**params)
+    elif model_name == "resnet":
         model = ResNetDiffusion(**model_params)
     else:
         raise "Unknown model!"
     return model
+
 
 def update_ema(target_params: list, source_params: list, rate: float = 0.999):
     """
@@ -53,10 +62,12 @@ def update_ema(target_params: list, source_params: list, rate: float = 0.999):
     for targ, src in zip(target_params, source_params):
         targ.detach().mul_(rate).add_(src.detach(), alpha=1 - rate)
 
+
 def concat_y_to_X(X: np.ndarray, y: np.ndarray) -> np.ndarray:
     if X is None:
         return y.reshape(-1, 1)
     return np.concatenate([y.reshape(-1, 1), X], axis=1)
+
 
 # prend données brutes et les transforme en données utilisables par le modèle
 def make_dataset(
@@ -64,15 +75,22 @@ def make_dataset(
     T: lib.Transformations,
     num_classes: int,
     is_y_cond: bool,
-    change_val: bool
+    change_val: bool,
 ):
     # classification
     if num_classes > 0:
-        X_cat = {} if os.path.exists(os.path.join(data_path, 'X_cat_train.npy')) or not is_y_cond else None
-        X_num = {} if os.path.exists(os.path.join(data_path, 'X_num_train.npy')) else None
-        y = {} 
+        X_cat = (
+            {}
+            if os.path.exists(os.path.join(data_path, "X_cat_train.npy"))
+            or not is_y_cond
+            else None
+        )
+        X_num = (
+            {} if os.path.exists(os.path.join(data_path, "X_num_train.npy")) else None
+        )
+        y = {}
 
-        for split in ['train', 'val', 'test']:
+        for split in ["train", "val", "test"]:
             X_num_t, X_cat_t, y_t = lib.read_pure_data(data_path, split)
             if X_num is not None:
                 X_num[split] = X_num_t
@@ -83,11 +101,18 @@ def make_dataset(
             y[split] = y_t
     else:
         # regression
-        X_cat = {} if os.path.exists(os.path.join(data_path, 'X_cat_train.npy')) else None
-        X_num = {} if os.path.exists(os.path.join(data_path, 'X_num_train.npy')) or not is_y_cond else None
+        X_cat = (
+            {} if os.path.exists(os.path.join(data_path, "X_cat_train.npy")) else None
+        )
+        X_num = (
+            {}
+            if os.path.exists(os.path.join(data_path, "X_num_train.npy"))
+            or not is_y_cond
+            else None
+        )
         y = {}
 
-        for split in ['train', 'val', 'test']:
+        for split in ["train", "val", "test"]:
             X_num_t, X_cat_t, y_t = lib.read_pure_data(data_path, split)
             if not is_y_cond:
                 X_num_t = concat_y_to_X(X_num_t, y_t)
@@ -97,19 +122,26 @@ def make_dataset(
                 X_cat[split] = X_cat_t
             y[split] = y_t
 
-    info = lib.load_json(os.path.join(data_path, 'info.json'))
+    info = lib.load_json(os.path.join(data_path, "info.json"))
 
     # Filter out constant categorical columns (cardinality=1) to prevent NaN in multinomial diffusion
     if X_cat is not None:
         import numpy as np
-        train_cat = X_cat['train']
-        cardinalities = [len(np.unique(train_cat[:, i])) for i in range(train_cat.shape[1])]
+
+        train_cat = X_cat["train"]
+        cardinalities = [
+            len(np.unique(train_cat[:, i])) for i in range(train_cat.shape[1])
+        ]
         valid_cols = [i for i, card in enumerate(cardinalities) if card > 1]
         if len(valid_cols) < train_cat.shape[1]:
-            print(f"[WARNING] Dropping {train_cat.shape[1] - len(valid_cols)} constant categorical columns")
+            print(
+                f"[WARNING] Dropping {train_cat.shape[1] - len(valid_cols)} constant categorical columns"
+            )
             print(f"  Cardinalities: {cardinalities}")
             if len(valid_cols) == 0:
-                print("[WARNING] No valid categorical columns remain, setting X_cat to None")
+                print(
+                    "[WARNING] No valid categorical columns remain, setting X_cat to None"
+                )
                 X_cat = None
             else:
                 for split in X_cat.keys():
@@ -120,11 +152,11 @@ def make_dataset(
         X_cat,
         y,
         y_info={},
-        task_type=lib.TaskType(info['task_type']),
-        n_classes=info.get('n_classes')
+        task_type=lib.TaskType(info["task_type"]),
+        n_classes=info.get("n_classes"),
     )
 
     if change_val:
         D = lib.change_val(D)
-    
+
     return lib.transform_dataset(D, T, None)

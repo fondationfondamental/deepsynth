@@ -36,6 +36,8 @@ class Trainer:
         weight_decay,
         steps,
         device=torch.device("cuda:1"),
+        correlation_weight=0.0,
+        target_corr_matrix=None,
     ):
         """Initialize the trainer.
 
@@ -59,7 +61,11 @@ class Trainer:
             self.diffusion.parameters(), lr=lr, weight_decay=weight_decay
         )
         self.device = device
-        self.loss_history = pd.DataFrame(columns=["step", "mloss", "gloss", "loss"])
+        self.correlation_weight = correlation_weight
+        self.target_corr_matrix = target_corr_matrix
+        self.loss_history = pd.DataFrame(
+            columns=["step", "mloss", "gloss", "loss", "corr_loss"]
+        )
         self.log_every = 100
         self.print_every = 500
         self.ema_every = 1000
@@ -87,18 +93,49 @@ class Trainer:
         Returns:
             loss_multi: Multinomial loss.
             loss_gauss: Gaussian loss.
+            corr_loss: Correlation loss.
         """
         x = x.to(self.device)
         for k in out_dict:
             out_dict[k] = out_dict[k].long().to(self.device)
         self.optimizer.zero_grad()
-        loss_multi, loss_gauss = self.diffusion.mixed_loss(x, out_dict)
-        loss = loss_multi + loss_gauss
+        loss_multi, loss_gauss, pred_xstart = self.diffusion.mixed_loss(x, out_dict)
+
+        # Correlation + variance regularization on pred_xstart (predicted x_0)
+        # Operating on pred_xstart is more meaningful than on x (noisy input):
+        #   - Variance loss forces std(pred_xstart)≈1 per dim → prevents latent explosion
+        #   - Correlation loss aligns the predicted x_0 distribution with real latent correlations
+        corr_loss = torch.tensor(0.0, device=self.device)
+        if self.correlation_weight > 0 and pred_xstart is not None:
+            if pred_xstart.shape[0] >= 10 and pred_xstart.shape[1] >= 2:
+                # Clamp to data range: at t→T, pred_xstart is amplified by 1/sqrt(alpha_bar)→∞
+                # which makes (std-1)² blow up. Clamping to [-6,6] keeps it in the data range.
+                pred_for_reg = pred_xstart.clamp(-6.0, 6.0)
+                pred_std_per_dim = pred_for_reg.std(dim=0)
+
+                # Variance penalty normalised to [0,1]: max std for clamp[-6,6] is ~3.46
+                # so max (std-1)²/25 ≈ 0.24, comparable with GLoss ~0.4
+                var_loss = torch.mean((pred_std_per_dim - 1.0) ** 2) / 25.0
+
+                # Correlation loss: compare batch corr of pred_xstart vs target
+                corr_loss = var_loss
+                if self.target_corr_matrix is not None:
+                    pred_centered = pred_for_reg - pred_for_reg.mean(
+                        dim=0, keepdim=True
+                    )
+                    pred_norm = pred_centered / (pred_std_per_dim.unsqueeze(0) + 1e-8)
+                    batch_corr = torch.mm(pred_norm.t(), pred_norm) / (
+                        pred_for_reg.shape[0] - 1
+                    )
+                    target = self.target_corr_matrix.to(self.device)
+                    corr_loss = var_loss + torch.mean((batch_corr - target) ** 2)
+
+        loss = loss_multi + loss_gauss + self.correlation_weight * corr_loss
         loss.backward()
         torch.nn.utils.clip_grad_norm_(self.diffusion.parameters(), max_norm=1.0)
         self.optimizer.step()
 
-        return loss_multi, loss_gauss
+        return loss_multi, loss_gauss, corr_loss
 
     # boucle d'entraînement
     def run_loop(self):
@@ -106,35 +143,44 @@ class Trainer:
         step = 0
         curr_loss_multi = 0.0
         curr_loss_gauss = 0.0
+        curr_corr_loss = 0.0
 
         curr_count = 0
         while step < self.steps:
-            x, out_dict = next(self.train_iter)
-            out_dict = {"y": out_dict}
-            batch_loss_multi, batch_loss_gauss = self._run_step(x, out_dict)
+            x, y = next(self.train_iter)
+            # For multi-conditional training, y is already a tensor of shape (B, n_cond)
+            # For unconditional training, y is a scalar tensor
+            out_dict = {"y": y}
+            batch_loss_multi, batch_loss_gauss, batch_corr_loss = self._run_step(
+                x, out_dict
+            )
 
             self._anneal_lr(step)
 
             curr_count += len(x)
             curr_loss_multi += batch_loss_multi.item() * len(x)
             curr_loss_gauss += batch_loss_gauss.item() * len(x)
+            curr_corr_loss += batch_corr_loss.item() * len(x)
 
             if (step + 1) % self.log_every == 0:
                 mloss = np.around(curr_loss_multi / curr_count, 4)
                 gloss = np.around(curr_loss_gauss / curr_count, 4)
+                closs = np.around(curr_corr_loss / curr_count, 4)
                 if (step + 1) % self.print_every == 0:
                     print(
-                        f"Step {(step + 1)}/{self.steps} MLoss: {mloss} GLoss: {gloss} Sum: {mloss + gloss}"
+                        f"Step {(step + 1)}/{self.steps} MLoss: {mloss} GLoss: {gloss} CLoss: {closs} Sum: {mloss + gloss + self.correlation_weight * closs}"
                     )
                 self.loss_history.loc[len(self.loss_history)] = [
                     step + 1,
                     mloss,
                     gloss,
                     mloss + gloss,
+                    closs,
                 ]
                 curr_count = 0
                 curr_loss_gauss = 0.0
                 curr_loss_multi = 0.0
+                curr_corr_loss = 0.0
 
             # moyenne glissante des poids
             update_ema(
@@ -153,6 +199,7 @@ def _prepare_latent_dataset_dir(
     cat_npy: str | None = None,
     ord_npy: str | None = None,
     continuous_npy: str | None = None,
+    cond_npy: str | None = None,
 ) -> str:
     """Create a dataset folder compatible with make_dataset from latent + cat/ord arrays.
 
@@ -161,8 +208,9 @@ def _prepare_latent_dataset_dir(
     """
     latents = np.load(latents_path)
     mean_latent = latents.mean(axis=0, keepdims=True)
-    latents = latents - mean_latent
-    std_latent = np.ones_like(mean_latent)
+    std_latent = latents.std(axis=0, keepdims=True)
+    std_latent = np.where(std_latent < 1e-6, 1.0, std_latent)
+    latents = (latents - mean_latent) / std_latent
 
     # Concatenate continuous variables with latents if provided
     if continuous_npy is not None:
@@ -232,9 +280,20 @@ def _prepare_latent_dataset_dir(
         np.save(os.path.join(out_dir, "X_cat_val.npy"), X_cat_all[val_idx])
         np.save(os.path.join(out_dir, "X_cat_test.npy"), X_cat_all[test_idx])
 
-    y_train = np.zeros((n_train, 1), dtype=np.float32)
-    y_val = np.zeros((n_val, 1), dtype=np.float32)
-    y_test = np.zeros((n_test, 1), dtype=np.float32)
+    if cond_npy is not None:
+        cond = np.load(cond_npy)
+        if cond.shape[0] != latents.shape[0]:
+            raise ValueError(
+                f"cond_npy rows ({cond.shape[0]}) must match latents rows ({latents.shape[0]})"
+            )
+        cond = cond.astype(np.int64, copy=False)
+        y_train = cond[train_idx]
+        y_val = cond[val_idx]
+        y_test = cond[test_idx]
+    else:
+        y_train = np.zeros((n_train, 1), dtype=np.float32)
+        y_val = np.zeros((n_val, 1), dtype=np.float32)
+        y_test = np.zeros((n_test, 1), dtype=np.float32)
     np.save(os.path.join(out_dir, "y_train.npy"), y_train)
     np.save(os.path.join(out_dir, "y_val.npy"), y_val)
     np.save(os.path.join(out_dir, "y_test.npy"), y_test)
@@ -264,6 +323,8 @@ def train(
     real_data_path="data/higgs-small",
     latent_npy=None,
     continuous_npy=None,
+    cond_npy=None,
+    cond_cardinalities=None,
     latent_val_frac=0.1,
     latent_test_frac=0.1,
     steps=1000,
@@ -274,6 +335,7 @@ def train(
     model_params=None,
     num_timesteps=1000,
     gaussian_loss_type="mse",
+    gaussian_parametrization="eps",
     scheduler="cosine",
     use_min_snr=False,
     snr_gamma=5.0,
@@ -282,6 +344,7 @@ def train(
     device=torch.device("cuda:1"),
     seed=0,
     change_val=False,
+    correlation_weight=0.0,
 ) -> None:
     """Train a diffusion model and write checkpoints/losses under `parent_dir`.
 
@@ -314,13 +377,31 @@ def train(
             val_frac=latent_val_frac,
             test_frac=latent_test_frac,
             continuous_npy=continuous_npy,
+            cond_npy=cond_npy,
         )
     real_data_path = os.path.normpath(real_data_path)
     parent_dir = os.path.normpath(parent_dir)
 
     zero.improve_reproducibility(seed)
 
+    # When conditioning on integer-coded variables, disable y normalization
+    # (y_policy='default' would standardize integer indices into floats).
+    if cond_npy is not None:
+        T_dict = dict(T_dict)
+        T_dict["y_policy"] = None
+
     T = lib.Transformations(**T_dict)
+
+    if model_type == "mlp_multicond":
+        if cond_cardinalities is None:
+            raise ValueError(
+                "cond_cardinalities must be provided when model_type='mlp_multicond'"
+            )
+        model_params = dict(model_params)
+        model_params["cond_cardinalities"] = list(cond_cardinalities)
+        # Forward-compatible defaults so make_dataset still works (regression, y_cond=True)
+        model_params.setdefault("num_classes", 0)
+        model_params.setdefault("is_y_cond", True)
 
     dataset = make_dataset(
         real_data_path,
@@ -361,6 +442,7 @@ def train(
         num_numerical_features=num_numerical_features,
         denoise_fn=model,
         gaussian_loss_type=gaussian_loss_type,
+        gaussian_parametrization=gaussian_parametrization,
         num_timesteps=num_timesteps,
         scheduler=scheduler,
         device=device,
@@ -370,6 +452,19 @@ def train(
     diffusion.to(device)
     diffusion.train()
 
+    # Compute target correlation matrix from original latents
+    target_corr_matrix = None
+    if correlation_weight > 0 and latent_npy is not None:
+        latents = np.load(latent_npy)
+        print(f"[INFO] Computing target correlation matrix from latents...")
+        target_corr_np = np.corrcoef(latents, rowvar=False)
+        target_corr_matrix = torch.from_numpy(target_corr_np).float()
+        print(f"[INFO] Target correlation matrix shape: {target_corr_matrix.shape}")
+        off_diag = target_corr_np[np.triu_indices_from(target_corr_np, k=1)]
+        print(
+            f"[INFO] Mean |correlation| (off-diagonal, Pearson): {np.mean(np.abs(off_diag)):.4f}"
+        )
+
     trainer = Trainer(
         diffusion,
         train_loader,
@@ -377,6 +472,8 @@ def train(
         weight_decay=weight_decay,
         steps=steps,
         device=device,
+        correlation_weight=correlation_weight,
+        target_corr_matrix=target_corr_matrix,
     )
     trainer.run_loop()
 

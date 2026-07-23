@@ -1,34 +1,29 @@
 """scripts/diffusion/decode_latents_diffusion_cat.py
 
-Decode latent vectors produced by the diffusion model back into tabular
-categorical / ordinal synthetic data using a trained TabVAE.
+Decode latent vectors produced by the diffusion model back into synthetic
+categorical and ordinal tabular data using a trained cat/ord TabVAE.
+
+This script handles only the categorical and ordinal modalities; continuous
+variables are decoded separately by decode_latents_diffusion_cont.py.
+It is typically called as a subprocess from decode_joint_latents.py.
 
 Pipeline:
-    diffusion latents (.npy)
-        → optional inverse whitening
-        → latent decoding through TabVAE
-        → numerical / categorical / ordinal reconstruction
-        → missing-value masking
-        → synthetic encoded CSV export
+    diffusion latents (.npy, cat/ord block)
+        → cat/ord TabVAE decoder  →  (cat_logits, ord_logits)
+        → categorical: argmax or multinomial sampling with temperature
+        → ordinal: expected-value decoding or multinomial sampling
+        → missing-value masking (mask logits → Bernoulli)
+        → synthetic encoded CSV export (metadata row + data rows)
 
 Module structure:
-    1. _parse_int_list()              – parse CLI integer lists
-    2. _cardinalities()               – infer category counts
-    3. _allowed_values()              – infer valid ordinal values
-    4. infer_schema_from_processed()  – infer dataset schema
-    5. infer_allowed_ord_values()     – retrieve valid ordinal classes
-    6. load_state_dict_safe()         – safe checkpoint loading
-    7. get_column_names_from_processed()
-                                      – recover dataset column names
-    8. decode_latents()               – main latent decoding pipeline
-    9. _resolve_latents()             – resolve latent file path
-    10. main()                        – CLI entry point
+    1. load_metadata_and_cardinalities()  – parse column types and cardinalities
+    2. load_state_dict_safe()             – safe checkpoint loading
+    3. decode_latents()                   – main decoding pipeline
+    4. main()                             – CLI entry point
 """
 
 import argparse
 import os
-from typing import List, Optional
-
 import json
 import numpy as np
 import pandas as pd
@@ -36,233 +31,246 @@ import torch
 
 from scripts.vae_cat.vae_tabular import TabVAE
 
-
-# Default paths used when no CLI arguments are provided
-
-DEFAULT_PARENT_DIR = "exp/diffusion_latent_test_run4"
-DEFAULT_LATENT_DIR = "exp/diffusion_latent_test_run4/vae_latents_dataset"
-DEFAULT_CHECKPOINT = "vae_test_run4_vae.pth"
-DEFAULT_OUT_CSV = "exp/Face_BP/synth_diffusion_run4_encoded.csv"
-DEFAULT_PROCESSED = "data/AllSZ_processed_test2.csv"
+# ---------------------------------------------------------------------------
+# 1. Metadata and cardinality extraction
+# ---------------------------------------------------------------------------
 
 
-# 1. CLI utilities
+def load_metadata_and_cardinalities(processed_path):
+    """Parse a preprocessed CSV to recover column types and cardinalities.
 
-
-def _parse_int_list(value: str) -> List[int]:
-    """Convert a comma-separated string into a list of integers.
+    Reads the first row of the CSV as type metadata (values: "continue", "cat",
+    "ord") and the remaining rows as data. Infers the cardinality of each
+    categorical and ordinal column as max_observed_value + 1.
 
     Args:
-        value (str): Raw CLI string.
-
-    Returns:
-        List[int]: Parsed integer list.
-    """
-    if value is None or value == "":
-        return []
-
-    return [int(x.strip()) for x in value.split(",") if x.strip()]
-
-
-# 2. Cardinality inference
-
-
-def _cardinalities(data: pd.DataFrame, cols):
-    """Infer the cardinality of categorical / ordinal columns.
-
-    Cardinality corresponds to:
-        max(column_values) + 1
-    """
-    cards = []
-
-    for col in cols:
-        vals = pd.to_numeric(data[col], errors="coerce")
-        vals = vals.dropna().astype(int).values
-
-        cards.append(int(vals.max()) + 1 if len(vals) > 0 else 0)
-
-    return cards
-
-
-# 3. Allowed ordinal values
-
-
-def _allowed_values(data: pd.DataFrame, cols):
-    """Retrieve all valid ordinal values for each ordinal column.
-
-    Args:
-        data (pd.DataFrame): Dataset without metadata row.
-        cols (list[str]): Ordinal columns.
-
-    Returns:
-        list[set[int]]: Allowed values for each column.
-    """
-    allowed = []
-
-    for col in cols:
-        vals = pd.to_numeric(data[col], errors="coerce")
-        vals = vals.dropna().astype(int)
-
-        # Remove missing-value token
-        vals = vals[vals != -1]
-
-        allowed.append(set(vals.tolist()))
-
-    return allowed
-
-
-# 4. Dataset schema inference
-
-
-def infer_schema_from_processed(csv_path: str):
-    """Infer dataset schema from the processed CSV file.
-
-    Args:
-        csv_path (str): Path to processed dataset CSV.
+        processed_path (str): Path to the preprocessed CSV file.
 
     Returns:
         tuple:
-            - number of numerical columns
-            - categorical cardinalities
-            - ordinal cardinalities
+            continuous_cols (list[str])      : Names of continuous columns.
+            cat_cols (list[str])             : Names of categorical columns.
+            ord_cols (list[str])             : Names of ordinal columns.
+            cat_cardinalities (list[int])    : Number of classes per cat. col.
+            ord_cardinalities (list[int])    : Number of levels per ord. col.
+            meta_row (pd.Series)             : Type tag per column (indexed by name).
+            missing_rates (tuple[float,...]) : Placeholder (all zeros).
+            ord_values (list[np.ndarray])    : Unique observed values per ord col.
+
+    Raises:
+        ValueError: If the dataset is empty after reading.
     """
-    raw = pd.read_csv(csv_path, header=0, low_memory=False)
+    df = pd.read_csv(processed_path, sep=",", low_memory=False, encoding="utf-8-sig")
+    if df.empty:
+        raise ValueError(f"Processed dataset is empty: {processed_path}")
 
-    metadata_row = raw.iloc[0].astype(str).str.lower().str.strip()
-    metadata = pd.Series(metadata_row.values, index=raw.columns)
+    meta_row = df.iloc[0].astype(str).str.strip().str.lower()
+    data = df.iloc[1:].copy()
+    data.columns = df.columns
 
-    # Actual dataset starts after metadata row
-    data = raw.iloc[1:].copy()
+    continuous_cols = meta_row[meta_row == "continue"].index.tolist()
+    cat_cols = meta_row[meta_row == "cat"].index.tolist()
+    ord_cols = meta_row[meta_row == "ord"].index.tolist()
 
-    continuous_cols = metadata[metadata == "continue"].index.tolist()
-    cat_cols = metadata[metadata == "cat"].index.tolist()
-    ord_cols = metadata[metadata == "ord"].index.tolist()
+    def infer_cardinalities(cols):
+        if not cols:
+            return []
+        block = data[cols].apply(pd.to_numeric, errors="coerce")
+        block = block.fillna(-1).astype(np.int64)
+        cardinalities = []
+        for col in cols:
+            values = block[col].to_numpy()
+            valid = values[values >= 0]
+            cardinalities.append(int(valid.max() + 1) if valid.size > 0 else 0)
+        return cardinalities
+
+    cat_cardinalities = infer_cardinalities(cat_cols)
+    ord_cardinalities = infer_cardinalities(ord_cols)
+
+    X_num = (
+        data[continuous_cols]
+        .apply(pd.to_numeric, errors="coerce")
+        .to_numpy(dtype=np.float32)
+        if continuous_cols
+        else None
+    )
+    X_cat = None
+    if cat_cols:
+        X_cat = data[cat_cols].apply(pd.to_numeric, errors="coerce")
+        X_cat = X_cat.fillna(-1).to_numpy(dtype=np.int64)
+    X_ord = None
+    ord_values = []
+    if ord_cols:
+        X_ord_df = data[ord_cols].apply(pd.to_numeric, errors="coerce")
+        X_ord = X_ord_df.fillna(-1).to_numpy(dtype=np.int64)
+        for col in ord_cols:
+            values = X_ord_df[col].dropna().to_numpy(dtype=np.float64)
+            ord_values.append(np.unique(values))
+
+    missing_rates = (0.0, 0.0, 0.0)
 
     return (
-        len(continuous_cols),
-        _cardinalities(data, cat_cols),
-        _cardinalities(data, ord_cols),
+        continuous_cols,
+        cat_cols,
+        ord_cols,
+        cat_cardinalities,
+        ord_cardinalities,
+        meta_row,
+        missing_rates,
+        ord_values,
     )
 
 
-# 5. Allowed ordinal class inference
-
-
-def infer_allowed_ord_values(csv_path: str):
-    """Infer all valid ordinal classes from the real dataset.
-    Args:
-        csv_path (str): Processed dataset CSV.
-
-    Returns:
-        list[set[int]]: Allowed ordinal values per column.
-    """
-    raw = pd.read_csv(csv_path, header=0, low_memory=False)
-
-    metadata_row = raw.iloc[0].astype(str).str.lower().str.strip()
-    metadata = pd.Series(metadata_row.values, index=raw.columns)
-
-    data = raw.iloc[1:].copy()
-
-    ord_cols = metadata[metadata == "ord"].index.tolist()
-
-    return _allowed_values(data, ord_cols)
-
-
-# 6. Safe checkpoint loading
+# ---------------------------------------------------------------------------
+# 2. Safe checkpoint loading
+# ---------------------------------------------------------------------------
 
 
 def load_state_dict_safe(model: torch.nn.Module, state: dict) -> None:
-    """Safely load a model checkpoint into a TabVAE instance.
+    """Load a checkpoint while silently skipping shape-mismatched keys.
+
+    Allows loading a checkpoint into a model whose architecture was slightly
+    modified (e.g., after a hyperparameter change) without crashing. Keys
+    whose tensor shapes do not match the current model are ignored.
 
     Args:
-        model (torch.nn.Module): Target model.
-        state (dict): Loaded checkpoint state_dict.
+        model (torch.nn.Module): The model to load weights into.
+        state (dict): Raw state dict loaded from a .pth file.
+
+    Returns:
+        None. Prints a warning if any keys were skipped.
     """
     model_state = model.state_dict()
-
     filtered = {}
-
-    # Keep only compatible tensors
     for key, value in state.items():
         if key in model_state and model_state[key].shape == value.shape:
             filtered[key] = value
-
     missing, unexpected = model.load_state_dict(filtered, strict=False)
-
-    # Report architecture mismatches
     if missing or unexpected:
         print(
-            f"[WARN] Checkpoint mismatch during loading. "
-            f"Missing={missing}, unexpected={unexpected}"
+            f"Warning: checkpoint load mismatch. Missing={missing}, unexpected={unexpected}"
         )
 
 
-# 7. Recover dataset column names
-
-
-def get_column_names_from_processed(csv_path: str):
-    """Retrieve column names."""
-    raw = pd.read_csv(csv_path, header=0, low_memory=False)
-
-    metadata_row = raw.iloc[0].astype(str).str.lower().str.strip()
-    metadata = pd.Series(metadata_row.values, index=raw.columns)
-
-    continuous_cols = metadata[metadata == "continue"].index.tolist()
-    cat_cols = metadata[metadata == "cat"].index.tolist()
-    ord_cols = metadata[metadata == "ord"].index.tolist()
-
-    return continuous_cols, cat_cols, ord_cols
-
-
-# 8. Main latent decoding pipeline
+# ---------------------------------------------------------------------------
+# 3. Core decoding pipeline
+# ---------------------------------------------------------------------------
 
 
 def decode_latents(
-    latents: np.ndarray,
-    model: TabVAE,
-    device: torch.device,
-    cat_cardinalities=None,
-    ord_cardinalities=None,
-    sample_cats: bool = False,
-    sample_ords: bool = False,
-    cat_temp: float = 1.0,
-    ord_temp: float = 1.0,
-    cat_presence_rates: Optional[List[float]] = None,
-    ord_presence_rates: Optional[List[float]] = None,
-    num_presence_rates: Optional[List[float]] = None,
+    checkpoint_path,
+    latents_path,
+    processed_path,
+    output_csv,
+    hidden_dim=256,
+    nhead=8,
+    emb_dim=3,
+    device=None,
+    sample_cats=False,
+    sample_ords=False,
+    cat_temp=1.0,
+    ord_temp=1.0,
 ):
-    """Decode latent vectors back into synthetic tabular data.
+    """Decode a .npy latents file back into a cat/ord tabular CSV.
 
-    The decoder reconstructs:
-        - numerical columns
-        - categorical columns
-        - ordinal columns
-        - missing-value masks
+    Loads the cat/ord TabVAE from a checkpoint, runs decode_from_latent() on
+    the full latent matrix, then post-processes each modality: categorical
+    columns are decoded by argmax or temperature-scaled multinomial sampling;
+    ordinal columns use expected-value decoding or multinomial sampling;
+    missing-value masks are applied via Bernoulli draws on mask logits.
+    The output CSV preserves the same column order and metadata row format
+    as the preprocessed input.
 
     Args:
-        latents (np.ndarray): Latent vectors (N, z_dim).
-        model (TabVAE): Trained TabVAE decoder.
+        checkpoint_path (str) : Path to the .pth model checkpoint.
+        latents_path (str)    : Path to the .npy latent vectors (N, z_dim).
+        processed_path (str)  : Path to the preprocessed CSV (for metadata).
+        output_csv (str)      : Destination path for the decoded CSV.
+        hidden_dim (int)      : Fallback hidden dim if not readable from checkpoint.
+        nhead (int)           : Number of transformer attention heads.
+        emb_dim (int)         : Fallback embedding dim if not readable from checkpoint.
+        device (str | None)   : Torch device; auto-detected when None.
+        sample_cats (bool)    : If True, sample categories; else use argmax.
+        sample_ords (bool)    : If True, sample ordinals; else use expected value.
+        cat_temp (float)      : Temperature for categorical sampling.
+        ord_temp (float)      : Temperature for ordinal sampling.
 
     Returns:
-        tuple:
-            - numerical array
-            - categorical array
-            - ordinal array
+        None. Writes the decoded CSV to output_csv.
     """
+    if device is None:
+        device = "cuda" if torch.cuda.is_available() else "cpu"
+
+    # Step 1: load the column lists saved at training time
+    # Using train_config.json guarantees that the column order here matches
+    # the order seen by the encoder during training.
+
+    config_path = "exp/vae_cat/train_config.json"
+    with open(config_path) as f:
+        cfg = json.load(f)
+    continuous_cols = cfg.get("continuous_cols", [])
+    cat_cols = cfg["cat_cols"]
+    ord_cols = cfg["ord_cols"]
+
+    # Step 2: recover cardinalities from the processed CSV
+    (
+        _,
+        _,
+        _,
+        cat_cardinalities,
+        ord_cardinalities,
+        meta_row,
+        missing_rates,
+        ord_values,
+    ) = load_metadata_and_cardinalities(processed_path)
+    num_missing_rates, cat_missing_rates, ord_missing_rates = missing_rates
+
+    # Step 3: load latent vectors
+    latents = np.load(latents_path)
+    if latents.ndim != 2:
+        raise ValueError(f"Expected 2D latents array, got shape {latents.shape}")
+
+    # Step 4: introspect the checkpoint to infer parameters
+    print(f"[DEBUG] Loading checkpoint from: {checkpoint_path}")
+    state = torch.load(checkpoint_path, map_location=device)
+
+    inferred_hidden_dim = hidden_dim
+    if "enc.0.weight" in state:
+        inferred_hidden_dim = int(state["enc.0.weight"].shape[0])
+
+    inferred_emb_dim = emb_dim
+    if "embs.0.weight" in state:
+        inferred_emb_dim = int(state["embs.0.weight"].shape[1])
+    elif "cat_token_proj.0.weight" in state:
+        inferred_emb_dim = int(state["cat_token_proj.0.weight"].shape[1] - 1)
+
+    z_dim = latents.shape[1]
+    # Reconstruct the model with the inferred architecture
+    model = TabVAE(
+        n_num=len(continuous_cols),
+        cat_cardinalities=cat_cardinalities,
+        ord_cardinalities=ord_cardinalities,
+        emb_dim=inferred_emb_dim,
+        hidden_dim=inferred_hidden_dim,
+        z_dim=z_dim,
+        nhead=nhead,
+    ).to(device)
+
+    print(f"[DEBUG] Model type: {type(model)}")
+    print(f"[DEBUG] Model class: {model.__class__}")
+    print(f"[DEBUG] Model params: {sum(p.numel() for p in model.parameters())}")
+    print(f"[DEBUG] Checkpoint keys: {len(state)}")
+
+    load_state_dict_safe(model, state)
     model.eval()
 
-    # Disable gradient computation during inference
+    # Step 5: decode latent vectors
+    z = torch.from_numpy(latents.astype(np.float32)).to(device)
+    mask_num = None
+    if len(continuous_cols) > 0:
+        mask_num = torch.ones((z.shape[0], len(continuous_cols)), device=device)
+
     with torch.no_grad():
-        z = torch.from_numpy(latents.astype(np.float32)).to(device)
-
-        mask_num = None
-
-        # Numerical mask placeholder
-        if getattr(model, "n_num", 0) > 0:
-            mask_num = torch.ones((z.size(0), model.n_num), device=device)
-
-        # Decode latent vectors
-
         (
             num_out,
             cat_logits,
@@ -272,489 +280,151 @@ def decode_latents(
             ord_mask_logits,
         ) = model.decode_from_latent(z, mask_num)
 
-        #  Numerical reconstruction
-        num_np = num_out.cpu().numpy()
-
-        # Apply numerical missing-value masks
-        if num_mask_logits is not None:
-
-            mask_num_probs = torch.sigmoid(num_mask_logits)
-
-            mask_num_np = (
-                torch.bernoulli(mask_num_probs).cpu().numpy().astype(np.float32)
+        num_mask = torch.bernoulli(torch.sigmoid(num_mask_logits)).cpu().numpy()
+        cat_mask = (
+            torch.bernoulli(
+                torch.sigmoid(torch.cat([logit for logit in cat_mask_logits], dim=1))
             )
-
-            num_np = num_np.copy()
-
-            # Missing numerical values become NaN
-            num_np[mask_num_np < 0.5] = np.nan
-
-        # Categorical reconstruction
-
-        if cat_logits:
-
-            # Probabilistic categorical sampling
-
-            if sample_cats:
-
-                cat_cols = []
-
-                for i, logits in enumerate(cat_logits):
-
-                    # Prevent invalid category sampling
-                    if (
-                        cat_presence_rates is not None
-                        and i < len(cat_presence_rates)
-                        and cat_cardinalities
-                        and i < len(cat_cardinalities)
-                    ):
-                        card = cat_cardinalities[i]
-
-                        if card < logits.shape[1]:
-                            logits = logits.clone()
-
-                            # Mask invalid class
-                            logits[:, card] = -float("inf")
-
-                    probs = torch.softmax(logits / cat_temp, dim=1)
-
-                    sampled = torch.multinomial(probs, num_samples=1).squeeze(1)
-
-                    cat_cols.append(sampled)
-
-                cat_np = torch.stack(cat_cols, dim=1).cpu().numpy()
-
-            # Deterministic categorical decoding
-
-            else:
-
-                argmax_cols = []
-
-                for i, logits in enumerate(cat_logits):
-
-                    if (
-                        cat_presence_rates is not None
-                        and i < len(cat_presence_rates)
-                        and cat_cardinalities
-                        and i < len(cat_cardinalities)
-                    ):
-                        card = cat_cardinalities[i]
-
-                        if card < logits.shape[1]:
-                            logits = logits.clone()
-                            logits[:, card] = -float("inf")
-
-                    # Keep most likely category
-                    argmax_cols.append(torch.argmax(logits, dim=1))
-
-                cat_np = torch.stack(argmax_cols, dim=1).cpu().numpy()
-
-            # Convert reserved "missing category" token back to -1
-            if cat_cardinalities:
-
-                for i, card in enumerate(cat_cardinalities):
-
-                    if i >= cat_np.shape[1]:
-                        break
-
-                    cat_np[:, i] = np.where(
-                        cat_np[:, i] == card,
-                        -1,
-                        cat_np[:, i],
-                    )
-
-            # Apply categorical masks
-            if cat_mask_logits:
-
-                cat_np = cat_np.copy()
-
-                # Use empirical missing-value frequencies
-                if cat_presence_rates is not None:
-
-                    n = cat_np.shape[0]
-
-                    rates = np.asarray(
-                        cat_presence_rates[: cat_np.shape[1]],
-                        dtype=np.float32,
-                    )
-
-                    mask_np = (np.random.rand(n, len(rates)) < rates[None, :]).astype(
-                        np.float32
-                    )
-
-                    print(
-                        "[INFO] Categorical masks generated "
-                        "from empirical presence rates"
-                    )
-
-                # Otherwise sample masks directly from decoder outputs
-                else:
-
-                    mask_logits = torch.cat(
-                        [logit for logit in cat_mask_logits],
-                        dim=1,
-                    )
-
-                    mask_np = (
-                        torch.bernoulli(torch.sigmoid(mask_logits))
-                        .cpu()
-                        .numpy()
-                        .astype(np.float32)
-                    )
-
-                # Missing categorical values become -1
-                if mask_np.shape[1] == cat_np.shape[1]:
-                    cat_np[mask_np < 0.5] = -1
-
-        else:
-            cat_np = np.empty((num_np.shape[0], 0), dtype=np.int64)
-
-        # Ordinal reconstruction
-
-        if ord_logits:
-
-            ord_cols = []
-
-            for i, logits in enumerate(ord_logits):
-
-                probs = torch.softmax(logits / ord_temp, dim=1)
-
-                # Restrict to valid ordinal range
-                if ord_cardinalities and i < len(ord_cardinalities):
-
-                    card = ord_cardinalities[i]
-
-                    valid_probs = probs[:, :card]
-
-                    denom = valid_probs.sum(dim=1, keepdim=True).clamp_min(1e-8)
-
-                    valid_probs = valid_probs / denom
-
-                else:
-                    valid_probs = probs
-
-                # Probabilistic ordinal sampling
-
-                if sample_ords:
-
-                    sampled = torch.multinomial(valid_probs, num_samples=1).squeeze(1)
-
-                    ord_cols.append(sampled)
-
-                # Deterministic expected-value decoding
-
-                else:
-
-                    class_ids = torch.arange(
-                        valid_probs.size(1), device=logits.device
-                    ).float()
-
-                    expected = (valid_probs * class_ids.unsqueeze(0)).sum(dim=1)
-
-                    rounded = torch.round(expected).to(torch.int64)
-
-                    # Clamp into valid ordinal range
-                    if ord_cardinalities and i < len(ord_cardinalities):
-                        rounded = torch.clamp(
-                            rounded,
-                            0,
-                            ord_cardinalities[i] - 1,
-                        )
-
-                    ord_cols.append(rounded)
-
-            ord_np = torch.stack(ord_cols, dim=1).cpu().numpy()
-
-            # Apply ordinal missing-value masks
-
-            if ord_mask_logits:
-
-                ord_np = ord_np.copy()
-
-                if ord_presence_rates is not None:
-
-                    n = ord_np.shape[0]
-
-                    rates = np.asarray(
-                        ord_presence_rates[: ord_np.shape[1]],
-                        dtype=np.float32,
-                    )
-
-                    mask_np_full = (
-                        np.random.rand(n, len(rates)) < rates[None, :]
-                    ).astype(np.float32)
-
-                    for i in range(min(len(rates), ord_np.shape[1])):
-                        ord_np[mask_np_full[:, i] < 0.5, i] = -1
-
-                else:
-
-                    for i, logits in enumerate(ord_mask_logits):
-
-                        if i >= ord_np.shape[1]:
-                            break
-
-                        probs = torch.sigmoid(logits.squeeze(1))
-
-                        mask_np = (
-                            torch.bernoulli(probs).cpu().numpy().astype(np.float32)
-                        )
-
-                        ord_np[mask_np < 0.5, i] = -1
-
-        else:
-            ord_np = np.empty((num_np.shape[0], 0), dtype=np.int64)
-
-    return num_np, cat_np, ord_np
-
-
-def _resolve_latents(
-    parent_dir: Optional[str],
-    latent_dir: Optional[str],
-    split: str,
-    latents_path: Optional[str],
-) -> str:
-    if latents_path:
-        return latents_path
-    if parent_dir:
-        candidate = os.path.join(parent_dir, "X_num_train.npy")
-        if os.path.exists(candidate):
-            return candidate
-        raise FileNotFoundError(
-            f"Expected diffusion samples at {candidate}. Run run_diffusion.py first or pass --latents/--latent_dir."
+            .cpu()
+            .numpy()
         )
-    if latent_dir:
-        return os.path.join(latent_dir, f"X_num_{split}.npy")
-    raise ValueError(
-        "No latent path found; provide --latents, --parent_dir, or --latent_dir."
+        ord_mask = (
+            torch.bernoulli(
+                torch.sigmoid(torch.cat([logit for logit in ord_mask_logits], dim=1))
+            )
+            .cpu()
+            .numpy()
+        )
+
+    # Step 6: post-process each modality
+    num_np = (
+        num_out.cpu().numpy() if len(continuous_cols) > 0 else np.empty((z.shape[0], 0))
     )
+    num_np[num_mask == 0] = np.nan
+
+    cat_np = []
+    for i, logits in enumerate(cat_logits):
+        missing_token = cat_cardinalities[i]
+        # Zero out missing-token logit before sampling so it can't be selected
+        logits_valid = logits.clone()
+        logits_valid[:, missing_token] = -1e9
+        if sample_cats:
+            probs = torch.softmax(logits_valid / cat_temp, dim=1)
+            preds = torch.multinomial(probs, num_samples=1).squeeze(1).cpu().numpy()
+        else:
+            preds = torch.argmax(logits_valid, dim=1).cpu().numpy()
+        preds[cat_mask[:, i] == 0] = -1
+        cat_np.append(preds)
+
+    cat_np = (
+        np.stack(cat_np, axis=1)
+        if cat_np
+        else np.empty((z.shape[0], 0), dtype=np.int64)
+    )
+
+    ord_np = []
+    for i, logits in enumerate(ord_logits):
+        missing_token = ord_cardinalities[i]
+        logits_valid = logits[:, :missing_token]  # keep only valid ordinal classes
+        if sample_ords:
+            probs = torch.softmax(logits_valid / ord_temp, dim=1)
+            preds = torch.multinomial(probs, num_samples=1).squeeze(1).cpu().numpy()
+        else:
+            # Expected-value decoding: E[class] = Σ prob_i * i, then round
+            probs = torch.softmax(logits_valid / ord_temp, dim=1)
+            class_ids = torch.arange(logits_valid.size(1), device=logits.device).float()
+            preds = torch.round((probs * class_ids).sum(dim=1)).long().cpu().numpy()
+            preds = np.clip(preds, 0, missing_token - 1)
+        preds[ord_mask[:, i] == 0] = -1
+        ord_np.append(preds)
+
+    ord_np = np.stack(ord_np, axis=1) if ord_np else np.empty((z.shape[0], 0))
+
+    # Step 7: reassemble and save
+    df_out = pd.concat(
+        [
+            pd.DataFrame(num_np, columns=continuous_cols),
+            pd.DataFrame(cat_np, columns=cat_cols),
+            pd.DataFrame(ord_np, columns=ord_cols),
+        ],
+        axis=1,
+    )
+
+    meta_export = meta_row.reindex(df_out.columns).fillna("").to_frame().T
+    df_export = pd.concat([meta_export, df_out], ignore_index=True)
+    df_export.to_csv(output_csv, index=False, encoding="utf-8-sig")
 
 
 def main():
-    p = argparse.ArgumentParser()
-    p.add_argument(
-        "--best_vae_json",
+    parser = argparse.ArgumentParser()
+    parser.add_argument(
+        "--checkpoint",
         default=None,
-        help="JSON with best VAE run (checkpoint/params).",
+        help="Path to .pth checkpoint (auto-selected if not provided)",
     )
-    p.add_argument(
-        "--best_diffusion_json", default=None, help="JSON with best diffusion params."
+    parser.add_argument(
+        "--latents",
+        default=None,
+        help="Path to .npy latents file (auto-selected if not provided)",
     )
-    p.add_argument("--parent_dir", default=DEFAULT_PARENT_DIR)
-    p.add_argument("--latent_dir", default=DEFAULT_LATENT_DIR)
-    p.add_argument("--split", default="test", choices=["train", "val", "test"])
-    p.add_argument("--latents", default=None, help="Override latent .npy path")
-    p.add_argument("--checkpoint", default=DEFAULT_CHECKPOINT)
-    p.add_argument("--out_csv", default=DEFAULT_OUT_CSV)
-    p.add_argument("--processed_csv", default=DEFAULT_PROCESSED)
-    p.add_argument("--n_num", type=int, default=None)
-    p.add_argument("--cat_cardinalities", default="")
-    p.add_argument("--ord_cardinalities", default="")
-    p.add_argument("--z_dim", type=int, default=None)
-    p.add_argument("--hidden_dim", type=int, default=128)
-    p.add_argument("--nhead", type=int, default=8)
-    p.add_argument("--emb_dim", type=int, default=3)
-    p.add_argument(
-        "--allow_unseen_ord",
+    parser.add_argument("--processed", default="data/BP_processed.csv")
+    parser.add_argument("--output", default="exp/vae_cat/synth_vae_best_encoded.csv")
+    parser.add_argument("--hidden-dim", type=int, default=256)
+    parser.add_argument("--nhead", type=int, default=8)
+    parser.add_argument("--emb-dim", type=int, default=3)
+    parser.add_argument("--device", default=None)
+    parser.add_argument(
+        "--metrics_csv",
+        default="AllSZ_run_metrics.csv",
+        help="Metrics CSV to find best run",
+    )
+    parser.add_argument(
+        "--select_best",
         action="store_true",
-        help="Allow ordinal categories not present in real data",
+        default=True,
+        help="Use best run from metrics CSV",
     )
-    p.add_argument(
-        "--sample_cats",
-        action="store_true",
-        help="Sample categorical outputs from softmax instead of argmax",
-    )
-    p.add_argument(
-        "--sample_ords",
-        action="store_true",
-        help="Sample ordinal outputs from softmax instead of expected-value rounding",
-    )
-    p.add_argument(
-        "--cat_temp",
-        type=float,
-        default=1.5,
-        help="Softmax temperature for categorical sampling",
-    )
-    p.add_argument(
-        "--ord_temp",
-        type=float,
-        default=1.5,
-        help="Softmax temperature for ordinal sampling",
-    )
-    p.add_argument("--device", default=("cuda" if torch.cuda.is_available() else "cpu"))
-    args = p.parse_args()
+    parser.add_argument("--out_prefix", default="vae_model", help="Checkpoint prefix")
+    parser.add_argument("--sample_cats", action="store_true", default=False)
+    parser.add_argument("--sample_ords", action="store_true", default=False)
+    parser.add_argument("--cat_temp", type=float, default=1.0)
+    parser.add_argument("--ord_temp", type=float, default=1.0)
+    args = parser.parse_args()
 
-    if args.best_vae_json:
-        with open(args.best_vae_json, "r", encoding="utf-8") as f:
-            best_vae = json.load(f)
-        checkpoint = best_vae.get("checkpoint_file")
-        if not checkpoint:
-            raise ValueError("best_vae_json must include 'checkpoint_file'.")
-        args.checkpoint = checkpoint
-        if args.z_dim is None and best_vae.get("z_dim") is not None:
-            args.z_dim = int(best_vae["z_dim"])
-        if args.emb_dim == 3 and best_vae.get("emb_dim") is not None:
-            args.emb_dim = int(best_vae["emb_dim"])
-        if args.hidden_dim == 128 and best_vae.get("hidden_dim") is not None:
-            args.hidden_dim = int(best_vae["hidden_dim"])
-        if args.nhead == 8 and best_vae.get("nhead") is not None:
-            args.nhead = int(best_vae["nhead"])
+    if args.checkpoint is None or args.latents is None:
+        if not os.path.exists(args.metrics_csv):
+            raise FileNotFoundError(f"Metrics CSV not found: {args.metrics_csv}")
 
-    if args.best_diffusion_json:
-        with open(args.best_diffusion_json, "r", encoding="utf-8") as f:
-            best_diff = json.load(f)
-        if best_diff.get("sample_cats"):
-            args.sample_cats = True
-        if best_diff.get("sample_ords"):
-            args.sample_ords = True
-        if best_diff.get("cat_temp") is not None:
-            args.cat_temp = float(best_diff["cat_temp"])
-        if best_diff.get("ord_temp") is not None:
-            args.ord_temp = float(best_diff["ord_temp"])
+        metrics = pd.read_csv(args.metrics_csv)
+        if args.select_best:
+            best_row = metrics.loc[metrics["score"].idxmin()]
+            run_id = best_row["run"]
+        else:
+            run_id = 1
 
-    latents_path = _resolve_latents(
-        args.parent_dir, args.latent_dir, args.split, args.latents
-    )
-    latents = np.load(latents_path)
-    sigma_sqrt_path = os.path.join(args.parent_dir, "sigma_sqrt.npy")
-    if os.path.exists(sigma_sqrt_path):
-        sigma_sqrt = np.load(sigma_sqrt_path)
-        latents = latents @ sigma_sqrt.T
-        print(f"[INFO] Inverse whitening applied from {sigma_sqrt_path}")
-    else:
-        print("[INFO] No whitening applied - latents are in raw VAE space")
-        print(
-            f"[INFO] Latents stats: mean={latents.mean():.4f}, std={latents.std():.4f}"
-        )
+        if args.checkpoint is None:
+            args.checkpoint = f"vae_run{run_id}_vae.pth"
+        if args.latents is None:
+            args.latents = f"exp/vae_cat/latents/AllSZ_latents_run{run_id}.npy"
 
-    cat_cardinalities = _parse_int_list(args.cat_cardinalities)
-    ord_cardinalities = _parse_int_list(args.ord_cardinalities)
+    for path in (args.checkpoint, args.latents, args.processed):
+        if not os.path.exists(path):
+            raise FileNotFoundError(path)
 
-    if args.n_num is None or not cat_cardinalities and not ord_cardinalities:
-        n_num, cat_inferred, ord_inferred = infer_schema_from_processed(
-            args.processed_csv
-        )
-        if args.n_num is None:
-            args.n_num = 0
-        if not cat_cardinalities:
-            cat_cardinalities = cat_inferred
-        if not ord_cardinalities:
-            ord_cardinalities = ord_inferred
-
-    if args.z_dim is None:
-        args.z_dim = int(latents.shape[1])
-
-    state = torch.load(args.checkpoint, map_location=args.device)
-    inferred_hidden_dim = args.hidden_dim
-    inferred_emb_dim = args.emb_dim
-    if "enc.0.weight" in state:
-        inferred_hidden_dim = int(state["enc.0.weight"].shape[0])
-    if "embs.0.weight" in state:
-        inferred_emb_dim = int(state["embs.0.weight"].shape[1])
-    elif "cat_token_proj.0.weight" in state:
-        inferred_emb_dim = int(state["cat_token_proj.0.weight"].shape[1] - 1)
-    if inferred_hidden_dim != args.hidden_dim or inferred_emb_dim != args.emb_dim:
-        print(
-            f"[INFO] Inferred architecture from checkpoint: "
-            f"hidden_dim={inferred_hidden_dim} (was {args.hidden_dim}), "
-            f"emb_dim={inferred_emb_dim} (was {args.emb_dim})"
-        )
-    args.hidden_dim = inferred_hidden_dim
-    args.emb_dim = inferred_emb_dim
-
-    model = TabVAE(
-        n_num=args.n_num,
-        cat_cardinalities=cat_cardinalities,
-        ord_cardinalities=ord_cardinalities,
-        emb_dim=args.emb_dim,
+    decode_latents(
+        checkpoint_path=args.checkpoint,
+        latents_path=args.latents,
+        processed_path=args.processed,
+        output_csv=args.output,
         hidden_dim=args.hidden_dim,
-        z_dim=args.z_dim,
         nhead=args.nhead,
-    ).to(args.device)
-
-    load_state_dict_safe(model, state)
-
-    cont_cols_p, cat_cols_p, ord_cols_p = get_column_names_from_processed(
-        args.processed_csv
-    )
-    raw = pd.read_csv(args.processed_csv, header=0, low_memory=False)
-    data_only = raw.iloc[1:].copy()
-
-    def _presence(cols):
-        rates = []
-        for col in cols:
-            vals = pd.to_numeric(data_only[col], errors="coerce")
-            present = vals.notna() & (vals != -1)
-            rates.append(float(present.mean()))
-        return rates
-
-    cat_presence_rates = _presence(cat_cols_p) if cat_cols_p else None
-    ord_presence_rates = _presence(ord_cols_p) if ord_cols_p else None
-
-    num_np, cat_np, ord_np = decode_latents(
-        latents,
-        model,
-        args.device,
-        cat_cardinalities=cat_cardinalities,
-        ord_cardinalities=ord_cardinalities,
+        emb_dim=args.emb_dim,
+        device=args.device,
         sample_cats=args.sample_cats,
         sample_ords=args.sample_ords,
         cat_temp=args.cat_temp,
         ord_temp=args.ord_temp,
-        cat_presence_rates=cat_presence_rates,
-        ord_presence_rates=ord_presence_rates,
     )
-    if ord_np.shape[1] > 0 and not args.allow_unseen_ord:
-        allowed_ord = infer_allowed_ord_values(args.processed_csv)
-        for i, allowed in enumerate(allowed_ord):
-            if i >= ord_np.shape[1]:
-                break
-            if not allowed:
-                ord_np[:, i] = -1
-                continue
-            mask = ~np.isin(ord_np[:, i], list(allowed))
-            ord_np[mask, i] = -1
-
-    cont_cols, cat_cols, ord_cols = get_column_names_from_processed(args.processed_csv)
-    columns = []
-    parts = []
-
-    if num_np.shape[1] > 0:
-        use_cols = (
-            cont_cols[: num_np.shape[1]]
-            if cont_cols
-            else [f"num_{i}" for i in range(num_np.shape[1])]
-        )
-        columns += use_cols
-        parts.append(num_np[:, : len(use_cols)])
-    if cat_np.shape[1] > 0:
-        use_cols = (
-            cat_cols[: cat_np.shape[1]]
-            if cat_cols
-            else [f"cat_{i}" for i in range(cat_np.shape[1])]
-        )
-        columns += use_cols
-        parts.append(cat_np[:, : len(use_cols)])
-    if ord_np.shape[1] > 0:
-        use_cols = (
-            ord_cols[: ord_np.shape[1]]
-            if ord_cols
-            else [f"ord_{i}" for i in range(ord_np.shape[1])]
-        )
-        columns += use_cols
-        parts.append(ord_np[:, : len(use_cols)])
-
-    data = np.concatenate(parts, axis=1) if parts else np.empty((latents.shape[0], 0))
-    df = pd.DataFrame(data, columns=columns)
-    os.makedirs(os.path.dirname(args.out_csv) or ".", exist_ok=True)
-    df.to_csv(args.out_csv, index=False)
-    print(f"Saved synthetic (encoded) data to {args.out_csv}")
-
-    df = pd.read_csv(args.out_csv)
-    print(len(df))
-
-    df_reel = pd.read_csv(args.processed_csv)
-    print(len(df_reel))
 
 
 if __name__ == "__main__":

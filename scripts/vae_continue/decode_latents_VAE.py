@@ -1,12 +1,30 @@
-"""scripts/vae/decode_latents_VAE.py
+"""scripts/vae_continue/decode_latents_VAE.py
 
-Decode latent vectors back to tabular data using a trained TabVAE.
+Decode latent vectors back to tabular data using the trained continuous TabVAE.
+
+Reads a .npy latent file produced by run_training.py, passes the vectors through
+the trained TabVAE GMM decoder, samples one value per feature from the selected
+Gaussian component, and writes a CSV with the same column order and type-metadata
+row as the original processed CSV.
+
+Numeric missing values are determined by a calibrated threshold strategy:
+for each column the empirical presence rate from the real dataset is used to
+set a quantile threshold on the predicted mask probabilities, preserving
+the real missing-value rate in the synthetic output.
 
 Pipeline:
     .pth checkpoint + .npy latents + processed CSV
-        → TabVAE.decode()
-        → post-process predictions (argmax, mask NaN)
-        → output CSV  (same format as the input: metadata row + data rows)
+        → infer architecture from checkpoint
+        → TabVAE.decode_from_latent()  (returns GMM parameters)
+        → sample one GMM component per patient per feature
+        → calibrated missing-value mask  →  NaN
+        → output CSV  (metadata row + data rows)
+
+Module structure:
+    1. load_metadata_and_cardinalities() – parse column types from the processed CSV
+    2. load_state_dict_safe()            – shape-safe checkpoint loading
+    3. decode_latents()                  – full decoding pipeline
+    4. main()                            – CLI entry point
 """
 
 import argparse
@@ -149,7 +167,7 @@ def decode_latents(
     """Decode a .npy latents file back to a tabular CSV using a trained TabVAE.
 
     Steps:
-        1. Load column configuration from exp/vae/train_config.json.
+        1. Load column configuration from exp/vae_continue/train_config.json.
         2. Parse the processed CSV to recover cardinalities and metadata.
         3. Load the latent vectors from the .npy file.
         4. Infer model hyperparameters (hidden_dim, emb_dim, z_dim) from the
@@ -212,19 +230,10 @@ def decode_latents(
     if "enc.0.weight" in state:
         inferred_hidden_dim = int(state["enc.0.weight"].shape[0])
 
-    inferred_emb_dim = emb_dim
-    if "embs.0.weight" in state:
-        inferred_emb_dim = int(state["embs.0.weight"].shape[1])
-    elif "cat_token_proj.0.weight" in state:
-        inferred_emb_dim = int(state["cat_token_proj.0.weight"].shape[1] - 1)
-
     z_dim = latents.shape[1]
     # Reconstruct the model with the inferred architecture
     model = TabVAE(
         n_num=len(continuous_cols),
-        cat_cardinalities=cat_cardinalities,
-        ord_cardinalities=ord_cardinalities,
-        emb_dim=inferred_emb_dim,
         hidden_dim=inferred_hidden_dim,
         z_dim=z_dim,
         nhead=nhead,
@@ -236,8 +245,6 @@ def decode_latents(
     # Step 5: decode latent vectors
     z = torch.from_numpy(latents.astype(np.float32)).to(device)
     mask_num = None
-    mask_cat = None
-    mask_ord = None
     if len(continuous_cols) > 0:
         N = z.shape[0]
         mask_num = (
@@ -245,19 +252,19 @@ def decode_latents(
             if continuous_cols
             else None
         )
-        mask_cat = torch.ones((N, len(cat_cols)), device=device) if cat_cols else None
-        mask_ord = torch.ones((N, len(ord_cols)), device=device) if ord_cols else None
 
     with torch.no_grad():
         (
             num_mu,
-            num_logsigma,
+            gmm_pi_logits,
+            gmm_mus,
+            gmm_log_sigmas,
             cat_logits,
             ord_logits,
             num_mask_logits,
             cat_mask_logits,
             ord_mask_logits,
-        ) = model.decode_from_latent(z, mask_num, mask_cat, mask_ord)
+        ) = model.decode_from_latent(z, mask_num)
 
         if cat_mask_logits:
             cat_probs = torch.sigmoid(torch.cat(cat_mask_logits, dim=1))
@@ -364,9 +371,20 @@ def decode_latents(
             )
 
     # Step 6: post-process each modality
-    num_np = (
-        num_mu.cpu().numpy() if len(continuous_cols) > 0 else np.empty((z.shape[0], 0))
-    )
+    # Numeric: sample from GMM (per-feature component selection)
+    if len(continuous_cols) > 0:
+        N_samples = z.shape[0]
+        K = gmm_mus.shape[-1]
+        pi = torch.softmax(gmm_pi_logits, dim=-1)        # (N, n_num, K)
+        k_idx = torch.multinomial(
+            pi.view(-1, K), 1
+        ).view(N_samples, len(continuous_cols))           # (N, n_num)
+        k_exp    = k_idx.unsqueeze(-1)
+        mu_k     = gmm_mus.gather(-1, k_exp).squeeze(-1)
+        sigma_k  = torch.exp(gmm_log_sigmas).clamp(1e-4, 1e4).gather(-1, k_exp).squeeze(-1)
+        num_np   = torch.distributions.Normal(mu_k, sigma_k).rsample().cpu().numpy()
+    else:
+        num_np = np.empty((z.shape[0], 0))
     num_np[num_mask == 0] = np.nan
 
     cat_np = []
@@ -419,6 +437,25 @@ def decode_latents(
 
 
 def main():
+    """CLI entry point for decoding continuous VAE latents to a tabular CSV.
+
+    Resolves the checkpoint and latent paths automatically from the run
+    metrics CSV when --checkpoint / --latents are not provided, selecting
+    the run with the lowest composite score.
+
+    Inputs (CLI args):
+        --checkpoint  : Path to the .pth model checkpoint.
+        --latents     : Path to the .npy latent file (N, z_dim).
+        --processed   : Path to the preprocessed CSV (for column metadata).
+        --output      : Destination path for the decoded CSV.
+        --metrics_csv : Metrics CSV used for automatic best-run selection.
+        --select_best : If set, picks the run with the lowest score.
+
+    Outputs:
+        CSV file at --output with a type-metadata row followed by decoded data.
+        Numeric values are GMM samples; missing values are replaced by NaN
+        using a calibrated quantile threshold per column.
+    """
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--checkpoint",
@@ -430,7 +467,7 @@ def main():
         default=None,
         help="Path to .npy latents file (auto-selected if not provided)",
     )
-    parser.add_argument("--processed", default="data/AllSZ_processed_test2.csv")
+    parser.add_argument("--processed", default="data/AllSZ_processed_test3.csv")
     parser.add_argument(
         "--output", default="exp/vae_continue/synth_vae_best_encoded.csv"
     )
@@ -464,7 +501,7 @@ def main():
             run_id = 1
 
         if args.checkpoint is None:
-            args.checkpoint = f"vae_run{run_id}_vae.pth"
+            args.checkpoint = f"exp/vae_continue/vae_run{run_id}_vae.pth"
         if args.latents is None:
             args.latents = f"exp/vae_continue/latents/AllSZ_latents_run{run_id}.npy"
 

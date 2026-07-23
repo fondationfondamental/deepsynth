@@ -42,28 +42,27 @@ Lors du calcul `softmax(Q·Kᵀ / √d_k) · V`, pour chaque dimension de `z_cat
 
 ## 🏗️ Architecture implémentée
 
-### Module `CrossAttentionFusion`
+### Module `LatentFusion` (anciennement `CrossAttentionFusion`)
 
 ```python
-class CrossAttentionFusion(nn.Module):
+class LatentFusion(nn.Module):
     """
-    Cross-attention pour fusionner deux espaces latents.
-    
+    Fusion MLP pour combiner deux espaces latents.
+
     Architecture:
-        1. Projections linéaires pour aligner les dimensions
-        2. Multi-head attention bidirectionnelle
-        3. Connexions résiduelles + Layer Normalization
+        1. Concaténation des latents: concat(z_cat, z_cont)
+        2. MLP à 3 couches avec ReLU et Dropout
+        3. Séparation en cat et cont avec connexions résiduelles
+        4. Layer Normalization
     """
 ```
 
 **Composants clés** :
 
-1. **Projections d'alignement** : `d_cat → d_model` et `d_cont → d_model`
-2. **Multi-head attention** : 
-   - `cross_attn_cat`: cat interroge cont (Q=cat, K=V=cont)
-   - `cross_attn_cont`: cont interroge cat (Q=cont, K=V=cat)
-3. **Projections de sortie** : `d_model → d_cat` et `d_model → d_model`
-4. **Normalisation** : Layer Normalization + connexions résiduelles
+1. **Fusion MLP** : `(d_cat + d_cont) → hidden_dim → hidden_dim → (d_cat + d_cont)`
+2. **Connexions résiduelles** : `z_cat + MLP_output_cat`, `z_cont + MLP_output_cont`
+3. **Normalisation** : Layer Normalization sur chaque modalité
+4. **Dropout** : Régularisation pendant l'entraînement
 
 ### Flux de données
 

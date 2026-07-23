@@ -24,6 +24,7 @@ import os
 import re
 import shutil
 import sys
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -97,45 +98,46 @@ def get_best_checkpoint(metrics_csv):
 
 
 def encode_joint_latents(
-    data_csv="data/AllSZ_processed_test2.csv",
+    data_csv="data/AllSZ_processed_test3.csv",
     vae_cat_metrics="exp/vae_cat/AllSZ_run_metrics.csv",
     vae_cont_metrics="exp/vae_continue/AllSZ_run_metrics.csv",
     out_dir="exp/joint_latents",
-    use_cross_attention=False,
-    nhead=8,
+    use_cross_attention=True,
+    no_normalize=False,
+    hidden_dim=128,
     dropout=0.1,
+    fusion_checkpoint=None,
 ):
     """Combine cat/ord and continuous VAE latents into a joint representation.
 
     The function reuses the .npy latent files already produced by each VAE's
     training run.  The two arrays are then either concatenated directly or
-    first passed through a CrossAttentionFusion module so each modality can
-    attend to the other before being joined.
+    first passed through a LatentFusion module (MLP-based fusion) to learn
+    non-linear interactions between the two modalities.
 
     Steps:
         1. Select the best checkpoint for each VAE via get_best_checkpoint().
         2. Copy the corresponding latent arrays into out_dir.
         3. Load both arrays and verify they have the same number of samples.
-        4. Optionally apply CrossAttentionFusion (cat ↔ cont cross-attention).
-        5. Concatenate and save the joint latents + a config JSON.
+        4. Normalize latents to mean=0, std=1 for diffusion training.
+        5. Optionally apply LatentFusion (MLP-based cross-modal fusion).
+        6. Concatenate and save the joint latents + a config JSON.
 
     Args:
         data_csv (str)            : Path to the preprocessed CSV (reserved for
                                     future use; latents are copied, not recomputed).
-        vae_cat_metrics (str)     : Metrics CSV for the categorical/ordinal VAE.
-        vae_cont_metrics (str)    : Metrics CSV for the continuous VAE.
-        out_dir (str)             : Directory where all output files are written.
-        use_cross_attention (bool): If True, run CrossAttentionFusion before
-                                    concatenation so each latent space attends
-                                    to the other.
-        nhead (int)               : Number of attention heads (only used when
-                                    use_cross_attention is True).
-        dropout (float)           : Dropout rate for the attention module (only
-                                    used when use_cross_attention is True).
+        vae_cat_metrics (str)     : Path to VAE cat/ord metrics CSV.
+        vae_cont_metrics (str)    : Path to VAE continuous metrics CSV.
+        out_dir (str)             : Output directory for joint latents.
+        use_cross_attention (bool): If True, apply LatentFusion before concatenation.
+        hidden_dim (int)          : Hidden dimension for fusion MLP (default: 128).
+        dropout (float)           : Dropout rate for fusion MLP (default: 0.1).
+        fusion_checkpoint (str)   : Path to trained fusion checkpoint. If provided,
+                                    loads trained weights instead of random initialization.
 
     Returns:
-        np.ndarray: Joint latent array of shape (N, z_dim_cat + z_dim_cont).
-
+        None. Saves joint latents to out_dir/latents_joint.npy and metadata to
+        out_dir/joint_config.json.
     Output files written to out_dir:
         latents_cat.npy   : Categorical/ordinal latents (N, z_dim_cat).
         latents_cont.npy  : Continuous latents (N, z_dim_cont).
@@ -177,32 +179,99 @@ def encode_joint_latents(
     print(f"  Cat/Ord  : {latents_cat_arr.shape}")
     print(f"  Continue : {latents_cont_arr.shape}")
 
-    # Step 4: with or without cross-attention
+    # Step 4: Normalize latents for diffusion training (unless --no_normalize)
+    if no_normalize:
+        print("\n[4/5] Skipping normalization (using raw VAE latents)")
+        latents_cat_norm = latents_cat_arr
+        latents_cont_norm = latents_cont_arr
+        cat_mean = np.zeros_like(latents_cat_arr.mean(axis=0))
+        cat_std = np.ones_like(latents_cat_arr.std(axis=0))
+        cont_mean = np.zeros_like(latents_cont_arr.mean(axis=0))
+        cont_std = np.ones_like(latents_cont_arr.std(axis=0))
+        print(
+            f"  Cat  : mean={latents_cat_norm.mean():.4f}, std={latents_cat_norm.std():.4f}"
+        )
+        print(
+            f"  Cont : mean={latents_cont_norm.mean():.4f}, std={latents_cont_norm.std():.4f}"
+        )
+    else:
+        print("\n[4/5] Normalizing latents for diffusion")
+        cat_mean = latents_cat_arr.mean(axis=0)
+        cat_std = latents_cat_arr.std(axis=0)
+        cont_mean = latents_cont_arr.mean(axis=0)
+        cont_std = latents_cont_arr.std(axis=0)
+
+        # Avoid division by zero
+        cat_std = np.where(cat_std < 1e-8, 1.0, cat_std)
+        cont_std = np.where(cont_std < 1e-8, 1.0, cont_std)
+
+        latents_cat_norm = (latents_cat_arr - cat_mean) / cat_std
+        latents_cont_norm = (latents_cont_arr - cont_mean) / cont_std
+
+        print(
+            f"  Cat  : mean={latents_cat_norm.mean():.4f}, std={latents_cat_norm.std():.4f}"
+        )
+        print(
+            f"  Cont : mean={latents_cont_norm.mean():.4f}, std={latents_cont_norm.std():.4f}"
+        )
+
+    # Step 5: with or without fusion
     if use_cross_attention:
-        # CrossAttentionFusion lets each modality attend to the other before
-        # concatenation, enriching each latent with cross-modal context.
-        print("\n[5/5] Application de la cross-attention")
+        # LatentFusion learns non-linear interactions between cat and cont latents
+        print("\n[5/5] Applying latent fusion")
         device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-        # Convert to tensors
-        z_cat = torch.from_numpy(latents_cat_arr).float().to(device)
-        z_cont = torch.from_numpy(latents_cont_arr).float().to(device)
+        # Convert to tensors (use normalized latents)
+        z_cat = torch.from_numpy(latents_cat_norm).float().to(device)
+        z_cont = torch.from_numpy(latents_cont_norm).float().to(device)
 
         # Instantiate the fusion module with the correct input dimensions
         d_cat = z_cat.shape[1]
         d_cont = z_cont.shape[1]
-        cross_attn = CrossAttentionFusion(
-            d_cat=d_cat, d_cont=d_cont, nhead=nhead, dropout=dropout
+
+        # Load checkpoint first to recover architecture params saved during training
+        checkpoint = None
+        if fusion_checkpoint and Path(fusion_checkpoint).exists():
+            print(f"  Loading trained fusion from {fusion_checkpoint}")
+            checkpoint = torch.load(fusion_checkpoint, map_location=device)
+
+        ckpt_hidden_dim = (checkpoint or {}).get("hidden_dim", hidden_dim)
+        ckpt_d_tok      = (checkpoint or {}).get("d_tok",       None)
+        ckpt_n_cat      = (checkpoint or {}).get("n_cat_features", None)
+        ckpt_n_cont     = (checkpoint or {}).get("n_cont_features", None)
+
+        fusion = CrossAttentionFusion(
+            d_cat=d_cat,
+            d_cont=d_cont,
+            hidden_dim=ckpt_hidden_dim,
+            dropout=dropout,
+            n_cat_features=ckpt_n_cat,
+            n_cont_features=ckpt_n_cont,
+            d_tok=ckpt_d_tok,
         ).to(device)
-        cross_attn.eval()
+
+        if checkpoint is not None:
+            fusion.load_state_dict(checkpoint["fusion_state_dict"])
+            print(
+                f"  Loaded checkpoint (trained for {checkpoint.get('epochs_trained', 'unknown')} epochs)"
+            )
+        else:
+            print(
+                "  Warning: No trained fusion checkpoint provided, using random weights"
+            )
+            print(
+                "  Train fusion first with: python scripts/joint_pipeline/train_fusion.py"
+            )
+
+        fusion.eval()
         with torch.no_grad():
-            z_cat_enriched, z_cont_enriched = cross_attn(z_cat, z_cont)
+            z_cat_enriched, z_cont_enriched = fusion(z_cat, z_cont)
 
         # Back to numpy for concatenation and saving
         latents_cat_enriched = z_cat_enriched.cpu().numpy()
         latents_cont_enriched = z_cont_enriched.cpu().numpy()
 
-        print(f"  Applied cross-attention (nhead={nhead})")
+        print(f"  Applied fusion (hidden_dim={hidden_dim})")
         print(f"  Cat enriched  : {latents_cat_enriched.shape}")
         print(f"  Cont enriched : {latents_cont_enriched.shape}")
 
@@ -210,11 +279,11 @@ def encode_joint_latents(
             [latents_cat_enriched, latents_cont_enriched], axis=1
         )
     else:
-        # Simple concatenation along the feature dimension
-        print("\n[5/5] Simple concatenation (without cross-attention)")
-        latents_joint = np.concatenate([latents_cat_arr, latents_cont_arr], axis=1)
+        # Simple concatenation along the feature dimension (use normalized latents)
+        print("\n[5/5] Simple concatenation (without fusion)")
+        latents_joint = np.concatenate([latents_cat_norm, latents_cont_norm], axis=1)
 
-    # Step 5: save joint latents and metadata
+    # Step 6: save joint latents and metadata
     np.save(f"{out_dir}/latents_joint.npy", latents_joint)
     print(f"  Joint latents : {latents_joint.shape}")
 
@@ -222,12 +291,19 @@ def encode_joint_latents(
         "z_dim_cat": int(latents_cat_arr.shape[1]),
         "z_dim_cont": int(latents_cont_arr.shape[1]),
         "z_dim_joint": int(latents_joint.shape[1]),
-        "n_samples": int(latents_joint.shape[0]),
         "vae_cat_checkpoint": vae_cat_checkpoint,
         "vae_cont_checkpoint": vae_cont_checkpoint,
+        "cat_latents_file": cat_latents_file,
+        "cont_latents_file": cont_latents_file,
         "use_cross_attention": use_cross_attention,
-        "cross_attention_nhead": nhead if use_cross_attention else None,
-        "cross_attention_dropout": dropout if use_cross_attention else None,
+        "fusion_hidden_dim": hidden_dim if use_cross_attention else None,
+        "fusion_dropout": dropout if use_cross_attention else None,
+        "latent_normalization": {
+            "cat_mean": cat_mean.tolist(),
+            "cat_std": cat_std.tolist(),
+            "cont_mean": cont_mean.tolist(),
+            "cont_std": cont_std.tolist(),
+        },
     }
     with open(f"{out_dir}/joint_config.json", "w") as f:
         json.dump(config, f, indent=2)
@@ -254,7 +330,7 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--data_csv",
-        default="data/AllSZ_processed_test2.csv",
+        default="data/AllSZ_processed_test3.csv",
         help="Path to preprocessed data CSV",
     )
     parser.add_argument(
@@ -275,7 +351,7 @@ if __name__ == "__main__":
     parser.add_argument(
         "--use_cross_attention",
         action="store_true",
-        default=False,
+        default=True,
         help="Apply cross-attention before concatenation (default: False)",
     )
     parser.add_argument(
@@ -284,16 +360,26 @@ if __name__ == "__main__":
         help="Disable cross-attention (simple concatenation)",
     )
     parser.add_argument(
-        "--nhead",
+        "--no_normalize",
+        action="store_true",
+        help="Skip per-dimension normalization (keep raw VAE latents)",
+    )
+    parser.add_argument(
+        "--hidden_dim",
         type=int,
-        default=16,
-        help="Number of attention heads for cross-attention (default: 16)",
+        default=128,
+        help="Hidden dimension for fusion MLP (default: 128)",
     )
     parser.add_argument(
         "--dropout",
         type=float,
         default=0.1,
-        help="Dropout rate for cross-attention (default: 0.1)",
+        help="Dropout rate for fusion MLP (default: 0.1)",
+    )
+    parser.add_argument(
+        "--fusion_checkpoint",
+        default=None,
+        help="Path to trained fusion checkpoint (.pth)",
     )
     args = parser.parse_args()
 
@@ -307,6 +393,8 @@ if __name__ == "__main__":
         vae_cont_metrics=args.vae_cont_metrics,
         out_dir=args.out_dir,
         use_cross_attention=args.use_cross_attention,
-        nhead=args.nhead,
+        no_normalize=args.no_normalize,
+        hidden_dim=args.hidden_dim,
         dropout=args.dropout,
+        fusion_checkpoint=args.fusion_checkpoint,
     )

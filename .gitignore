@@ -13,6 +13,7 @@ catboost_info/
 **/**.png
 **/**.pkl
 **/**.tar
+**/**.json
 **/**.code-workspace
 **/**.csv
 exp/**/**/results_catboost.json
@@ -38,8 +39,10 @@ exp/vae_continue/*.npy
 exp/vae_continue/*.pth
 exp/vae_continue/*.csv
 exp/vae_continue/latents/
+
 data/AllSZ_processed*.csv
 latent_quality_analysis/*.txt
+exp/patient_similarity/
 
 configs/
 data/

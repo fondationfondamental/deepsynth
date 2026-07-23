@@ -1,20 +1,24 @@
-"""scripts/vae/run_training.py
+"""scripts/vae_continue/run_training.py
 
-Train a TabVAE on preprocessed tabular data, run it N times with different
-seeds, evaluate each run, and select the best one based on a composite score.
+Train a continuous TabVAE on preprocessed tabular data, run it N times with
+different seeds, evaluate each run, and select the best one based on a
+composite score.
+
+Only numeric (continuous) features are used here; categorical and ordinal
+columns are set to empty. The decoder is a per-feature GMM (K=4 components).
 
 Pipeline:
     CSV  →  load_preprocessed_data()
-         →  train_vae()  (repeated N times)
+         →  train_vae()  (repeated N times with seeds 42, 43, 44)
          →  evaluate_model()
          →  encode_dataset_and_save()
-         →  select_best_run()
-         →  exp/vae/latents/AllSZ_latents_run<k>.npy
+         →  select best run by composite score among beta_ok runs
+         →  exp/vae_continue/latents/AllSZ_latents_run<k>.npy
 
 Output files:
-    exp/vae/AllSZ_run_metrics.csv   Per-run metrics + config.
-    exp/vae/train_config.json       Column lists used during training.
-    exp/vae/latents/*.npy           Latent vectors for each run.
+    exp/vae_continue/AllSZ_run_metrics.csv   Per-run metrics + config.
+    exp/vae_continue/train_config.json       Column lists (continuous_cols, cat_cols, ord_cols).
+    exp/vae_continue/latents/*.npy           Latent vectors for each run.
 """
 
 import json
@@ -81,7 +85,7 @@ def load_preprocessed_data(filename):
 # Dataset preparation
 # ---------------------------------------------------------------------------
 
-df_processed, metadata = load_preprocessed_data("data/AllSZ_processed_test2.csv")
+df_processed, metadata = load_preprocessed_data("data/AllSZ_processed_test3.csv")
 
 # Continuous columns are disabled for this experiment (kept as an empty list).
 # To re-enable them, uncomment the first assignment.
@@ -106,45 +110,6 @@ X_num = (
     if continuous_cols
     else np.empty((len(df_processed), 0), dtype=np.float32)
 )
-X_cat = (
-    df_processed[cat_cols].to_numpy(dtype=np.int64)
-    if cat_cols
-    else np.empty((len(df_processed), 0), dtype=np.int64)
-)
-X_ord = (
-    df_processed[ord_cols].to_numpy(dtype=np.int64)
-    if ord_cols
-    else np.empty((len(df_processed), 0), dtype=np.int64)
-)
-
-# ---------------------------------------------------------------------------
-# Cardinality helpers
-# ---------------------------------------------------------------------------
-
-
-def get_cardinalities(X):
-    """Compute the number of unique categories for each column in X.
-
-    Missing values are encoded as -1 and excluded from the count.
-
-    Args:
-        X (np.ndarray): Integer array of shape (n_samples, n_features).
-
-    Returns:
-        list[int]: Cardinality for each column. Empty list if X has no columns.
-    """
-    if X.shape[1] == 0:
-        return []
-    return [
-        int(np.max(X[:, col][X[:, col] != -1]) + 1) if np.any(X[:, col] != -1) else 0
-        for col in range(X.shape[1])
-    ]
-
-
-# Cardinalities are required by the embedding layers inside the VAE
-cat_cardinalities = get_cardinalities(X_cat)
-ord_cardinalities = get_cardinalities(X_ord)
-
 print(f"Dataset loaded: {len(df_processed)} patients")
 print(f"Continuous variables: {len(continuous_cols)}")
 print(f"Categorical variables: {len(cat_cols)}")
@@ -152,6 +117,11 @@ print(f"Ordinal variables: {len(ord_cols)}")
 
 
 def set_seed(seed):
+    """Set random seeds for NumPy, PyTorch CPU, and all CUDA devices.
+
+    Args:
+        seed (int): Seed value.
+    """
     np.random.seed(seed)
     torch.manual_seed(seed)
     if torch.cuda.is_available():
@@ -229,11 +199,7 @@ for run_idx in range(3):
             best_rec_ord,
         ) = train_vae(
             X_num=X_num,
-            X_cat=X_cat,
-            X_ord=X_ord,
-            cat_cardinalities=cat_cardinalities,
-            ord_cardinalities=ord_cardinalities,
-            out_prefix=f"vae_run{run_idx + 1}",
+            out_prefix=f"exp/vae_continue/vae_run{run_idx + 1}",
             batch_size=best_cfg["batch_size"],
             epochs=best_cfg["epochs"],
             z_dim=best_cfg["z_dim"],
@@ -245,7 +211,7 @@ for run_idx in range(3):
             Ki=best_cfg["Ki"],
             hidden_dim=best_cfg["hidden_dim"],
             nhead=best_cfg["nhead"],
-            correlation_weight=0.5,
+            corr_ssim_weight=0.4
         )
     finally:
         # Always restore stdout even if training raises an exception
@@ -272,10 +238,10 @@ for run_idx in range(3):
     metrics = evaluate_model(
         model=model,
         X_num=X_num,
-        X_cat=X_cat,
-        X_ord=X_ord,
-        cat_cardinalities=cat_cardinalities,
-        ord_cardinalities=ord_cardinalities,
+        X_cat=None,
+        X_ord=None,
+        cat_cardinalities=[],
+        ord_cardinalities=[],
         batch_size=best_cfg["batch_size"],
         target_kld=best_cfg["target_kld"],
         device="cuda" if torch.cuda.is_available() else "cpu",
@@ -290,8 +256,6 @@ for run_idx in range(3):
     encode_dataset_and_save(
         model=model,
         X_num=X_num,
-        X_cat=X_cat,
-        X_ord=X_ord,
         out_file=out_file,
     )
 

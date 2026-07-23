@@ -95,7 +95,14 @@ def decode_joint_latents(
     vae_cat_metrics="exp/vae_cat/AllSZ_run_metrics.csv",
     vae_cont_metrics="exp/vae_continue/AllSZ_run_metrics.csv",
     out_csv="exp/diffusion/synthetic_data_full.csv",
-    processed_csv="data/AllSZ_processed_test2.csv",
+    processed_csv="data/BP_processed.csv",
+    sample_cats=False,
+    sample_ords=False,
+    cat_temp=1.0,
+    ord_temp=1.0,
+    decoded_out_csv=None,
+    metadata_json="data/BP_processed_metadata.json",
+    quantile_transformers_pkl="data/BP_processed_quantile_transformers.pkl",
 ):
     """Decode joint diffusion latents back into a tabular synthetic dataset.
 
@@ -124,6 +131,13 @@ def decode_joint_latents(
         out_csv (str)            : Destination path for the merged synthetic CSV.
         processed_csv (str)      : Preprocessed data CSV (passed to the decoding
                                    sub-scripts for column metadata).
+        decoded_out_csv (str)    : If set, also run scripts/preprocessing/decode_dataset.py
+                                   on out_csv to recover human-readable values
+                                   (original units/labels) at this path.
+        metadata_json (str)      : Metadata JSON produced by test_dataset.py, passed
+                                   through to decode_dataset.py.
+        quantile_transformers_pkl (str): Fitted QuantileTransformers pickle produced
+                                   by test_dataset.py, passed through to decode_dataset.py.
 
     Returns:
         pd.DataFrame: Merged synthetic dataset (N rows, all columns).
@@ -148,6 +162,10 @@ def decode_joint_latents(
     print("\n[2/6] Selecting best checkpoints")
     vae_cat_checkpoint = get_best_checkpoint(vae_cat_metrics)
     vae_cont_checkpoint = get_best_checkpoint(vae_cont_metrics)
+
+    print(f"\n[DEBUG] Selected checkpoints:")
+    print(f"  VAE cat: {vae_cat_checkpoint}")
+    print(f"  VAE cont: {vae_cont_checkpoint}")
 
     # Step 3: load the joint latent array
     print(f"\n[3/6] Loading joint latents")
@@ -182,14 +200,42 @@ def decode_joint_latents(
         cont_std = np.asarray(norm["cont_std"], dtype=np.float32)
         latents_cat = latents_cat * cat_std + cat_mean
         latents_cont = latents_cont * cont_std + cont_mean
-        print(
-            f"  ✓ Cat  : std after denorm = {latents_cat.std():.4f} "
-            f"(target ≈ {cat_std.mean():.4f})"
-        )
-        print(
-            f"  ✓ Cont : std after denorm = {latents_cont.std():.4f} "
-            f"(target ≈ {cont_std.mean():.4f})"
-        )
+
+        target_cat_std = float(cat_std.mean())
+        target_cont_std = float(cont_std.mean())
+        current_cat_std = float(latents_cat.std())
+        current_cont_std = float(latents_cont.std())
+
+        if current_cat_std > target_cat_std * 1.5:
+            scale_cat = target_cat_std / current_cat_std
+            latents_cat = cat_mean + (latents_cat - cat_mean) * scale_cat
+            print(
+                f"  ✓ Cat  : std after denorm = {current_cat_std:.4f} → "
+                f"rescaled to {latents_cat.std():.4f} (target ≈ {target_cat_std:.4f})"
+            )
+        else:
+            print(
+                f"  ✓ Cat  : std after denorm = {current_cat_std:.4f} "
+                f"(target ≈ {target_cat_std:.4f})"
+            )
+
+        if current_cont_std > target_cont_std * 1.5:
+            scale_cont = target_cont_std / current_cont_std
+            latents_cont = cont_mean + (latents_cont - cont_mean) * scale_cont
+            print(
+                f"  ✓ Cont : std after denorm = {current_cont_std:.4f} → "
+                f"rescaled to {latents_cont.std():.4f} (target ≈ {target_cont_std:.4f})"
+            )
+        else:
+            print(
+                f"  ✓ Cont : std after denorm = {current_cont_std:.4f} "
+                f"(target ≈ {target_cont_std:.4f})"
+            )
+
+        # Debug: compare after denorm with original latents
+        print(f"\n[DEBUG] Cat latents APRÈS dénorm:")
+        print(f"  mean={latents_cat.mean():.4f}, std={latents_cat.std():.4f}")
+        print(f"  min={latents_cat.min():.4f}, max={latents_cat.max():.4f}")
     else:
         print(
             "\n[WARN] No 'latent_normalization' found in joint_config.json. "
@@ -216,15 +262,21 @@ def decode_joint_latents(
     cmd_cat = [
         "python",
         "scripts/diffusion/decode_latents_diffusion_cat.py",
-        "--latents",
-        temp_cat_latents,
         "--checkpoint",
         vae_cat_checkpoint,
-        "--processed_csv",
+        "--latents",
+        temp_cat_latents,
+        "--processed",
         processed_csv,
-        "--out_csv",
+        "--output",
         temp_cat_csv,
+        "--cat_temp", str(cat_temp),
+        "--ord_temp", str(ord_temp),
     ]
+    if sample_cats:
+        cmd_cat.append("--sample_cats")
+    if sample_ords:
+        cmd_cat.append("--sample_ords")
     subprocess.run(cmd_cat, check=True, env={**os.environ, "PYTHONPATH": "."})
 
     # Decode the continuous block
@@ -240,22 +292,35 @@ def decode_joint_latents(
         processed_csv,
         "--out_csv",
         temp_cont_csv,
+        "--cat_temp", str(cat_temp),
+        "--ord_temp", str(ord_temp),
     ]
+    if sample_cats:
+        cmd_cont.append("--sample_cats")
+    if sample_ords:
+        cmd_cont.append("--sample_ords")
     subprocess.run(cmd_cont, check=True, env={**os.environ, "PYTHONPATH": "."})
 
     # Step 7: merge the two decoded DataFrames column-wise
     print("\n[7/7] Merging decoded data")
     df_cat = pd.read_csv(temp_cat_csv)
+    # decode_latents_diffusion_cat.py prepends a metadata/type row (unlike
+    # decode_latents_diffusion_cont.py, which doesn't) — drop it here so both
+    # blocks have the same row count and align sample-for-sample.
+    df_cat = df_cat.iloc[1:].reset_index(drop=True)
     df_cont = pd.read_csv(temp_cont_csv)
     df_full = pd.concat([df_cat, df_cont], axis=1)
 
     # Save the final merged dataset
     df_full.to_csv(out_csv, index=False)
 
-    # Step 8: remove temporary files
-    for f in [temp_cat_latents, temp_cont_latents, temp_cat_csv, temp_cont_csv]:
+    # Step 8: remove temporary files (keep CSV files for analysis)
+    for f in [temp_cat_latents, temp_cont_latents]:
         if os.path.exists(f):
             os.remove(f)
+    print(f"\n Kept temporary CSV files for analysis:")
+    print(f"   - {temp_cat_csv}")
+    print(f"   - {temp_cont_csv}")
 
     print("DECODING COMPLETE")
     print(f"\n Summary:")
@@ -264,6 +329,24 @@ def decode_joint_latents(
     print(f"   - Final dataset    : {df_full.shape}")
     print(f"\n Output file:")
     print(f"   - {out_csv}")
+
+    # Step 9 (optional): recover human-readable values via decode_dataset.py.
+    # out_csv above keeps the encoded layout (integer cat/ord codes,
+    # quantile-normalized continuous floats) — decode_dataset.py inverts that
+    # back to the original units/labels using the metadata + fitted
+    # QuantileTransformers saved by test_dataset.py.
+    if decoded_out_csv:
+        print(f"\n[8/8] Decoding to human-readable values")
+        cmd_decode = [
+            "python",
+            "scripts/preprocessing/decode_dataset.py",
+            "--input", out_csv,
+            "--output", decoded_out_csv,
+            "--metadata", metadata_json,
+            "--quantile-transformers", quantile_transformers_pkl,
+        ]
+        subprocess.run(cmd_decode, check=True, env={**os.environ, "PYTHONPATH": "."})
+        print(f"   - {decoded_out_csv}")
 
     return df_full
 
@@ -301,8 +384,40 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--processed_csv",
-        default="data/AllSZ_processed_test2.csv",
+        default="data/BP_processed.csv",
         help="Path to the preprocessed data CSV (used for column metadata)",
+    )
+    parser.add_argument(
+        "--sample_cats", action="store_true", default=False,
+        help="Sample categoricals stochastically (softmax) instead of argmax",
+    )
+    parser.add_argument(
+        "--sample_ords", action="store_true", default=False,
+        help="Sample ordinals stochastically (softmax) instead of expected-value",
+    )
+    parser.add_argument(
+        "--cat_temp", type=float, default=1.0,
+        help="Temperature for categorical softmax sampling (>1 = flatter distribution)",
+    )
+    parser.add_argument(
+        "--ord_temp", type=float, default=1.0,
+        help="Temperature for ordinal softmax (>1 = flatter distribution)",
+    )
+    parser.add_argument(
+        "--decoded_out_csv", default=None,
+        help="If set, also decode out_csv into human-readable values (original "
+             "units/labels) at this path via scripts/preprocessing/decode_dataset.py",
+    )
+    parser.add_argument(
+        "--metadata_json",
+        default="data/BP_processed_metadata.json",
+        help="Metadata JSON produced by test_dataset.py (for --decoded_out_csv)",
+    )
+    parser.add_argument(
+        "--quantile_transformers_pkl",
+        default="data/BP_processed_quantile_transformers.pkl",
+        help="Fitted QuantileTransformers pickle produced by test_dataset.py "
+             "(for --decoded_out_csv)",
     )
     args = parser.parse_args()
 
@@ -313,4 +428,11 @@ if __name__ == "__main__":
         vae_cont_metrics=args.vae_cont_metrics,
         out_csv=args.out_csv,
         processed_csv=args.processed_csv,
+        sample_cats=args.sample_cats,
+        sample_ords=args.sample_ords,
+        cat_temp=args.cat_temp,
+        ord_temp=args.ord_temp,
+        decoded_out_csv=args.decoded_out_csv,
+        metadata_json=args.metadata_json,
+        quantile_transformers_pkl=args.quantile_transformers_pkl,
     )

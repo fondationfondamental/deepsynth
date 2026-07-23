@@ -1,12 +1,23 @@
-"""scripts/vae/decode_latents_VAE.py
+"""scripts/vae_cat/decode_latents_VAE.py
 
-Decode latent vectors back to tabular data using a trained TabVAE.
+Decode latent vectors back to tabular data using a trained cat/ord TabVAE.
+
+Reads a .npy latent file produced by run_training.py, passes the vectors
+through the trained TabVAE decoder, and writes a CSV with the same
+column order and type-metadata row as the original processed CSV.
 
 Pipeline:
     .pth checkpoint + .npy latents + processed CSV
-        → TabVAE.decode()
-        → post-process predictions (argmax, mask NaN)
-        → output CSV  (same format as the input: metadata row + data rows)
+        → infer architecture from checkpoint
+        → TabVAE.decode_from_latent()
+        → post-process predictions (argmax for cat/ord, stochastic mask → -1)
+        → output CSV  (metadata row + data rows)
+
+Module structure:
+    1. load_metadata_and_cardinalities() – parse column types and cardinalities
+    2. load_state_dict_safe()            – shape-safe checkpoint loading
+    3. decode_latents()                  – full decoding pipeline
+    4. main()                            – CLI entry point
 """
 
 import argparse
@@ -180,7 +191,7 @@ def decode_latents(
     config_path = "exp/vae_cat/train_config.json"
     with open(config_path) as f:
         cfg = json.load(f)
-    continuous_cols = cfg["continuous_cols"]
+    continuous_cols = cfg.get("continuous_cols", [])
     cat_cols = cfg["cat_cols"]
     ord_cols = cfg["ord_cols"]
 
@@ -203,6 +214,7 @@ def decode_latents(
         raise ValueError(f"Expected 2D latents array, got shape {latents.shape}")
 
     # Step 4: introspect the checkpoint to infer parameters
+    print(f"[DEBUG] Loading checkpoint from: {checkpoint_path}")
     state = torch.load(checkpoint_path, map_location=device)
 
     inferred_hidden_dim = hidden_dim
@@ -226,6 +238,11 @@ def decode_latents(
         z_dim=z_dim,
         nhead=nhead,
     ).to(device)
+
+    print(f"[DEBUG] Model type: {type(model)}")
+    print(f"[DEBUG] Model class: {model.__class__}")
+    print(f"[DEBUG] Model params: {sum(p.numel() for p in model.parameters())}")
+    print(f"[DEBUG] Checkpoint keys: {len(state)}")
 
     load_state_dict_safe(model, state)
     model.eval()
@@ -308,6 +325,23 @@ def decode_latents(
 
 
 def main():
+    """CLI entry point for decoding cat/ord VAE latents to a tabular CSV.
+
+    Resolves the checkpoint and latent paths automatically from the run
+    metrics CSV when --checkpoint / --latents are not provided, selecting
+    the run with the lowest composite score.
+
+    Inputs (CLI args):
+        --checkpoint  : Path to the .pth model checkpoint.
+        --latents     : Path to the .npy latent file (N, z_dim).
+        --processed   : Path to the preprocessed CSV (for column metadata).
+        --output      : Destination path for the decoded CSV.
+        --metrics_csv : Metrics CSV used for automatic best-run selection.
+        --select_best : If set, picks the run with the lowest score.
+
+    Outputs:
+        CSV file at --output with a type-metadata row followed by decoded data.
+    """
     parser = argparse.ArgumentParser()
     parser.add_argument(
         "--checkpoint",
@@ -319,7 +353,7 @@ def main():
         default=None,
         help="Path to .npy latents file (auto-selected if not provided)",
     )
-    parser.add_argument("--processed", default="data/AllSZ_processed_test2.csv")
+    parser.add_argument("--processed", default="data/AllSZ_processed_test3.csv")
     parser.add_argument("--output", default="exp/vae_cat/synth_vae_best_encoded.csv")
     parser.add_argument("--hidden-dim", type=int, default=256)
     parser.add_argument("--nhead", type=int, default=8)
@@ -351,7 +385,7 @@ def main():
             run_id = 1
 
         if args.checkpoint is None:
-            args.checkpoint = f"vae_run{run_id}_vae.pth"
+            args.checkpoint = f"exp/vae_cat/vae_run{run_id}_vae.pth"
         if args.latents is None:
             args.latents = f"exp/vae_cat/latents/AllSZ_latents_run{run_id}.npy"
 

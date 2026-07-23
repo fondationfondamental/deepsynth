@@ -1,4 +1,4 @@
-"""scripts/vae/phased_search.py
+"""scripts/vae_continue/phased_search.py
 
 Phased hyperparameter search for TabVAE.
 
@@ -92,19 +92,16 @@ class SearchConfig:
 def load_dataset(csv_path):
     """Load the preprocessed dataset for hyperparameter search.
 
-    The CSV is expected to already contain integer-encoded categorical and
-    ordinal variables (0, 1, 2, ...) with -1 for missing values.
-
     Args:
         csv_path (str): Path to the preprocessed CSV.
 
     Returns:
         tuple:
-            X_num (None)                  : Reserved; always None for now.
-            X_cat (np.ndarray)            : Categorical array (N, n_cat); -1 = missing.
-            X_ord (np.ndarray)            : Ordinal array (N, n_ord); -1 = missing.
-            cat_cardinalities (list[int]) : Classes per categorical column.
-            ord_cardinalities (list[int]) : Levels per ordinal column.
+            X_num (np.ndarray)            : Numeric array (N, n_num).
+            X_cat (np.ndarray)            : Always empty array (N, 0).
+            X_ord (np.ndarray)            : Always empty array (N, 0).
+            cat_cardinalities (list[int]) : Always [].
+            ord_cardinalities (list[int]) : Always [].
     """
     raw = pd.read_csv(
         csv_path, header=None, sep=",", low_memory=False, encoding="utf-8-sig"
@@ -118,16 +115,10 @@ def load_dataset(csv_path):
     df.columns = column_names
 
     cont_cols = [c for c in metadata[metadata == "continue"].index if c != "usubjid"]
-    # cat_cols = [c for c in metadata[metadata == "cat"].index if c != "usubjid"]
-    # ord_cols = [c for c in metadata[metadata == "ord"].index if c != "usubjid"]
-    cat_cols = []
-    ord_cols = []
 
     # Convert to numeric
     for col in cont_cols:
         df[col] = pd.to_numeric(df[col], errors="coerce").astype(np.float32)
-    for col in cat_cols + ord_cols:
-        df[col] = pd.to_numeric(df[col], errors="coerce").astype(np.int64)
 
     N = len(df)
     X_num = (
@@ -136,30 +127,10 @@ def load_dataset(csv_path):
         else np.empty((N, 0), dtype=np.float32)
     )
 
-    X_cat = (
-        df[cat_cols].to_numpy(dtype=np.int64)
-        if cat_cols
-        else np.empty((N, 0), dtype=np.int64)
-    )
-    X_ord = (
-        df[ord_cols].to_numpy(dtype=np.int64)
-        if ord_cols
-        else np.empty((N, 0), dtype=np.int64)
-    )
+    X_cat = np.empty((N, 0), dtype=np.int64)
+    X_ord = np.empty((N, 0), dtype=np.int64)
 
-    # Cardinality = max observed value + 1 (ignoring -1 for missing)
-    def get_cardinalities(X):
-        if X.shape[1] == 0:
-            return []
-        return [
-            int(np.max(X[:, j][X[:, j] != -1]) + 1) if np.any(X[:, j] != -1) else 0
-            for j in range(X.shape[1])
-        ]
-
-    cat_cardinalities = get_cardinalities(X_cat)
-    ord_cardinalities = get_cardinalities(X_ord)
-
-    return X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalities
+    return X_num, X_cat, X_ord, [], []
 
 
 # ---------------------------------------------------------------------------
@@ -230,16 +201,14 @@ def evaluate_model(
     with torch.no_grad():
         for x_num, x_cat, x_ord, mask_num, mask_cat, mask_ord in val_dl:
             x_num = x_num.to(device)
-            x_cat = x_cat.to(device)
-            x_ord = x_ord.to(device)
             mask_num = mask_num.to(device)
-            mask_cat = mask_cat.to(device)
-            mask_ord = mask_ord.to(device)
             bs = x_num.shape[0]
 
             (
                 num_mu,
-                num_logsigma,
+                gmm_pi_logits,
+                gmm_mus,
+                gmm_log_sigmas,
                 cat_logits,
                 ord_out,
                 num_mask_logits,
@@ -247,7 +216,7 @@ def evaluate_model(
                 ord_mask_logits,
                 mu,
                 logvar,
-            ) = model(x_num, x_cat, x_ord, mask_num, mask_cat, mask_ord)
+            ) = model(x_num, mask_num=mask_num)
 
             # Collect values for W1 calculation (only observed values)
             if X_num is not None and X_num.shape[1] > 0:
@@ -264,7 +233,9 @@ def evaluate_model(
             # β=1 gives the standard ELBO for a fair cross-config comparison
             loss, _, _, _, _, _, _ = vae_loss(
                 num_mu,
-                num_logsigma,
+                gmm_pi_logits,
+                gmm_mus,
+                gmm_log_sigmas,
                 cat_logits,
                 ord_out,
                 num_mask_logits,
@@ -278,8 +249,6 @@ def evaluate_model(
                 mask_ord,
                 mu,
                 logvar,
-                cat_cardinalities,
-                ord_cardinalities,
                 beta=1.0,
             )
             val_loss += loss.item() * bs
@@ -374,10 +343,8 @@ def train_and_eval(
     Args:
         cfg (SearchConfig)             : Hyperparameter configuration.
         X_num (np.ndarray | None)      : Numeric data (N, n_num).
-        X_cat (np.ndarray)             : Categorical data (N, n_cat).
-        X_ord (np.ndarray)             : Ordinal data (N, n_ord).
-        cat_cardinalities (list[int])  : Classes per categorical column.
-        ord_cardinalities (list[int])  : Levels per ordinal column.
+        X_cat, X_ord                   : Ignored (kept for API compatibility).
+        cat_cardinalities, ord_cardinalities: Ignored.
         device (str)                   : Torch device string.
         seed (int | None)
 
@@ -412,10 +379,6 @@ def train_and_eval(
     try:
         model, *_ = train_vae(
             X_num=X_num,
-            X_cat=X_cat,
-            X_ord=X_ord,
-            cat_cardinalities=cat_cardinalities,
-            ord_cardinalities=ord_cardinalities,
             out_prefix="tmp_vae",
             batch_size=cfg.batch_size,
             epochs=cfg.epochs,
@@ -432,7 +395,7 @@ def train_and_eval(
             nhead=cfg.nhead,
             emb_dim=cfg.emb_dim,
             device=device,
-            correlation_weight=0.1,  # Penalize excessive correlations in decoder
+            corr_ssim_weight=0.0,
         )
     finally:
         sys.stdout = output_capture.original_stdout
@@ -454,8 +417,8 @@ def train_and_eval(
         X_num,
         X_cat,
         X_ord,
-        cat_cardinalities,
-        ord_cardinalities,
+        [],
+        [],
         cfg.batch_size,
         cfg.target_kld,
         device,
@@ -665,7 +628,7 @@ def main():
     parser.add_argument(
         "--processed_csv",
         type=str,
-        default="AllSZ_processed_test2.csv",
+        default="AllSZ_processed_test3.csv",
         help="Path to processed CSV file",
     )
     parser.add_argument(

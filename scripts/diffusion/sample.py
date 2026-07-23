@@ -18,10 +18,44 @@ from tab_ddpm.gaussian_multinomial_diffsuion import GaussianMultinomialDiffusion
 from scripts.utils.utils_train import get_model, make_dataset
 from lib import round_columns
 import lib
+from scipy.linalg import sqrtm
 
 
 # converti proba en catégorie
 # valeur avec la + grande proba devient 1 et les autres deviennent 0
+def restore_correlations_gaussian_ot(source, target, reg=1e-3):
+    """
+    Restore correlations using Gaussian optimal transport.
+
+    Args:
+        source: Generated latents (N, D)
+        target: Original latents (N, D)
+        reg: Regularization parameter for numerical stability
+
+    Returns:
+        Transformed source latents with correlations matching target
+    """
+    # Compute means and covariances
+    mu_s = source.mean(axis=0)
+    mu_t = target.mean(axis=0)
+    cov_s = np.cov(source, rowvar=False) + reg * np.eye(source.shape[1])
+    cov_t = np.cov(target, rowvar=False) + reg * np.eye(target.shape[1])
+
+    # Compute optimal transport map for Gaussians
+    cov_s_sqrt = sqrtm(cov_s)
+    cov_s_sqrt_inv = np.linalg.inv(cov_s_sqrt)
+    cov_s_sqrt_inv_cov_t = cov_s_sqrt_inv @ cov_t @ cov_s_sqrt_inv
+    cov_t_sqrt = sqrtm(cov_s_sqrt_inv_cov_t)
+
+    # Transform
+    A = cov_s_sqrt_inv @ cov_t_sqrt
+    b = mu_t - A @ mu_s
+
+    transformed = (source @ A.T) + b
+
+    return transformed
+
+
 def to_good_ohe(ohe, X: np.ndarray) -> np.ndarray:
     """Convert soft one-hot outputs into a hard one-hot representation.
 
@@ -41,6 +75,118 @@ def to_good_ohe(ohe, X: np.ndarray) -> np.ndarray:
     return np.hstack(Xres)
 
 
+def _multicond_postprocess(
+    X_gen,
+    y_gen,
+    parent_dir,
+    real_data_path,
+    num_numerical_features_,
+    D,
+    T_dict,
+    model_params,
+    correlation_restore,
+    original_latents_path,
+):
+    """Denormalize and persist samples generated in multi-cond mode.
+
+    Mirrors the unconditional post-processing in `sample()` but skips the
+    legacy first-column-y manipulation (no scalar y to extract here) and
+    saves the multi-dim conditioning matrix verbatim as `y_train.npy`.
+    """
+    # Moment-matching normalization: generated latents have inflated std due to DDPM
+    # reverse-chain variance drift. Rescale each dimension to match training distribution.
+    ref_path = os.path.join(real_data_path, "X_num_train.npy")
+    if os.path.exists(ref_path):
+        X_ref = np.load(ref_path)
+        ref_mean = X_ref.mean(axis=0)
+        ref_std = X_ref.std(axis=0)
+        gen_mean = X_gen.mean(axis=0)
+        gen_std = X_gen.std(axis=0)
+        X_gen = (X_gen - gen_mean) / (gen_std + 1e-8) * ref_std + ref_mean
+        print(
+            f"[INFO] Latent moment-matching: gen std {gen_std.mean():.3f} → {X_gen.std():.3f}"
+            f"  (target {ref_std.mean():.3f})"
+        )
+
+    # Optional correlation restoration on raw normalized latents.
+    if correlation_restore and original_latents_path is not None:
+        original_latents = np.load(original_latents_path)
+        if original_latents.shape == X_gen.shape:
+            X_gen = restore_correlations_gaussian_ot(X_gen, original_latents)
+            print("[INFO] Correlation restoration applied to joint latent space")
+        else:
+            print(
+                f"[WARN] Shape mismatch: original {original_latents.shape} vs generated {X_gen.shape}, skipping restoration"
+            )
+
+    # Denormalize using saved latent/continuous statistics if present.
+    stats_path = os.path.join(parent_dir, "latent_stats.npz")
+    n_continuous = 0
+    if os.path.exists(stats_path):
+        stats = np.load(stats_path)
+        n_continuous = int(stats.get("n_continuous", 0))
+        if n_continuous > 0:
+            n_latent = X_gen.shape[1] - n_continuous
+            mean_latent = stats.get("mean_latent")
+            std_latent = stats.get("std_latent")
+            mean_cont = stats.get("mean_cont")
+            std_cont = stats.get("std_cont")
+            X_latent = X_gen[:, :n_latent]
+            X_continuous = X_gen[:, n_latent:]
+            if mean_latent is not None and std_latent is not None:
+                X_latent = X_latent * std_latent + mean_latent
+            if mean_cont is not None and std_cont is not None:
+                X_continuous = X_continuous * std_cont + mean_cont
+            X_gen = np.concatenate([X_latent, X_continuous], axis=1)
+        else:
+            mean = stats.get("mean_latent", stats.get("mean"))
+            std = stats.get("std_latent", stats.get("std"))
+            if mean is not None and std is not None and mean.shape[1] == X_gen.shape[1]:
+                X_gen = X_gen * std + mean
+
+    num_numerical_features = int(num_numerical_features_)
+
+    # Inverse categorical encoding (multinomial diffusion side), if any.
+    if num_numerical_features < X_gen.shape[1]:
+        np.save(
+            os.path.join(parent_dir, "X_cat_unnorm"), X_gen[:, num_numerical_features:]
+        )
+        if D.cat_transform is not None:
+            if T_dict["cat_encoding"] == "one-hot":
+                X_gen[:, num_numerical_features:] = to_good_ohe(
+                    D.cat_transform.steps[0][1], X_gen[:, num_numerical_features:]
+                )
+            X_cat = D.cat_transform.inverse_transform(X_gen[:, num_numerical_features:])
+        else:
+            X_cat = X_gen[:, num_numerical_features:]
+
+    if num_numerical_features != 0:
+        np.save(
+            os.path.join(parent_dir, "X_num_unnorm"), X_gen[:, :num_numerical_features]
+        )
+        if D.num_transform is not None:
+            X_num = D.num_transform.inverse_transform(X_gen[:, :num_numerical_features])
+        else:
+            X_num = X_gen[:, :num_numerical_features]
+
+        # Round discrete columns inferred from real numeric data.
+        X_num_real = np.load(
+            os.path.join(real_data_path, "X_num_train.npy"), allow_pickle=True
+        )
+        disc_cols = []
+        for col in range(X_num_real.shape[1]):
+            uniq_vals = np.unique(X_num_real[:, col])
+            if len(uniq_vals) <= 32 and ((uniq_vals - np.round(uniq_vals)) == 0).all():
+                disc_cols.append(col)
+        if disc_cols:
+            X_num = round_columns(X_num_real, X_num, disc_cols)
+        np.save(os.path.join(parent_dir, "X_num_train"), X_num)
+    if num_numerical_features < X_gen.shape[1]:
+        np.save(os.path.join(parent_dir, "X_cat_train"), X_cat)
+    # Save the conditioning matrix used to generate each row.
+    np.save(os.path.join(parent_dir, "y_train"), y_gen)
+
+
 def sample(
     parent_dir,
     real_data_path="data/higgs-small",
@@ -51,6 +197,7 @@ def sample(
     model_path=None,
     num_timesteps=1000,
     gaussian_loss_type="mse",
+    gaussian_parametrization="eps",
     scheduler="cosine",
     T_dict=None,
     num_numerical_features=0,
@@ -60,6 +207,9 @@ def sample(
     device=torch.device("cuda:1"),
     seed=0,
     change_val=False,
+    correlation_restore=False,
+    original_latents_path=None,
+    cfg_scale=1.0,
 ) -> None:
     """Sample synthetic rows and persist them under `parent_dir`.
 
@@ -84,7 +234,8 @@ def sample(
     Returns:
         None.
     """
-    zero.improve_reproducibility(seed)
+    torch.manual_seed(seed)
+    np.random.seed(seed)
 
     T = lib.Transformations(**T_dict)
     D = make_dataset(
@@ -118,12 +269,35 @@ def sample(
         denoise_fn=model,
         num_timesteps=num_timesteps,
         gaussian_loss_type=gaussian_loss_type,
+        gaussian_parametrization=gaussian_parametrization,
         scheduler=scheduler,
         device=device,
     )
 
     diffusion.to(device)
     diffusion.eval()
+
+    # Multi-conditional path: y_train holds (n_train, n_cond) integer indices.
+    if model_type == "mlp_multicond":
+        cond_pool = torch.from_numpy(D.y["train"]).long()
+        x_gen, y_gen = diffusion.sample_all_cond(
+            num_samples, batch_size, cond_pool=cond_pool, cfg_scale=cfg_scale
+        )
+        X_gen, y_gen = x_gen.numpy(), y_gen.numpy()
+        X_gen = np.clip(X_gen, clip_low, clip_high)
+        _multicond_postprocess(
+            X_gen=X_gen,
+            y_gen=y_gen,
+            parent_dir=parent_dir,
+            real_data_path=real_data_path,
+            num_numerical_features_=num_numerical_features_,
+            D=D,
+            T_dict=T_dict,
+            model_params=model_params,
+            correlation_restore=correlation_restore,
+            original_latents_path=original_latents_path,
+        )
+        return
 
     _, empirical_class_dist = torch.unique(
         torch.from_numpy(D.y["train"]), return_counts=True
@@ -186,6 +360,7 @@ def sample(
     X_gen, y_gen = x_gen.numpy(), y_gen.numpy()
 
     X_gen = np.clip(X_gen, clip_low, clip_high)
+
     stats_path = os.path.join(parent_dir, "latent_stats.npz")
 
     # Check if we have hybrid latent+continuous data
@@ -236,6 +411,18 @@ def sample(
         print(
             "[WARNING] latent_stats.npz not found; keeping normalized latents after clipping."
         )
+
+    # Correlation restoration — après dénormalisation, sur les latents bruts
+    if correlation_restore and original_latents_path is not None:
+        print("[INFO] Applying correlation restoration...")
+        original_latents = np.load(original_latents_path)
+        if original_latents.shape == X_gen.shape:
+            X_gen = restore_correlations_gaussian_ot(X_gen, original_latents)
+            print("[INFO] Correlation restoration applied")
+        else:
+            print(
+                f"[WARN] Shape mismatch: original {original_latents.shape} vs generated {X_gen.shape}, skipping restoration"
+            )
 
     ###
     # X_num_unnorm = X_gen[:, :num_numerical_features]

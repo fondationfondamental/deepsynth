@@ -1,0 +1,147 @@
+Dataset loaded: 6252 patients
+Continuous variables: 116
+Categorical variables: 0
+Ordinal variables: 0
+Configuration loaded from exp_lou/vae_continue/best_vae_config.json: {'emb_dim': 3, 'z_dim': 64, 'batch_size': 128, 'epochs': 60, 'hidden_dim': 256, 'nhead': 8, 'target_kld': 4.0, 'beta_init': 0.1, 'beta_min': 0.01, 'beta_max': 0.5, 'Kp': 0.01, 'Ki': 0.001}
+Epoch 1/60 | beta=0.01000 | KLD=0.0979 | train=1.9920 | val=1.8266 | rec_num=1.5377 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.0000 | latent_indep=0.7106 | ssim=0.3147
+Epoch 2/60 | beta=0.01000 | KLD=0.1756 | train=1.7750 | val=1.7389 | rec_num=1.4068 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.0000 | latent_indep=0.6112 | ssim=0.3218
+Epoch 3/60 | beta=0.01000 | KLD=0.2764 | train=1.7108 | val=1.6885 | rec_num=1.3711 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.0001 | latent_indep=0.2546 | ssim=0.3055
+Epoch 4/60 | beta=0.01000 | KLD=0.3344 | train=1.6721 | val=1.6174 | rec_num=1.3636 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1855 | latent_indep=0.2548 | ssim=0.1925
+Epoch 5/60 | beta=0.01000 | KLD=0.4834 | train=1.6263 | val=1.5724 | rec_num=1.3541 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1423 | latent_indep=0.1171 | ssim=0.1916
+Epoch 6/60 | beta=0.01000 | KLD=0.6100 | train=1.5480 | val=1.5577 | rec_num=1.2968 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1630 | latent_indep=0.1465 | ssim=0.1698
+Epoch 7/60 | beta=0.01000 | KLD=0.7229 | train=1.5161 | val=1.5065 | rec_num=1.2757 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1901 | latent_indep=0.1397 | ssim=0.1622
+Epoch 8/60 | beta=0.01000 | KLD=0.7661 | train=1.4978 | val=1.5397 | rec_num=1.2626 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1555 | latent_indep=0.2188 | ssim=0.1625
+Epoch 9/60 | beta=0.01000 | KLD=0.7820 | train=1.4906 | val=1.4591 | rec_num=1.2617 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1369 | latent_indep=0.2006 | ssim=0.1498
+Epoch 10/60 | beta=0.01000 | KLD=0.8030 | train=1.4739 | val=1.4900 | rec_num=1.2496 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1246 | latent_indep=0.2462 | ssim=0.1473
+Epoch 11/60 | beta=0.01000 | KLD=0.8398 | train=1.4916 | val=1.4954 | rec_num=1.2684 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1324 | latent_indep=0.2325 | ssim=0.1465
+Epoch 12/60 | beta=0.01000 | KLD=0.8061 | train=1.4877 | val=1.5198 | rec_num=1.2679 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1390 | latent_indep=0.2407 | ssim=0.1371
+Epoch 13/60 | beta=0.01000 | KLD=0.7405 | train=1.4899 | val=1.5453 | rec_num=1.2755 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1641 | latent_indep=0.2712 | ssim=0.1401
+Epoch 14/60 | beta=0.01000 | KLD=0.6655 | train=1.5065 | val=1.4963 | rec_num=1.2959 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1693 | latent_indep=0.2961 | ssim=0.1539
+Epoch 15/60 | beta=0.01000 | KLD=0.6599 | train=1.4738 | val=1.4902 | rec_num=1.2680 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1064 | latent_indep=0.2128 | ssim=0.1363
+Epoch 16/60 | beta=0.01000 | KLD=0.6983 | train=1.4649 | val=1.5063 | rec_num=1.2626 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1263 | latent_indep=0.2887 | ssim=0.1244
+Epoch 17/60 | beta=0.01000 | KLD=0.6985 | train=1.4578 | val=1.4851 | rec_num=1.2607 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1483 | latent_indep=0.3015 | ssim=0.1287
+Early stopping triggered
+Loss history saved to exp_lou/vae_continue/trained_model/vae_run1_loss_history.pkl
+Run 1: beta=0.010000 OK
+Epoch 1/60 | beta=0.01000 | KLD=0.1013 | train=1.9965 | val=1.8355 | rec_num=1.5426 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.0000 | latent_indep=0.6370 | ssim=0.2877
+Epoch 2/60 | beta=0.01000 | KLD=0.1991 | train=1.7623 | val=1.7397 | rec_num=1.3980 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.0000 | latent_indep=0.5172 | ssim=0.2890
+Epoch 3/60 | beta=0.01000 | KLD=0.2566 | train=1.7165 | val=1.6719 | rec_num=1.3801 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.0029 | latent_indep=0.1309 | ssim=0.2515
+Epoch 4/60 | beta=0.01000 | KLD=0.3529 | train=1.6984 | val=1.6143 | rec_num=1.4027 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2687 | latent_indep=0.1326 | ssim=0.1954
+Epoch 5/60 | beta=0.01000 | KLD=0.4563 | train=1.5866 | val=1.5217 | rec_num=1.3172 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1884 | latent_indep=0.1746 | ssim=0.1336
+Epoch 6/60 | beta=0.01000 | KLD=0.5852 | train=1.5379 | val=1.5307 | rec_num=1.2858 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2098 | latent_indep=0.2799 | ssim=0.1336
+Epoch 7/60 | beta=0.01000 | KLD=0.6356 | train=1.5441 | val=1.5655 | rec_num=1.2954 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1407 | latent_indep=0.2707 | ssim=0.1401
+Epoch 8/60 | beta=0.01000 | KLD=0.6405 | train=1.5438 | val=1.6832 | rec_num=1.2975 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2504 | latent_indep=0.1917 | ssim=0.1003
+Epoch 9/60 | beta=0.01000 | KLD=0.6360 | train=1.5284 | val=1.4901 | rec_num=1.2883 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1715 | latent_indep=0.2027 | ssim=0.1114
+Epoch 10/60 | beta=0.01000 | KLD=0.6936 | train=1.5647 | val=1.5596 | rec_num=1.3298 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2071 | latent_indep=0.2256 | ssim=0.1137
+Epoch 11/60 | beta=0.01000 | KLD=0.6020 | train=1.5182 | val=1.4960 | rec_num=1.2911 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1908 | latent_indep=0.2227 | ssim=0.0986
+Epoch 12/60 | beta=0.01000 | KLD=0.6272 | train=1.4698 | val=1.6698 | rec_num=1.2466 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1257 | latent_indep=0.2872 | ssim=0.1093
+Epoch 13/60 | beta=0.01000 | KLD=0.6417 | train=1.4860 | val=1.5023 | rec_num=1.2667 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1863 | latent_indep=0.3273 | ssim=0.1014
+Epoch 14/60 | beta=0.01000 | KLD=0.6702 | train=1.4671 | val=1.4758 | rec_num=1.2539 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1883 | latent_indep=0.2738 | ssim=0.1034
+Epoch 15/60 | beta=0.01000 | KLD=0.6740 | train=1.4692 | val=1.5014 | rec_num=1.2582 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1072 | latent_indep=0.2461 | ssim=0.1011
+Epoch 16/60 | beta=0.01000 | KLD=0.6433 | train=1.4621 | val=1.4848 | rec_num=1.2560 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1540 | latent_indep=0.2601 | ssim=0.0955
+Epoch 17/60 | beta=0.01000 | KLD=0.6364 | train=1.4341 | val=1.4002 | rec_num=1.2306 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1477 | latent_indep=0.3229 | ssim=0.1013
+Epoch 18/60 | beta=0.01000 | KLD=0.6370 | train=1.4884 | val=1.4173 | rec_num=1.2877 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1466 | latent_indep=0.3974 | ssim=0.1047
+Epoch 19/60 | beta=0.01000 | KLD=0.6090 | train=1.4574 | val=1.5753 | rec_num=1.2605 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1490 | latent_indep=0.3007 | ssim=0.1090
+Epoch 20/60 | beta=0.01000 | KLD=0.5797 | train=1.4691 | val=1.4605 | rec_num=1.2714 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1496 | latent_indep=0.2925 | ssim=0.0965
+Epoch 21/60 | beta=0.01000 | KLD=0.5984 | train=1.4276 | val=1.4048 | rec_num=1.2385 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1437 | latent_indep=0.3667 | ssim=0.0904
+Epoch 22/60 | beta=0.01000 | KLD=0.6181 | train=1.4213 | val=1.4156 | rec_num=1.2363 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1367 | latent_indep=0.4128 | ssim=0.0903
+Epoch 23/60 | beta=0.01000 | KLD=0.6066 | train=1.3993 | val=1.3889 | rec_num=1.2151 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1308 | latent_indep=0.4136 | ssim=0.0866
+Epoch 24/60 | beta=0.01000 | KLD=0.5852 | train=1.4145 | val=1.4207 | rec_num=1.2346 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1067 | latent_indep=0.3934 | ssim=0.0913
+Epoch 25/60 | beta=0.01000 | KLD=0.5823 | train=1.4046 | val=1.4066 | rec_num=1.2269 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1183 | latent_indep=0.4109 | ssim=0.0852
+Epoch 26/60 | beta=0.01000 | KLD=0.6315 | train=1.3699 | val=1.4175 | rec_num=1.1942 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2264 | latent_indep=0.4023 | ssim=0.0839
+Epoch 27/60 | beta=0.01000 | KLD=0.6971 | train=1.4048 | val=1.3954 | rec_num=1.2290 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2481 | latent_indep=0.4557 | ssim=0.0844
+Epoch 28/60 | beta=0.01000 | KLD=0.6700 | train=1.3723 | val=1.3879 | rec_num=1.1994 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2765 | latent_indep=0.3697 | ssim=0.0898
+Epoch 29/60 | beta=0.01000 | KLD=0.6652 | train=1.3490 | val=1.3308 | rec_num=1.1809 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2477 | latent_indep=0.3931 | ssim=0.0960
+Epoch 30/60 | beta=0.01000 | KLD=0.7048 | train=1.3579 | val=1.4183 | rec_num=1.1923 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2154 | latent_indep=0.4368 | ssim=0.0950
+Epoch 31/60 | beta=0.01000 | KLD=0.6848 | train=1.3436 | val=1.3323 | rec_num=1.1771 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2738 | latent_indep=0.4398 | ssim=0.0864
+Epoch 32/60 | beta=0.01000 | KLD=0.6683 | train=1.3677 | val=1.3204 | rec_num=1.2032 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2519 | latent_indep=0.4524 | ssim=0.0898
+Epoch 33/60 | beta=0.01000 | KLD=0.6508 | train=1.3509 | val=1.4508 | rec_num=1.1892 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2536 | latent_indep=0.4506 | ssim=0.0918
+Epoch 34/60 | beta=0.01000 | KLD=0.6424 | train=1.3466 | val=1.3337 | rec_num=1.1843 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1995 | latent_indep=0.4547 | ssim=0.0844
+Epoch 35/60 | beta=0.01000 | KLD=0.6295 | train=1.3690 | val=1.3887 | rec_num=1.2072 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2750 | latent_indep=0.4717 | ssim=0.0863
+Epoch 36/60 | beta=0.01000 | KLD=0.6117 | train=1.4022 | val=1.3533 | rec_num=1.2397 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2720 | latent_indep=0.4861 | ssim=0.0948
+Epoch 37/60 | beta=0.01000 | KLD=0.5844 | train=1.3631 | val=1.3436 | rec_num=1.2049 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2682 | latent_indep=0.4694 | ssim=0.0810
+Epoch 38/60 | beta=0.01000 | KLD=0.6116 | train=1.3470 | val=1.3861 | rec_num=1.1902 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2596 | latent_indep=0.4920 | ssim=0.0894
+Epoch 39/60 | beta=0.01000 | KLD=0.6038 | train=1.3188 | val=1.3643 | rec_num=1.1618 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2449 | latent_indep=0.4732 | ssim=0.0951
+Epoch 40/60 | beta=0.01000 | KLD=0.6181 | train=1.2999 | val=1.4483 | rec_num=1.1456 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2340 | latent_indep=0.5008 | ssim=0.0908
+Early stopping triggered
+Loss history saved to exp_lou/vae_continue/trained_model/vae_run2_loss_history.pkl
+Run 2: beta=0.010000 OK
+Epoch 1/60 | beta=0.01000 | KLD=0.1185 | train=2.0135 | val=1.8396 | rec_num=1.5547 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.0000 | latent_indep=0.5673 | ssim=0.3097
+Epoch 2/60 | beta=0.01000 | KLD=0.1638 | train=1.7692 | val=1.7119 | rec_num=1.4019 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.0000 | latent_indep=0.4703 | ssim=0.3039
+Epoch 3/60 | beta=0.01000 | KLD=0.2677 | train=1.6922 | val=1.8677 | rec_num=1.3526 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.0054 | latent_indep=0.1500 | ssim=0.2969
+Epoch 4/60 | beta=0.01000 | KLD=0.3860 | train=1.6878 | val=1.6554 | rec_num=1.3812 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2600 | latent_indep=0.1821 | ssim=0.1999
+Epoch 5/60 | beta=0.01000 | KLD=0.5586 | train=1.5691 | val=1.5384 | rec_num=1.3013 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2218 | latent_indep=0.2159 | ssim=0.1648
+Epoch 6/60 | beta=0.01000 | KLD=0.6854 | train=1.5507 | val=1.5219 | rec_num=1.2990 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2262 | latent_indep=0.2536 | ssim=0.1639
+Epoch 7/60 | beta=0.01000 | KLD=0.6949 | train=1.5086 | val=1.4943 | rec_num=1.2644 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1242 | latent_indep=0.2163 | ssim=0.1577
+Epoch 8/60 | beta=0.01000 | KLD=0.7462 | train=1.5019 | val=1.5156 | rec_num=1.2630 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1780 | latent_indep=0.2187 | ssim=0.1540
+Epoch 9/60 | beta=0.01000 | KLD=0.7079 | train=1.5200 | val=1.4840 | rec_num=1.2847 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1308 | latent_indep=0.2056 | ssim=0.1525
+Epoch 10/60 | beta=0.01000 | KLD=0.6961 | train=1.5128 | val=1.4816 | rec_num=1.2812 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1865 | latent_indep=0.2486 | ssim=0.1616
+Epoch 11/60 | beta=0.01000 | KLD=0.6943 | train=1.4938 | val=1.5004 | rec_num=1.2694 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2237 | latent_indep=0.3321 | ssim=0.1522
+Epoch 12/60 | beta=0.01000 | KLD=0.6685 | train=1.4842 | val=1.4654 | rec_num=1.2607 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1918 | latent_indep=0.2178 | ssim=0.1405
+Epoch 13/60 | beta=0.01000 | KLD=0.6945 | train=1.4562 | val=1.5156 | rec_num=1.2395 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1358 | latent_indep=0.2677 | ssim=0.1443
+Epoch 14/60 | beta=0.01000 | KLD=0.7127 | train=1.4531 | val=1.4541 | rec_num=1.2378 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1463 | latent_indep=0.2780 | ssim=0.1444
+Epoch 15/60 | beta=0.01000 | KLD=0.7770 | train=1.4690 | val=1.4900 | rec_num=1.2577 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1770 | latent_indep=0.3108 | ssim=0.1426
+Epoch 16/60 | beta=0.01000 | KLD=0.7035 | train=1.4598 | val=1.4379 | rec_num=1.2521 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1536 | latent_indep=0.2811 | ssim=0.1467
+Epoch 17/60 | beta=0.01000 | KLD=0.6957 | train=1.4705 | val=1.5361 | rec_num=1.2651 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1360 | latent_indep=0.3067 | ssim=0.1320
+Epoch 18/60 | beta=0.01000 | KLD=0.7160 | train=1.4651 | val=1.4497 | rec_num=1.2620 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1233 | latent_indep=0.2957 | ssim=0.1449
+Epoch 19/60 | beta=0.01000 | KLD=0.7374 | train=1.4800 | val=1.4463 | rec_num=1.2822 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1435 | latent_indep=0.2783 | ssim=0.1364
+Epoch 20/60 | beta=0.01000 | KLD=0.6662 | train=1.4349 | val=1.4862 | rec_num=1.2423 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1331 | latent_indep=0.2830 | ssim=0.1322
+Epoch 21/60 | beta=0.01000 | KLD=0.6777 | train=1.4309 | val=1.4173 | rec_num=1.2394 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1479 | latent_indep=0.3343 | ssim=0.1357
+Epoch 22/60 | beta=0.01000 | KLD=0.7245 | train=1.4309 | val=1.4219 | rec_num=1.2434 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1381 | latent_indep=0.3680 | ssim=0.1396
+Epoch 23/60 | beta=0.01000 | KLD=0.6730 | train=1.4128 | val=1.3918 | rec_num=1.2288 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1551 | latent_indep=0.3176 | ssim=0.1346
+Epoch 24/60 | beta=0.01000 | KLD=0.6930 | train=1.4140 | val=1.4066 | rec_num=1.2327 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1536 | latent_indep=0.4043 | ssim=0.1214
+Epoch 25/60 | beta=0.01000 | KLD=0.6714 | train=1.4108 | val=1.4221 | rec_num=1.2318 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1649 | latent_indep=0.4014 | ssim=0.1333
+Epoch 26/60 | beta=0.01000 | KLD=0.6731 | train=1.4167 | val=1.4559 | rec_num=1.2389 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1896 | latent_indep=0.4214 | ssim=0.1259
+Epoch 27/60 | beta=0.01000 | KLD=0.6401 | train=1.4015 | val=1.4429 | rec_num=1.2251 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1582 | latent_indep=0.4582 | ssim=0.1370
+Epoch 28/60 | beta=0.01000 | KLD=0.6839 | train=1.3862 | val=1.4297 | rec_num=1.2130 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1147 | latent_indep=0.4271 | ssim=0.1262
+Epoch 29/60 | beta=0.01000 | KLD=0.6890 | train=1.4322 | val=1.4226 | rec_num=1.2591 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1531 | latent_indep=0.4892 | ssim=0.1151
+Epoch 30/60 | beta=0.01000 | KLD=0.6143 | train=1.4063 | val=1.3961 | rec_num=1.2376 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1668 | latent_indep=0.4643 | ssim=0.1269
+Epoch 31/60 | beta=0.01000 | KLD=0.6233 | train=1.4124 | val=1.3865 | rec_num=1.2430 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1457 | latent_indep=0.4380 | ssim=0.1244
+Epoch 32/60 | beta=0.01000 | KLD=0.6176 | train=1.4880 | val=1.4480 | rec_num=1.3173 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2099 | latent_indep=0.4784 | ssim=0.1169
+Epoch 33/60 | beta=0.01000 | KLD=0.6042 | train=1.3897 | val=1.3903 | rec_num=1.2221 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2447 | latent_indep=0.4245 | ssim=0.1209
+Epoch 34/60 | beta=0.01000 | KLD=0.7062 | train=1.3779 | val=1.3757 | rec_num=1.2142 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1824 | latent_indep=0.4444 | ssim=0.1198
+Epoch 35/60 | beta=0.01000 | KLD=0.7021 | train=1.3921 | val=1.3903 | rec_num=1.2290 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1631 | latent_indep=0.4656 | ssim=0.1222
+Epoch 36/60 | beta=0.01000 | KLD=0.6633 | train=1.3737 | val=1.3737 | rec_num=1.2132 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2069 | latent_indep=0.3808 | ssim=0.1249
+Epoch 37/60 | beta=0.01000 | KLD=0.6951 | train=1.3379 | val=1.3285 | rec_num=1.1803 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1963 | latent_indep=0.4242 | ssim=0.1194
+Epoch 38/60 | beta=0.01000 | KLD=0.7067 | train=1.3985 | val=1.3626 | rec_num=1.2377 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1707 | latent_indep=0.4216 | ssim=0.1182
+Epoch 39/60 | beta=0.01000 | KLD=0.6924 | train=1.3485 | val=1.3430 | rec_num=1.1909 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2155 | latent_indep=0.4596 | ssim=0.1168
+Epoch 40/60 | beta=0.01000 | KLD=0.7031 | train=1.3248 | val=1.3170 | rec_num=1.1693 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2134 | latent_indep=0.4551 | ssim=0.1124
+Epoch 41/60 | beta=0.01000 | KLD=0.7135 | train=1.3078 | val=1.3075 | rec_num=1.1541 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1777 | latent_indep=0.4954 | ssim=0.1169
+Epoch 42/60 | beta=0.01000 | KLD=0.7236 | train=1.3432 | val=1.3249 | rec_num=1.1895 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2155 | latent_indep=0.4958 | ssim=0.1106
+Epoch 43/60 | beta=0.01000 | KLD=0.6683 | train=1.3432 | val=1.3840 | rec_num=1.1899 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2206 | latent_indep=0.5102 | ssim=0.1128
+Epoch 44/60 | beta=0.01000 | KLD=0.6300 | train=1.3367 | val=1.3483 | rec_num=1.1842 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2068 | latent_indep=0.5176 | ssim=0.1120
+Epoch 45/60 | beta=0.01000 | KLD=0.6315 | train=1.3210 | val=1.3484 | rec_num=1.1717 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2124 | latent_indep=0.5118 | ssim=0.1150
+Epoch 46/60 | beta=0.01000 | KLD=0.6554 | train=1.2928 | val=1.3412 | rec_num=1.1442 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1989 | latent_indep=0.5105 | ssim=0.1106
+Epoch 47/60 | beta=0.01000 | KLD=0.6646 | train=1.2953 | val=1.2949 | rec_num=1.1476 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1927 | latent_indep=0.5146 | ssim=0.1172
+Epoch 48/60 | beta=0.01000 | KLD=0.6860 | train=1.2770 | val=1.3087 | rec_num=1.1299 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1901 | latent_indep=0.5819 | ssim=0.1079
+Epoch 49/60 | beta=0.01000 | KLD=0.6920 | train=1.2991 | val=1.3187 | rec_num=1.1522 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1971 | latent_indep=0.5522 | ssim=0.1203
+Epoch 50/60 | beta=0.01000 | KLD=0.6372 | train=1.2882 | val=1.4612 | rec_num=1.1433 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1817 | latent_indep=0.5177 | ssim=0.1218
+Epoch 51/60 | beta=0.01000 | KLD=0.6403 | train=1.2963 | val=1.3230 | rec_num=1.1514 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2164 | latent_indep=0.5515 | ssim=0.1108
+Epoch 52/60 | beta=0.01000 | KLD=0.6624 | train=1.2638 | val=1.2780 | rec_num=1.1194 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1816 | latent_indep=0.5377 | ssim=0.1149
+Epoch 53/60 | beta=0.01000 | KLD=0.7004 | train=1.2888 | val=1.4037 | rec_num=1.1441 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1728 | latent_indep=0.5278 | ssim=0.1138
+Epoch 54/60 | beta=0.01000 | KLD=0.6756 | train=1.3388 | val=1.3991 | rec_num=1.1962 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1741 | latent_indep=0.5560 | ssim=0.1060
+Epoch 55/60 | beta=0.01000 | KLD=0.6117 | train=1.3349 | val=1.3638 | rec_num=1.1912 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1720 | latent_indep=0.5473 | ssim=0.1184
+Epoch 56/60 | beta=0.01000 | KLD=0.6146 | train=1.2988 | val=1.3507 | rec_num=1.1569 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1793 | latent_indep=0.5389 | ssim=0.1236
+Epoch 57/60 | beta=0.01000 | KLD=0.6531 | train=1.2722 | val=1.3911 | rec_num=1.1315 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1553 | latent_indep=0.5639 | ssim=0.1097
+Epoch 58/60 | beta=0.01000 | KLD=0.6873 | train=1.2775 | val=1.3876 | rec_num=1.1374 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1651 | latent_indep=0.5807 | ssim=0.1077
+Epoch 59/60 | beta=0.01000 | KLD=0.6622 | train=1.3132 | val=1.4673 | rec_num=1.1711 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1631 | latent_indep=0.5744 | ssim=0.1111
+Epoch 60/60 | beta=0.01000 | KLD=0.6264 | train=1.3259 | val=1.3158 | rec_num=1.1849 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1672 | latent_indep=0.5505 | ssim=0.1141
+Early stopping triggered
+Loss history saved to exp_lou/vae_continue/trained_model/vae_run3_loss_history.pkl
+Run 3: beta=0.010000 OK
+
+============================================================
+BEST RUN SELECTION
+============================================================
+3 valid run(s) found out of 3 total
+BEST RUN SELECTED:
+Run 3 (seed 44)
+Score: 2.7145
+Beta final: 0.010000
+KLD: 0.5790
+Latent variance: 0.1714
+Latent independence: 0.5519
+Dead dims: 0
+W1 distance: 0.4412
+
+============================================================

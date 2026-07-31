@@ -178,13 +178,7 @@ stages:
 
   # 5d. Reconstruction via décodeurs (vérification qualité avant diffusion)
   reconstruct_joint_latents:
-    cmd: PYTHONPATH=. python scripts/joint_pipeline/decode_joint_latents.py
-      --latents_joint_path exp/joint_latents/latents_joint.npy
-      --joint_config_path exp/joint_latents/joint_config.json
-      --vae_cat_metrics exp/vae_cat/AllSZ_run_metrics.csv
-      --vae_cont_metrics exp/vae_continue/AllSZ_run_metrics.csv
-      --out_csv exp/joint_latents/reconstructed_joint.csv
-      --processed_csv data/BP_processed.csv
+    cmd: PYTHONPATH=. python scripts/joint_pipeline/decode_joint_latents.py --latents_joint_path exp/joint_latents/latents_joint.npy --joint_config_path exp/joint_latents/joint_config.json --vae_cat_metrics exp/vae_cat/AllSZ_run_metrics.csv --vae_cont_metrics exp/vae_continue/AllSZ_run_metrics.csv --out_csv exp/joint_latents/reconstructed_joint.csv --processed_csv data/BP_processed.csv
     deps:
       - scripts/joint_pipeline/decode_joint_latents.py
       - scripts/vae_cat/vae_tabular.py

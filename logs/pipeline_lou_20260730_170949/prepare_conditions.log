@@ -1,0 +1,10 @@
+Traceback (most recent call last):
+  File "/Users/leahcamarcat/Desktop/deepsynth/scripts/diffusion/prepare_conditions_fixed.py", line 179, in <module>
+    main()
+    ~~~~^^
+  File "/Users/leahcamarcat/Desktop/deepsynth/scripts/diffusion/prepare_conditions_fixed.py", line 156, in main
+    cond, cardinalities = extract_conditions(args.processed_csv, args.cond_cols)
+                          ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/Users/leahcamarcat/Desktop/deepsynth/scripts/diffusion/prepare_conditions_fixed.py", line 90, in extract_conditions
+    raise ValueError(f"Columns missing from CSV: {missing}")
+ValueError: Columns missing from CSV: ['aim_']

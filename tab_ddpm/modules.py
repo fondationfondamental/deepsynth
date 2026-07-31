@@ -4,7 +4,7 @@ Code was adapted from https://github.com/Yura52/rtdl
 
 import math
 from typing import Any, Callable, Dict, List, Optional, Tuple, Type, Union, cast
-
+import numpy as np
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
@@ -513,7 +513,8 @@ class MLPDiffusionMultiCond(nn.Module):
     """
 
     def __init__(
-        self, d_in, cond_cardinalities, rtdl_params, dim_t=128, dim_e=32, p_uncond=0.15
+        #self, d_in, cond_cardinalities, rtdl_params, dim_t=128, dim_e=32, p_uncond=0.15
+        self, d_in, cond_cardinalities, rtdl_params, dim_t=128, dim_e=256, p_uncond=0.15
     ):
         super().__init__()
         self.dim_t = dim_t

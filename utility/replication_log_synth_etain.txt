@@ -1,0 +1,173 @@
+==============================================================================
+JOURNAL DE REPLICATION - Etain et al. 2017 (European Psychiatry)
+==============================================================================
+
+--- 0. Relabeling canonique des clusters ---
+ raw_label  psqi_total  mathys_er_proxy    n  canonical_label
+       2.0    5.233050        10.907094 1593                1
+       3.0    6.052578         5.333878 2450                2
+       1.0   11.344539        10.586230 1496                3
+(canonical_label 1 = PSQI moyen le plus bas -> 'normal' ; 2 = ER proxy moyen le plus bas parmi les 2 clusters a sommeil perturbe -> 'hypo-ER' ; 3 = ER proxy moyen le plus haut -> 'hyper-ER'. Verifie que ce mapping est plausible avant de lire la suite du journal : si les tailles de cluster ou les moyennes PSQI n'ont aucun sens clinique, le clustering lui-meme est probablement le probleme, pas les comparaisons qui suivent.)
+
+--- 0bis. Tailles de cluster et PSQI moyen (a comparer directement, meme instrument que l'article) ---
+Article : C1=54% (PSQI moy.=3.85), C2=22% (PSQI moy.=9.92), C3=24% (PSQI moy.=8.65), N=533.
+    C1 (normal)    : n=1593  ( 28.8%)  PSQI moyen=5.23
+    C2 (hypo-ER)   : n=2450  ( 44.2%)  PSQI moyen=6.05
+    C3 (hyper-ER)  : n=1496  ( 27.0%)  PSQI moyen=11.34
+
+--- 0ter. Ordre relatif du proxy MAThyS-ER (PAS comparable en valeur absolue au score original 0-40, seul l'ordre compte ici) ---
+Article (echelle 0-40) : C2 (16.5) < C1 (20.4) < C3 (27.6).
+    Ici : C2=5.33  C1=10.91  C3=10.59  -> ordre attendu respecte : NON (a examiner)
+
+--- 1. Comparaison aux resultats publies (Tables 1-2 + texte) ---
+
+[demo_age] Table 1 - age
+    Article : Pas de difference d'age attendue entre les 3 clusters ni entre C2/C3.
+    Global  : P observe=0.0006323039023603123  -> COHERENT (non significatif, comme attendu)
+    C2 vs C3: P observe=0.0026294527606402244  -> COHERENT (non significatif, comme attendu)
+
+[demo_sex] Table 1 - sex
+    Article : Pas de difference de sexe attendue.
+    Global  : P observe=1.991284296230364e-15  -> DIVERGENT (significatif alors que l'article ne l'est pas)
+    C2 vs C3: P observe=9.200188263210574e-14  -> DIVERGENT (significatif alors que l'article ne l'est pas)
+
+[demo_education] Table 1 - high_education_level
+    Article : C1 (87.5%) niveau d'etude eleve plus frequent que C2 (74.5%) et C3 (80.9%) ; tendance globale, pas de difference C2/C3.
+    Global  : P observe=1.1398102577389102e-14  -> REPRODUIT ET RENFORCE (significatif au seuil strict, l'article n'y arrivait qu'en tendance)
+    C2 vs C3: P observe=8.429429041202332e-15  -> DIVERGENT (significatif alors que l'article ne l'est pas)
+
+[demo_diagnosis] Table 1 - bd_diagnosis
+    Article : Plus de BD-II en C3 (45%) qu'en C1 (30%) ; pas de difference C2/C3.
+    Global  : P observe=3.2618338911041303e-56  -> REPRODUIT ET RENFORCE (significatif au seuil strict, l'article n'y arrivait qu'en tendance)
+    C2 vs C3: P observe=6.614604739743193e-33  -> DIVERGENT (significatif alors que l'article ne l'est pas)
+
+[demo_madrs] Table 1 - madrs_total
+    Article : MADRS tres significativement different globalement (C1=3.73 < C2=6.86 ~ C3=6.33), mais C2 et C3 NE different PAS entre eux (texte : P=0.31).
+    Global  : P observe=1.1745174447987506e-129  -> REPRODUIT (significatif, P<0.0001)
+    C2 vs C3: P observe=2.8649260272613165e-125  -> DIVERGENT (significatif alors que l'article ne l'est pas)
+
+[demo_ymrs] Table 1 - ymrs_total
+    Article : YMRS tres significativement different globalement (C1=1.38 < C2=1.76 ~ C3=2.56), mais C2 et C3 NE different PAS entre eux (texte : P=0.12).
+    Global  : P observe=0.0010891932200210912  -> NON REPRODUIT (non significatif alors qu'attendu tres significatif)
+    C2 vs C3: P observe=0.0007009943160068424  -> COHERENT (non significatif, comme attendu)
+
+[demo_age_at_onset] Table 1 - age_at_onset
+    Article : Pas de difference attendue.
+    Global  : P observe=8.231208290055526e-10  -> DIVERGENT (significatif alors que l'article ne l'est pas)
+    C2 vs C3: P observe=2.590985863947499e-10  -> DIVERGENT (significatif alors que l'article ne l'est pas)
+
+[demo_hospitalizations] Table 1 - n_lifetime_hospitalizations
+    Article : Pas de difference attendue.
+    Global  : P observe=0.0033094297227293803  -> COHERENT (non significatif, comme attendu)
+    C2 vs C3: P observe=0.0021670805319489923  -> COHERENT (non significatif, comme attendu)
+
+[demo_suicide_attempt] Table 1 - suicide_attempt_history
+    Article : Tentatives de suicide plus frequentes en C2 (46.5%) et C3 (49.2%) que C1 (32.4%) ; pas de difference C2/C3.
+    Global  : P observe=1.665716408090946e-10  -> REPRODUIT ET RENFORCE (significatif au seuil strict, l'article n'y arrivait qu'en tendance)
+    C2 vs C3: P observe=5.749681002957057e-11  -> DIVERGENT (significatif alors que l'article ne l'est pas)
+
+[demo_bmi] Table 1 - bmi
+    Article : Pas de difference attendue.
+    Global  : P observe=0.7633272740050092  -> COHERENT (non significatif, comme attendu)
+    C2 vs C3: P observe=0.4741492289182686  -> COHERENT (non significatif, comme attendu)
+
+[demo_marital_status] Table 1 - marital_status
+    Article : Variable ABSENTE de l'extraction BP -> non testable ici.
+    STATUT : NON TESTABLE (variable(s) absente(s) : ['marital_status'])
+
+[demo_n_episodes] Table 1 - n_lifetime_episodes
+    Article : Variable ABSENTE de l'extraction BP -> non testable ici.
+    STATUT : NON TESTABLE (variable(s) absente(s) : ['n_lifetime_episodes'])
+
+[demo_atypical_ap] Table 1 - antipsychotic_atypical_use
+    Article : Plus frequent en C2 (47.5%) qu'en C3 (23.2%). Variable ABSENTE -> non testable ici.
+    STATUT : NON TESTABLE (variable(s) absente(s) : ['antipsychotic_atypical_use'])
+
+[demo_anxiolytics] Table 1 - anxiolytic_hypnotic_use
+    Article : Tres frequent en C2/C3 vs C1 (13.7% vs 38.7%/45.5%). Variable ABSENTE -> non testable ici.
+    STATUT : NON TESTABLE (variable(s) absente(s) : ['anxiolytic_hypnotic_use'])
+
+[demo_antidepressants] Table 1 - antidepressant_use
+    Article : Plus frequent en C3 (47.5%) qu'en C2 (32.5%). Variable ABSENTE -> non testable ici.
+    STATUT : NON TESTABLE (variable(s) absente(s) : ['antidepressant_use'])
+
+[demo_n_medications] Table 1 - n_medications
+    Article : Variable ABSENTE de l'extraction BP -> non testable ici.
+    STATUT : NON TESTABLE (variable(s) absente(s) : ['n_medications'])
+
+[psqi_subjective_quality] Fig.1 / Suppl. Table 2 - psqi_subjective_quality
+    Article : Difference globale significative attendue (texte : 'significant differences ... for all PSQI components'). Post-hoc C2/C3 : NON significatif attendu (seule l'efficacite du sommeil l'est, cf. texte).
+    Global  : P observe=1.7098351517372507e-72  -> REPRODUIT (significatif, P<0.0001)
+    C2 vs C3: P observe=3.141629739179383e-68  -> DIVERGENT (significatif alors que l'article ne l'est pas)
+
+[psqi_latency] Fig.1 / Suppl. Table 2 - psqi_latency
+    Article : Global significatif attendu. Post-hoc C2 vs C3 : tendance seulement (ES=0.29 [0.04;0.54], PAS significatif apres correction Bonferroni).
+    Global  : P observe=4.894654914237557e-31  -> REPRODUIT (significatif, P<0.0001)
+    C2 vs C3: P observe=6.224938492152612e-29  -> REPRODUIT ET RENFORCE (significatif au seuil strict, l'article n'y arrivait qu'en tendance)
+
+[psqi_duration] Fig.1 / Suppl. Table 2 - psqi_duration
+    Article : Global significatif attendu ; post-hoc C2/C3 non significatif attendu.
+    Global  : P observe=1.9851592325865423e-28  -> REPRODUIT (significatif, P<0.0001)
+    C2 vs C3: P observe=5.101859460587023e-28  -> DIVERGENT (significatif alors que l'article ne l'est pas)
+
+[psqi_disturbances] Fig.1 / Suppl. Table 2 - psqi_disturbances
+    Article : Global significatif attendu ; post-hoc C2/C3 non significatif attendu.
+    Global  : P observe=4.8548636383934715e-52  -> REPRODUIT (significatif, P<0.0001)
+    C2 vs C3: P observe=2.0448397343290647e-50  -> DIVERGENT (significatif alors que l'article ne l'est pas)
+
+[psqi_efficiency] Fig.1 / Suppl. Table 2 - psqi_efficiency
+    Article : Global significatif attendu. Post-hoc C2 vs C3 : SIGNIFICATIF apres correction, C2 pire efficacite que C3 (ES=0.39 [0.14;0.64]).
+    Global  : P observe=5.0033377895392937e-08, eta2 observe=0.008 (article=0.39)  -> REPRODUIT (significatif, P<0.0001)
+    C2 vs C3: P observe=9.81061349391209e-09, d observe=-0.221 (article=0.39)  -> REPRODUIT (significatif, P<0.0001)
+
+[psqi_medication_use] Fig.1 / Suppl. Table 2 - psqi_medication_use
+    Article : Global significatif attendu ; post-hoc C2/C3 non significatif attendu.
+    Global  : P observe=3.270691391157058e-31  -> REPRODUIT (significatif, P<0.0001)
+    C2 vs C3: P observe=3.076606606760602e-31  -> DIVERGENT (significatif alors que l'article ne l'est pas)
+
+[psqi_daytime_dysfunction] Fig.1 / Suppl. Table 2 - psqi_daytime_dysfunction
+    Article : Global significatif attendu ; post-hoc C2/C3 non significatif attendu.
+    Global  : P observe=2.6771705749404077e-71  -> REPRODUIT (significatif, P<0.0001)
+    C2 vs C3: P observe=1.6048265269242634e-72  -> DIVERGENT (significatif alors que l'article ne l'est pas)
+
+[fast_autonomy] Table 2 - fast_autonomy
+    Article : Seul composant FAST a NE PAS rester significatif apres Bonferroni au niveau global (texte : 'except for autonomy').
+    Global  : P observe=8.43412597758775e-83  -> REPRODUIT ET RENFORCE (significatif au seuil strict, l'article n'y arrivait qu'en tendance)
+    C2 vs C3: P observe=1.9628474623817202e-82  -> DIVERGENT (significatif alors que l'article ne l'est pas)
+
+[fast_occupational] Table 2 - fast_occupational
+    Article : Seul composant FAST non significatif meme au niveau nominal (texte : 'except occupational functioning').
+    Global  : P observe=8.888779885492137e-45  -> DIVERGENT (significatif alors que l'article ne l'est pas)
+    C2 vs C3: P observe=2.5697917938392204e-44  -> DIVERGENT (significatif alors que l'article ne l'est pas)
+
+[fast_cognitive] Table 2 - fast_cognitive
+    Article : Significatif globalement (eta2=0.04) ; pas de difference C2/C3.
+    Global  : P observe=1.7040979161199786e-89, eta2 observe=0.079 (article=0.04)  -> REPRODUIT (significatif, P<0.0001)
+    C2 vs C3: P observe=2.8978008315585277e-88  -> DIVERGENT (significatif alors que l'article ne l'est pas)
+
+[fast_financial] Table 2 - fast_financial
+    Article : Significatif globalement (eta2=0.04) ; pas de difference C2/C3.
+    Global  : P observe=3.2313593780067194e-42, eta2 observe=0.036 (article=0.04)  -> REPRODUIT (significatif, P<0.0001)
+    C2 vs C3: P observe=4.777687827197727e-41  -> DIVERGENT (significatif alors que l'article ne l'est pas)
+
+[fast_interpersonal] Table 2 - fast_interpersonal
+    Article : Significatif globalement (eta2=0.07, le plus eleve) ; pas de difference C2/C3.
+    Global  : P observe=2.3488658852656184e-100, eta2 observe=0.089 (article=0.07)  -> REPRODUIT (significatif, P<0.0001)
+    C2 vs C3: P observe=8.137863721100876e-97  -> DIVERGENT (significatif alors que l'article ne l'est pas)
+
+[fast_leisure] Table 2 - fast_leisure
+    Article : Significatif globalement ; pas de difference C2/C3.
+    Global  : P observe=4.824016916464622e-59  -> REPRODUIT (significatif, P<0.0001)
+    C2 vs C3: P observe=8.724611162681842e-60  -> DIVERGENT (significatif alors que l'article ne l'est pas)
+
+[fast_total] Table 2 - fast_total
+    Article : Significatif globalement (eta2=0.07) ; pas de difference C2/C3 (texte : 'clusters 2 and 3 did not differ significantly for the FAST total score neither for the FAST components').
+    Global  : P observe=4.601342319056156e-142, eta2 observe=0.134 (article=0.07)  -> REPRODUIT (significatif, P<0.0001)
+    C2 vs C3: P observe=7.298215222337664e-138  -> DIVERGENT (significatif alors que l'article ne l'est pas)
+
+--- 2. Resume ---
+    Benchmarks coherents/reproduits : 6
+    Benchmarks divergents/non reproduits sur les deux plans (global+C2vC3) : 18
+    Non testables (donnees manquantes) : 6
+
+Rappel d'interpretation : la comparaison la plus fiable ici est le PSQI (meme instrument que l'article, donc moyennes directement comparables en section 0bis) ; celle du proxy MAThyS-ER ne porte que sur l'ORDRE relatif (section 0ter), pas sur les valeurs. Beaucoup de variables cliniques cles de l'article (traitements, statut marital, nombre d'episodes) sont absentes de l'extraction BP et donc marquees NON TESTABLE : ce n'est pas un echec de reproduction, juste un angle mort du jeu de variables disponible. Un signal de mauvaise qualite des donnees synthetiques ressemblerait plutot a : des tailles de cluster tres eloignees de 54/22/24%, un PSQI moyen de C1 tres different de ~3.85, un ordre ER (section 0ter) inverse, ou plusieurs 'DIVERGENT' sur les benchmarks nuls (ex. age, sexe, FAST occupational).

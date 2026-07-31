@@ -1,0 +1,79 @@
+Traceback (most recent call last):
+  File "/Users/leahcamarcat/Desktop/deepsynth/scripts/diffusion/decode_latents_diffusion_cat.py", line 438, in <module>
+    main()
+    ~~~~^^
+  File "/Users/leahcamarcat/Desktop/deepsynth/scripts/diffusion/decode_latents_diffusion_cat.py", line 420, in main
+    decode_latents(
+    ~~~~~~~~~~~~~~^
+        checkpoint_path=args.checkpoint,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<11 lines>...
+        ord_temp=args.ord_temp,
+        ^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Users/leahcamarcat/Desktop/deepsynth/scripts/diffusion/decode_latents_diffusion_cat.py", line 210, in decode_latents
+    with open(config_path) as f:
+         ~~~~^^^^^^^^^^^^^
+FileNotFoundError: [Errno 2] No such file or directory: 'exp/vae_cat/trained_model/train_config.json'
+JOINT LATENT DECODING
+
+[1/6] Loading configuration
+  ✓ z_dim_cat  = 256
+  ✓ z_dim_cont = 8
+
+[2/6] Selecting best checkpoints
+✓ Using explicit checkpoint override: exp_gaspard/vae_cat/trained_model/vae_run3_vae.pth
+✓ Using explicit checkpoint override: exp_gaspard/vae_continue/trained_model/vae_run3_vae.pth
+
+[DEBUG] Selected checkpoints:
+  VAE cat: exp_gaspard/vae_cat/trained_model/vae_run3_vae.pth
+  VAE cont: exp_gaspard/vae_continue/trained_model/vae_run3_vae.pth
+
+[3/6] Loading joint latents
+  ✓ Shape: (6252, 264)
+
+[4/6] Splitting latents
+  ✓ Cat/Ord    : (6252, 256)
+  ✓ Continuous : (6252, 8)
+
+  [DEBUG] Cat latent stats (post-diffusion, normalised space):
+    - min: -6.3416, max: 5.3588
+    - mean: 0.0000, std: 1.0000
+  [DEBUG] Continuous latent stats (post-diffusion, normalised space):
+    - min: -4.4283, max: 4.7382
+    - mean: -0.0000, std: 1.0000
+  ✓ Cat  : std after denorm = 1.3804 (target ≈ 1.3148)
+  ✓ Cont : std after denorm = 0.9645 (target ≈ 0.9268)
+
+[DEBUG] Cat latents APRÈS dénorm:
+  mean=0.0417, std=1.3804
+  min=-7.7591, max=8.0332
+
+[5/6] Decoding cat/ord latents
+Traceback (most recent call last):
+  File "/Users/leahcamarcat/Desktop/deepsynth/scripts/joint_pipeline/decode_joint_latents.py", line 470, in <module>
+    decode_joint_latents(
+    ~~~~~~~~~~~~~~~~~~~~^
+        latents_joint_path=args.latents_joint_path,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<15 lines>...
+        quantile_transformers_pkl=args.quantile_transformers_pkl,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Users/leahcamarcat/Desktop/deepsynth/scripts/joint_pipeline/decode_joint_latents.py", line 298, in decode_joint_latents
+    subprocess.run(
+    ~~~~~~~~~~~~~~^
+        cmd_cat,
+        ^^^^^^^^
+        check=True,
+        ^^^^^^^^^^^
+        env={**os.environ, "PYTHONPATH": os.pathsep.join([".", "scripts/vae_cat"])},
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Users/leahcamarcat/miniforge3/envs/synthdata/lib/python3.14/subprocess.py", line 578, in run
+    raise CalledProcessError(retcode, process.args,
+                             output=stdout, stderr=stderr)
+subprocess.CalledProcessError: Command '['python', 'scripts/diffusion/decode_latents_diffusion_cat.py', '--checkpoint', 'exp_gaspard/vae_cat/trained_model/vae_run3_vae.pth', '--latents', 'exp_gaspard/joint_latents_nocross/temp_latents_cat.npy', '--processed', 'data/BP_processed_gaspard.csv', '--output', 'exp_gaspard/joint_latents_nocross/temp_synth_cat.csv', '--train_config', 'exp/vae_cat/trained_model/train_config.json', '--cat_temp', '1.0', '--ord_temp', '1.0']' returned non-zero exit status 1.

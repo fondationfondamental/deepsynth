@@ -28,6 +28,7 @@ Output
     Row 1+ : encoded patient data
 """
 
+import argparse
 import csv
 import json
 import os
@@ -43,13 +44,40 @@ from sklearn.preprocessing import QuantileTransformer
 # Configuration
 # ---------------------------------------------------------------------------
 
-DATA_DIR          = "data/Data_new2"
-OUTPUT_CSV        = "data/BP_processed.csv"
-OUTPUT_META       = "data/BP_processed_metadata.json"
-OUTPUT_QT         = "data/BP_processed_quantile_transformers.pkl"
 MISSING_THRESHOLD = 0.95   # drop columns with more than 95% missing/−1
 DOMINANCE_THRESH  = 0.98   # drop cat/ord columns where one value > 98%
 VALID_TYPES       = {"cat", "ord", "continue", "heure"}
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(
+        description="Build the processed dataset from all CSV files in a data folder."
+    )
+    parser.add_argument(
+        "--data_dir", type=str, default="data/Data_gaspard/",
+        help="Folder containing the raw per-table CSV files (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--output_csv", type=str, default="data/BP_processed_gaspard.csv",
+        help="Path to write the processed CSV (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--output_meta", type=str, default="data/BP_processed_metadata_gaspard.json",
+        help="Path to write the metadata/legend JSON (default: %(default)s)",
+    )
+    parser.add_argument(
+        "--output_qt", type=str, default="data/BP_processed_quantile_transformers_gaspard.pkl",
+        help="Path to write the fitted QuantileTransformers pickle (default: %(default)s)",
+    )
+    return parser.parse_args()
+
+
+args = parse_args()
+
+DATA_DIR    = args.data_dir
+OUTPUT_CSV  = args.output_csv
+OUTPUT_META = args.output_meta
+OUTPUT_QT   = args.output_qt
 
 
 # ---------------------------------------------------------------------------
@@ -169,8 +197,13 @@ def load_allowed_visits(visites_path: str) -> dict:
 
 def keep_id_visit2(df: pd.DataFrame, allowed: dict) -> pd.DataFrame:
     """Keep only the row whose visitnum matches the id_visit=2 entry for each patient."""
+    if type(df["usubjid"].iloc[0]) == str:
+        df["usubjid"] = df["usubjid"].astype(float).astype(int)
     if "visitnum" not in df.columns:
-        return df
+            return df
+    if type(df["visitnum"].iloc[0]) == str:
+        df["visitnum"] = df["visitnum"].astype(float).astype(int)
+    
     df = df.copy()
     df["_allowed_vn"] = df["usubjid"].astype(str).map(allowed)
     df = df[df["visitnum"].astype(str) == df["_allowed_vn"]]

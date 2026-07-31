@@ -1,0 +1,3 @@
+usage: fidelity_eval.py [-h] [--real REAL] [--synthetic SYNTHETIC]
+                        [--out-dir OUT_DIR]
+fidelity_eval.py: error: unrecognized arguments: --out_dir exp_lou/diffusion/evaluation

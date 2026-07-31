@@ -162,6 +162,7 @@ def decode_latents(
     latents_path,
     processed_path,
     output_csv,
+    train_config_path="exp/vae_cat/train_config.json",
     hidden_dim=256,
     nhead=8,
     emb_dim=3,
@@ -205,7 +206,7 @@ def decode_latents(
     # Using train_config.json guarantees that the column order here matches
     # the order seen by the encoder during training.
 
-    config_path = "exp/vae_cat/train_config.json"
+    config_path = train_config_path
     with open(config_path) as f:
         cfg = json.load(f)
     continuous_cols = cfg.get("continuous_cols", [])
@@ -389,6 +390,11 @@ def main():
     parser.add_argument("--sample_ords", action="store_true", default=False)
     parser.add_argument("--cat_temp", type=float, default=1.0)
     parser.add_argument("--ord_temp", type=float, default=1.0)
+    parser.add_argument(
+        "--train_config",
+        default="exp/vae_cat/train_config.json",
+        help="Path to train_config.json written by run_training.py's --output_dir",
+    )
     args = parser.parse_args()
 
     if args.checkpoint is None or args.latents is None:
@@ -416,6 +422,7 @@ def main():
         latents_path=args.latents,
         processed_path=args.processed,
         output_csv=args.output,
+        train_config_path=args.train_config,
         hidden_dim=args.hidden_dim,
         nhead=args.nhead,
         emb_dim=args.emb_dim,

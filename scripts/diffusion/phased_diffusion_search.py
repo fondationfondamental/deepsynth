@@ -31,6 +31,7 @@ Module structure:
 import argparse
 import json
 import os
+import sys
 from dataclasses import dataclass, asdict
 from typing import Iterable, List
 
@@ -38,8 +39,15 @@ import numpy as np
 import pandas as pd
 import torch
 
-from scripts.diffusion.sample import sample
-from scripts.diffusion.train import train
+# from scripts.diffusion.sample import sample
+# from scripts.diffusion.train import train
+from sample import sample
+from train import train
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "eval"))
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "joint_pipeline"))
+from fidelity_eval import load_synthetic, load_typed_real, marginal_fidelity, structural_fidelity
+from decode_joint_latents import decode_joint_latents
 
 
 @dataclass
@@ -118,26 +126,46 @@ def _latent_stats(path: str) -> dict:
     }
 
 
+def _fidelity_stats(decoded_csv: str, processed_csv: str) -> dict:
+    """Decoded-space fidelity of one candidate: mean categorical JSD, mean
+    continuous Wasserstein, and the mixed-type Frobenius norm, computed with
+    the same functions the pipeline is ultimately evaluated with
+    (scripts/eval/fidelity_eval.py) against the real processed dataset.
+    """
+    real, continuous_cols, ordinal_cols, nominal_cols = load_typed_real(processed_csv)
+    categorical_cols = ordinal_cols + nominal_cols
+    synth = load_synthetic(decoded_csv, real.columns.tolist())
+
+    _, marginal_summary = marginal_fidelity(real, synth, continuous_cols, categorical_cols)
+    _, _, structural_summary = structural_fidelity(real, synth, continuous_cols, ordinal_cols, nominal_cols)
+
+    return {
+        "mean_jsd": float(marginal_summary["mean"].get("categorical", 0.0)),
+        "mean_wasserstein": float(marginal_summary["mean"].get("continuous", 0.0)),
+        "frobenius_norm_normalized": structural_summary["frobenius_norm_normalized"],
+    }
+
+
 def _score(stats: dict) -> float:
     """
     Compute overall score for a diffusion configuration.
 
     Lower is better. Combines:
-    - Statistical quality of generated latents (mean, std)
-    - Reconstruction quality via VAE decoder
+    - Statistical quality of generated latents (mean, std) — a cheap
+      guardrail against a badly-calibrated latent space.
+    - Decoded-space fidelity (mean JSD, mean Wasserstein, Frobenius norm)
+      against real data, when available — this is the dominant term since
+      it's what the pipeline is actually evaluated on.
     """
-    # Statistical quality (original metrics)
     stat_score = stats["latent_mean_abs"] + stats["latent_std_abs_err"]
 
-    # Reconstruction quality (if available)
-    recon_score = stats.get("reconstruction_score", 0.0)
+    if "mean_jsd" in stats:
+        fidelity_score = (
+            stats["mean_jsd"] + stats["mean_wasserstein"] + stats["frobenius_norm_normalized"]
+        )
+        return fidelity_score + 0.2 * stat_score
 
-    # Weighted combination: 50% stats, 50% reconstruction
-    # If reconstruction not available, use only stats
-    if "reconstruction_score" in stats:
-        return 0.5 * stat_score + 0.5 * recon_score
-    else:
-        return stat_score
+    return stat_score
 
 
 def _run_config(
@@ -249,6 +277,27 @@ def _run_config(
             seed=args.seed,
         )
     stats = _latent_stats(latents_path)
+
+    # Decoded-space fidelity: reuse the same subprocess-isolated decode
+    # pipeline the real run uses (decode_joint_latents.py needs both the
+    # cat/ord and continuous VAEs at once, and the two codebases both define
+    # a same-named `vae_tabular` module that can't be imported side-by-side
+    # in this process — hence the subprocess isolation there).
+    if args.joint_config_path and args.processed_csv and os.path.exists(args.joint_config_path):
+        decoded_csv = os.path.join(run_dir, "synthetic_data_full.csv")
+        if not os.path.exists(decoded_csv):
+            decode_joint_latents(
+                latents_joint_path=latents_path,
+                joint_config_path=args.joint_config_path,
+                vae_cat_metrics=args.vae_cat_metrics,
+                vae_cont_metrics=args.vae_cont_metrics,
+                vae_cat_model_dir=args.vae_cat_model_dir,
+                vae_cont_model_dir=args.vae_cont_model_dir,
+                out_csv=decoded_csv,
+                processed_csv=args.processed_csv,
+            )
+        stats.update(_fidelity_stats(decoded_csv, args.processed_csv))
+
     return {
         **asdict(cfg),
         "run_dir": run_dir,
@@ -431,6 +480,33 @@ def main() -> None:
         "--processed_csv",
         default=None,
         help="Path to preprocessed CSV for reconstruction evaluation",
+    )
+    p.add_argument(
+        "--joint_config_path",
+        default=None,
+        help="Path to joint_config.json (from encode_joint_latents.py). Required, "
+             "together with --processed_csv, to score candidates on decoded-space "
+             "fidelity (JSD/Wasserstein/Frobenius) instead of latent stats alone.",
+    )
+    p.add_argument(
+        "--vae_cat_metrics",
+        default="exp/vae_cat/BP_run_metrics.csv",
+        help="Metrics CSV for the cat/ord VAE (used to auto-select its best checkpoint)",
+    )
+    p.add_argument(
+        "--vae_cont_metrics",
+        default="exp/vae_continue/BP_run_metrics.csv",
+        help="Metrics CSV for the continuous VAE (used to auto-select its best checkpoint)",
+    )
+    p.add_argument(
+        "--vae_cat_model_dir",
+        default="exp/vae_cat/trained_model",
+        help="Directory containing cat/ord VAE checkpoints",
+    )
+    p.add_argument(
+        "--vae_cont_model_dir",
+        default="exp/vae_continue/trained_model",
+        help="Directory containing continuous VAE checkpoints",
     )
     p.add_argument(
         "--cond_npy",

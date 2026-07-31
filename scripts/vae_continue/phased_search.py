@@ -29,6 +29,7 @@ Module structure:
 
 import argparse
 import json
+import os
 import random
 import re
 import sys
@@ -39,9 +40,11 @@ import numpy as np
 import pandas as pd
 import torch
 from torch.utils.data import DataLoader, random_split
-from scipy.stats import wasserstein_distance
 
 from vae_tabular import TabularDataset, train_vae, vae_loss
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "eval"))
+from fidelity_eval import marginal_fidelity, mixed_association_matrix
 
 
 # ---------------------------------------------------------------------------
@@ -65,14 +68,14 @@ class SearchConfig:
 
     # β PI-controller
     beta_init: float = 0.1
-    beta_min: float = 0.0
+    beta_min: float = 0.01
     beta_max: float = 0.25
-    target_kld: float = 2.0
+    target_kld: float = 1.5
     Kp: float = 0.01
     Ki: float = 0.001
 
-    # W1 distance weighting (reduced to maintain accuracy)
-    w1_weight: float = 0.05
+    # Structural (correlation-matrix SSIM) loss weight
+    corr_ssim_weight: float = 0.0
 
     # Embeddings and data
     emb_dim: int = 3
@@ -194,9 +197,13 @@ def evaluate_model(
     kld_total = 0.0
     kld_batches = 0
 
-    # Collect data for W1 distance calculation
+    # Collect data for per-column marginal/structural fidelity (kept as 2D
+    # arrays with the observation mask so column identity survives — unlike
+    # boolean-masking x_num[observed_mask], which flattens all columns into
+    # one 1-D array and mixes their scales together).
     real_num_vals = []
     synthetic_num_vals = []
+    mask_num_vals = []
 
     with torch.no_grad():
         for x_num, x_cat, x_ord, mask_num, mask_cat, mask_ord in val_dl:
@@ -218,17 +225,13 @@ def evaluate_model(
                 logvar,
             ) = model(x_num, mask_num=mask_num)
 
-            # Collect values for W1 calculation (only observed values)
+            # Collect per-column values (real vs. decoded GMM mean) for
+            # marginal/structural fidelity, keeping the mask alongside so
+            # missing entries can be excluded per-column downstream.
             if X_num is not None and X_num.shape[1] > 0:
-                observed_mask = mask_num.bool()
-                if observed_mask.sum() > 0:
-                    # Real values (observed only)
-                    real_observed = x_num[observed_mask]
-                    real_num_vals.append(real_observed.cpu().numpy())
-
-                    # Synthetic values (corresponding positions)
-                    synthetic_observed = num_mu[observed_mask]
-                    synthetic_num_vals.append(synthetic_observed.cpu().numpy())
+                real_num_vals.append(x_num.cpu().numpy())
+                synthetic_num_vals.append(num_mu.cpu().numpy())
+                mask_num_vals.append(mask_num.cpu().numpy())
 
             # β=1 gives the standard ELBO for a fair cross-config comparison
             loss, _, _, _, _, _, _ = vae_loss(
@@ -262,15 +265,27 @@ def evaluate_model(
     val_loss /= val_samples
     kld_mean = kld_total / max(kld_batches, 1)
 
-    # Calculate W1 distance for continuous variables
+    # Per-column marginal (mean Wasserstein) and structural (Frobenius)
+    # fidelity between real values and the decoded GMM mean, via the same
+    # functions the pipeline is actually evaluated with.
     w1_distance = 0.0
+    frobenius_normalized = 0.0
     if real_num_vals and synthetic_num_vals:
-        # Concatenate all batches
         all_real = np.concatenate(real_num_vals, axis=0)
-        all_synthetic = np.concatenate(synthetic_num_vals, axis=0)
+        all_synth = np.concatenate(synthetic_num_vals, axis=0)
+        all_mask = np.concatenate(mask_num_vals, axis=0).astype(bool)
+        col_names = [f"num_{i}" for i in range(all_real.shape[1])]
 
-        # Calculate W1 distance
-        w1_distance = wasserstein_distance(all_real, all_synthetic)
+        real_df = pd.DataFrame(all_real, columns=col_names).where(all_mask)
+        synth_df = pd.DataFrame(all_synth, columns=col_names).where(all_mask)
+
+        _, marginal_summary = marginal_fidelity(real_df, synth_df, col_names, [])
+        w1_distance = float(marginal_summary["mean"].get("continuous", 0.0))
+
+        real_assoc = mixed_association_matrix(real_df, col_names, [], [])
+        synth_assoc = mixed_association_matrix(synth_df, col_names, [], [])
+        diff = np.nan_to_num((real_assoc - synth_assoc).to_numpy(), nan=0.0)
+        frobenius_normalized = float(np.linalg.norm(diff, ord="fro") / diff.size ** 0.5) if diff.size else 0.0
 
     # Latent-space diagnostics
     mu_np = np.concatenate(mu_vals, axis=0)
@@ -299,16 +314,18 @@ def evaluate_model(
     latent_var_norm = latent_var / (latent_var + 1.0)
     latent_indep_norm = latent_indep
 
-    # Normalize W1 distance (typical range 0-2 for normalized data)
-    w1_norm = min(w1_distance / 2.0, 1.0)  # Cap at 1.0
-
+    # Composite score (lower is better). Fidelity terms (w1_distance,
+    # frobenius_norm_normalized) dominate since they're what the pipeline is
+    # actually evaluated on; the ELBO/latent-diagnostic terms are kept at
+    # reduced weight as guardrails against collapsed/divergent runs.
     score = (
-        1.0 * val_loss
-        + 0.5 * kld_gap
-        + 0.5 * dead_ratio
-        + 0.3 * (1.0 - latent_var_norm)
-        + 0.3 * (1.0 - latent_indep_norm)
-        + 0.4 * w1_norm  # Add W1 distance to composite score
+        1.0 * w1_distance
+        + 1.0 * frobenius_normalized
+        + 0.3 * val_loss
+        + 0.3 * kld_gap
+        + 0.3 * dead_ratio
+        + 0.15 * (1.0 - latent_var_norm)
+        + 0.15 * (1.0 - latent_indep_norm)
     )
 
     return {
@@ -318,6 +335,7 @@ def evaluate_model(
         "latent_indep": latent_indep,
         "dead_dims": dead_dims,
         "w1_distance": w1_distance,
+        "frobenius_norm_normalized": frobenius_normalized,
         "score": score,
     }
 
@@ -395,7 +413,7 @@ def train_and_eval(
             nhead=cfg.nhead,
             emb_dim=cfg.emb_dim,
             device=device,
-            corr_ssim_weight=0.0,
+            corr_ssim_weight=cfg.corr_ssim_weight,
         )
     finally:
         sys.stdout = output_capture.original_stdout
@@ -451,7 +469,10 @@ def _aggregate_metrics(metrics_list):
     Returns:
         dict[str, float]: For each key k: {k}_mean and {k}_cv.
     """
-    keys = ["val_elbo", "kld_mean", "latent_var", "latent_indep", "dead_dims", "score"]
+    keys = [
+        "val_elbo", "kld_mean", "latent_var", "latent_indep", "dead_dims",
+        "w1_distance", "frobenius_norm_normalized", "score",
+    ]
     aggregated = {}
     for key in keys:
         values = np.array([m[key] for m in metrics_list], dtype=np.float64)
@@ -495,6 +516,7 @@ def get_config_key(cfg):
         cfg.nhead,
         cfg.beta_init,
         cfg.beta_min,
+        cfg.corr_ssim_weight,
     ]
     return tuple(key_parts)
 
@@ -628,7 +650,7 @@ def main():
     parser.add_argument(
         "--processed_csv",
         type=str,
-        default="AllSZ_processed_test3.csv",
+        default="data/BP_processed.csv",
         help="Path to processed CSV file",
     )
     parser.add_argument(
@@ -646,7 +668,7 @@ def main():
     parser.add_argument(
         "--best_config",
         type=str,
-        default="best_vae_config.json",
+        default="exp/vae_continue/best_vae_config.json",
         help="Output JSON file for best configuration",
     )
     args = parser.parse_args()
@@ -670,8 +692,8 @@ def main():
     if "phase1" in run_phases:
         phase1_configs = [
             SearchConfig(**{**base.__dict__, "z_dim": z_dim, "target_kld": target_kld})
-            for z_dim in [32, 64, 128]
-            for target_kld in [3.0]
+            for z_dim in [64, 128, 256]  # to change !
+            for target_kld in [1.5]  # to change !
         ]
         phase1_results = run_phase(
             "phase1",
@@ -701,11 +723,13 @@ def main():
                     "beta_max": beta_max,
                     "Kp": Kp,
                     "Ki": Ki,
+                    "corr_ssim_weight": corr_ssim_weight,
                 }
             )
             for beta_max in [0.5]
             for Kp in [0.01, 0.05]
             for Ki in [0.001, 0.002]
+            for corr_ssim_weight in [0.0, 0.2, 0.4]
         ]
         phase2_results = run_phase(
             "phase2",
@@ -720,11 +744,12 @@ def main():
         best_phase2 = min(phase2_results, key=lambda r: r["score_mean"])
     else:
         best_phase2 = {
-            "z_dim": 64,
+            "z_dim": 64,  # to change !
             "target_kld": 3.0,
             "beta_max": 0.5,
             "Kp": 0.05,
             "Ki": 0.001,
+            "corr_ssim_weight": 0.0,
         }
 
     # ── Phase 3: embeddings, batch size and epoch count ───────────────────
@@ -740,13 +765,14 @@ def main():
                     "beta_max": best_phase2["beta_max"],
                     "Kp": best_phase2["Kp"],
                     "Ki": best_phase2["Ki"],
+                    "corr_ssim_weight": best_phase2["corr_ssim_weight"],
                     "emb_dim": emb_dim,
                     "batch_size": batch_size,
                     "epochs": epochs,
                 }
             )
             for emb_dim in [3, 4]
-            for batch_size in [128, 256]
+            for batch_size in [128, 256]  # to change !
             for epochs in [60]
         ]
         phase3_results = run_phase(
@@ -767,6 +793,7 @@ def main():
             "beta_max": 0.5,
             "Kp": 0.05,
             "Ki": 0.001,
+            "corr_ssim_weight": 0.0,
             "emb_dim": 4,
             "batch_size": 128,
             "epochs": 60,
@@ -785,6 +812,7 @@ def main():
                     "beta_max": best_phase3.get("beta_max", base.beta_max),
                     "Kp": best_phase3.get("Kp", base.Kp),
                     "Ki": best_phase3.get("Ki", base.Ki),
+                    "corr_ssim_weight": best_phase3.get("corr_ssim_weight", base.corr_ssim_weight),
                     "emb_dim": best_phase3.get("emb_dim", base.emb_dim),
                     "batch_size": best_phase3.get("batch_size", base.batch_size),
                     "epochs": best_phase3.get("epochs", base.epochs),
@@ -813,6 +841,7 @@ def main():
             "beta_max": 0.5,
             "Kp": 0.05,
             "Ki": 0.001,
+            "corr_ssim_weight": 0.0,
             "emb_dim": 4,
             "batch_size": 128,
             "epochs": 60,
@@ -843,6 +872,7 @@ def main():
             "beta_max": best_config["beta_max"],
             "Kp": best_config["Kp"],
             "Ki": best_config["Ki"],
+            "corr_ssim_weight": best_config["corr_ssim_weight"],
         }
         with open(args.best_config, "w") as f:
             json.dump(best_params, f, indent=2)

@@ -1,0 +1,65 @@
+[DEBUG] Loading checkpoint from: exp_gaspard/vae_cat/trained_model/vae_run3_vae.pth
+[DEBUG] Model type: <class 'scripts.vae_cat.vae_tabular.TabVAE'>
+[DEBUG] Model class: <class 'scripts.vae_cat.vae_tabular.TabVAE'>
+[DEBUG] Model params: 2909228
+[DEBUG] Checkpoint keys: 758
+/Users/leahcamarcat/Desktop/deepsynth/scripts/diffusion/decode_latents_diffusion_cont.py:818: DtypeWarning: Columns (0: altman_, 1: qidsr120, 2: psqi_, 3: ess0109, 4: eq5d_, 5: fagers, 6: aq1213, 7: aq1214, 8: aq1215, 9: aq1216, 10: ctq29, 11: ctq31, 12: ctq33, 13: ctq35, 14: ctq37, 15: bis1038, 16: bis1039, 17: bis1040, 18: bis10, 19: als55, 20: als56, 21: als57, 22: als58, 23: als59, 24: als60, 25: aim_, 26: wurs, 27: csm_, 28: fast25, 29: fast26, 30: fast27, 31: fast29, 32: fast30, 33: mat_std_w, 34: code04_w, 35: symbol04_w, 36: ivt01_w, 37: nstand_w, 38: similstd_wais4, 39: age, 40: mdq05, 41: mdq09, 42: mdq_, 43: ppartpremier_episode, 44: cyclopremier_episode, 45: mhoccur_edm_lt, 46: mhoccur_ehman_lt, 47: mhoccur_epman_lt, 48: mhoccur_epmixt_lt, 49: mhoccur_edm_psy_lt, 50: mhoccur_epman_psy_lt, 51: mhoccur_epmixt_psy_lt, 52: mhoccur_epind_lt, 53: cyclerap, 54: remisc, 55: saison, 56: mhoccur_epthym_spv, 57: mhoccur_edm_spv, 58: mhoccur_edm_psy_spv, 59: mhoccur_ehman_spv, 60: mhoccur_epmixt_psy_spv, 61: rad_tb_hum_epthyman, 62: mhoccur_edm_ly, 63: mhoccur_edmpsy_ly, 64: mhoccur_ehman_ly, 65: mhoccur_epman_ly, 66: mhoccur_epmixt_ly, 67: mhoccur_epman_psy_ly, 68: mhoccur_epmixtpsy_ly, 69: ceoccurtroubpsy, 70: occurtroubpsy, 71: ceoccurtrouble_humeur_actuel, 72: chrontrouble_humeur_actuel, 73: pparttrouble_humeur_actuel, 74: divaaa1, 75: divaaa2, 76: divaaa3, 77: etatd02, 78: etatd03, 79: etatd04, 80: etatd05, 81: etatd06, 82: etatd07, 83: etatd08, 84: etatd09, 85: etatm01, 86: etatm02, 87: etatm03, 88: cclin03_, 89: trbapp01_, 90: trbapp02_, 91: sex, 92: maristat, 93: stprof, 94: empjob, 95: saltyp, 96: lvsbjind, 97: rad_tb_anx, 98: ceoccurtroubpanago, 99: suoccur_alcool, 100: rad_tb_subst, 101: abudep_alcool, 102: sudur_alcool, 103: ceoccurtca, 104: agedebuttca, 105: isf01, 106: isf02, 107: isf03, 108: isf04, 109: isf05, 110: css0101, 111: css0102, 112: css0103, 113: css0104, 114: mathys21, 115: mathys22, 116: mathys23, 117: mathys24, 118: mathys25, 119: mathys26, 120: mathys27, 121: psqi06, 122: psqi15, 123: psqi14, 124: psqi12, 125: psqi11, 126: psqi13, 127: psqi16, 128: psqi17, 129: cobra06_, 130: cobra10_, 131: cobra11_, 132: cobra12_, 133: cobra14_, 134: cobra16_, 135: edulevel, 136: isf01a, 137: isf02a, 138: isf03a, 139: isf04a, 140: isf05a, 141: isf07, 142: css0105, 143: css0109) have mixed types. Specify dtype option on import or set low_memory=False.
+  df_reel = pd.read_csv(args.processed_csv)
+[INFO] Latent std=0.9645 is acceptable, no rescaling needed
+[INFO] Using VAE config: n_num=40, n_cat=0, n_ord=0
+[INFO] Inferred architecture from checkpoint: hidden_dim=256 (was 128), emb_dim=3 (was 3), n_gmm_components=4
+Saved synthetic (encoded) data to exp_gaspard/joint_latents/temp_synth_cont.csv
+6252
+6253
+JOINT LATENT DECODING
+
+[1/6] Loading configuration
+  ✓ z_dim_cat  = 256
+  ✓ z_dim_cont = 8
+
+[2/6] Selecting best checkpoints
+✓ Using explicit checkpoint override: exp_gaspard/vae_cat/trained_model/vae_run3_vae.pth
+✓ Using explicit checkpoint override: exp_gaspard/vae_continue/trained_model/vae_run3_vae.pth
+
+[DEBUG] Selected checkpoints:
+  VAE cat: exp_gaspard/vae_cat/trained_model/vae_run3_vae.pth
+  VAE cont: exp_gaspard/vae_continue/trained_model/vae_run3_vae.pth
+
+[3/6] Loading joint latents
+  ✓ Shape: (6252, 264)
+
+[4/6] Splitting latents
+  ✓ Cat/Ord    : (6252, 256)
+  ✓ Continuous : (6252, 8)
+
+  [DEBUG] Cat latent stats (post-diffusion, normalised space):
+    - min: -6.3416, max: 5.3588
+    - mean: 0.0000, std: 1.0000
+  [DEBUG] Continuous latent stats (post-diffusion, normalised space):
+    - min: -4.4283, max: 4.7382
+    - mean: -0.0000, std: 1.0000
+  ✓ Cat  : std after denorm = 1.3804 (target ≈ 1.3148)
+  ✓ Cont : std after denorm = 0.9645 (target ≈ 0.9268)
+
+[DEBUG] Cat latents APRÈS dénorm:
+  mean=0.0417, std=1.3804
+  min=-7.7591, max=8.0332
+
+[5/6] Decoding cat/ord latents
+
+[6/6] Decoding continuous latents...
+
+[7/7] Merging decoded data
+
+ Kept temporary CSV files for analysis:
+   - exp_gaspard/joint_latents/temp_synth_cat.csv
+   - exp_gaspard/joint_latents/temp_synth_cont.csv
+DECODING COMPLETE
+
+ Summary:
+   - Cat/Ord latents  : (6252, 256)
+   - Continuous latents: (6252, 8)
+   - Final dataset    : (6252, 144)
+
+ Output file:
+   - exp_gaspard/joint_latents/reconstructed_joint.csv

@@ -1,0 +1,10 @@
+usage: encode_joint_latents.py [-h] [--data_csv DATA_CSV]
+                               [--vae_cat_metrics VAE_CAT_METRICS]
+                               [--vae_cont_metrics VAE_CONT_METRICS]
+                               [--out_dir OUT_DIR] [--use_cross_attention]
+                               [--no_cross_attention] [--no_normalize]
+                               [--hidden_dim HIDDEN_DIM] [--dropout DROPOUT]
+                               [--fusion_checkpoint FUSION_CHECKPOINT]
+                               [--checkpoint_cat CHECKPOINT_CAT]
+                               [--checkpoint_cont CHECKPOINT_CONT]
+encode_joint_latents.py: error: ambiguous option: --checkpoint could match --checkpoint_cat, --checkpoint_cont

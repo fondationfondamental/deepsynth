@@ -149,6 +149,7 @@ def decode_latents(
     latents_path,
     processed_path,
     output_csv,
+    train_config_path="exp/vae_cat/train_config.json",
     hidden_dim=256,
     nhead=8,
     emb_dim=3,
@@ -188,7 +189,7 @@ def decode_latents(
     # Using train_config.json guarantees that the column order here matches
     # the order seen by the encoder during training.
 
-    config_path = "exp/vae_cat/train_config.json"
+    config_path = train_config_path
     with open(config_path) as f:
         cfg = json.load(f)
     continuous_cols = cfg.get("continuous_cols", [])
@@ -353,7 +354,7 @@ def main():
         default=None,
         help="Path to .npy latents file (auto-selected if not provided)",
     )
-    parser.add_argument("--processed", default="data/AllSZ_processed_test3.csv")
+    parser.add_argument("--processed", default="data/BP_processed.csv")
     parser.add_argument("--output", default="exp/vae_cat/synth_vae_best_encoded.csv")
     parser.add_argument("--hidden-dim", type=int, default=256)
     parser.add_argument("--nhead", type=int, default=8)
@@ -361,7 +362,7 @@ def main():
     parser.add_argument("--device", default=None)
     parser.add_argument(
         "--metrics_csv",
-        default="AllSZ_run_metrics.csv",
+        default="exp/vae_cat/AllSZ_run_metrics.csv",
         help="Metrics CSV to find best run",
     )
     parser.add_argument(
@@ -370,8 +371,25 @@ def main():
         default=True,
         help="Use best run from metrics CSV",
     )
-    parser.add_argument("--out_prefix", default="vae_model", help="Checkpoint prefix")
+    parser.add_argument(
+        "--out_prefix", default="vae_model", help="Checkpoint prefix"
+    )
+    parser.add_argument(
+        "--model_dir",
+        default="exp/vae_cat/trained_model",
+        help="Directory produced by run_training.py's --output_dir "
+        "(used to locate checkpoints, latents/, and train_config.json "
+        "when --checkpoint/--latents/--train_config are not given)",
+    )
+    parser.add_argument(
+        "--train_config",
+        default=None,
+        help="Path to train_config.json (defaults to <model_dir>/train_config.json)",
+    )
     args = parser.parse_args()
+
+    if args.train_config is None:
+        args.train_config = f"{args.model_dir}/train_config.json"
 
     if args.checkpoint is None or args.latents is None:
         if not os.path.exists(args.metrics_csv):
@@ -385,9 +403,9 @@ def main():
             run_id = 1
 
         if args.checkpoint is None:
-            args.checkpoint = f"exp/vae_cat/vae_run{run_id}_vae.pth"
+            args.checkpoint = f"{args.model_dir}/vae_run{run_id}_vae.pth"
         if args.latents is None:
-            args.latents = f"exp/vae_cat/latents/AllSZ_latents_run{run_id}.npy"
+            args.latents = f"{args.model_dir}/latents/BP_latents_run{run_id}.npy"
 
     for path in (args.checkpoint, args.latents, args.processed):
         if not os.path.exists(path):
@@ -398,6 +416,7 @@ def main():
         latents_path=args.latents,
         processed_path=args.processed,
         output_csv=args.output,
+        train_config_path=args.train_config,
         hidden_dim=args.hidden_dim,
         nhead=args.nhead,
         emb_dim=args.emb_dim,

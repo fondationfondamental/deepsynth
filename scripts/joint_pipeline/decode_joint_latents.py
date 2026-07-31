@@ -34,27 +34,40 @@ sys.path.insert(0, "scripts/diffusion")
 # 1. Best-checkpoint selector
 
 
-def get_best_checkpoint(metrics_csv):
+def get_best_checkpoint(metrics_csv, model_dir, checkpoint=None):
     """Select the best VAE checkpoint from a run-metrics CSV.
 
     Valid runs are those where the β controller converged within bounds.
-    Among them, the run with the lowest composite score is chosen.  The
-    checkpoint path is reconstructed from the run number embedded in the
-    latents filename.
+    Among them, the run with the lowest composite score is chosen, and its
+    checkpoint path is derived from `model_dir` (the same --output_dir /
+    --model_dir used by run_training.py / decode_latents_VAE.py).
+
+    If `checkpoint` is given explicitly, it overrides auto-selection: it is
+    validated and returned as-is (useful for pinning a specific run).
 
     Args:
         metrics_csv (str): Path to the CSV produced by run_training.py.
                            Required columns: beta_ok (bool), score (float),
                            latents_file (str).
+        model_dir (str):  Directory containing the checkpoint files
+                           (e.g. "<EXP_DIR>/vae_cat/trained_model").
+        checkpoint (str | None): Explicit checkpoint path to use instead of
+                           auto-selecting the best run.
 
     Returns:
-        str: Absolute path to the best .pth model checkpoint file.
+        str: Path to the selected .pth model checkpoint file.
 
     Raises:
         ValueError: If no valid runs exist, or if the run number cannot be
                     parsed from the latents filename.
-        FileNotFoundError: If the reconstructed checkpoint path does not exist.
+        FileNotFoundError: If the resolved checkpoint path does not exist.
     """
+    if checkpoint is not None:
+        if not os.path.exists(checkpoint):
+            raise FileNotFoundError(f"Checkpoint not found: {checkpoint}")
+        print(f"✓ Using explicit checkpoint override: {checkpoint}")
+        return checkpoint
+
     df = pd.read_csv(metrics_csv)
 
     # Keep only runs where β stayed within the acceptable range
@@ -73,9 +86,8 @@ def get_best_checkpoint(metrics_csv):
 
     run_num = match.group(1)
 
-    # The checkpoint lives next to the metrics CSV, named "vae_run{N}_vae.pth"
-    base_dir = os.path.dirname(metrics_csv)
-    checkpoint = os.path.join(base_dir, f"vae_run{run_num}_vae.pth")
+    # The checkpoint lives in model_dir, named "vae_run{N}_vae.pth"
+    checkpoint = os.path.join(model_dir, f"vae_run{run_num}_vae.pth")
 
     if not os.path.exists(checkpoint):
         raise FileNotFoundError(f"Checkpoint not found: {checkpoint}")
@@ -94,8 +106,12 @@ def decode_joint_latents(
     joint_config_path="exp/joint_latents/joint_config.json",
     vae_cat_metrics="exp/vae_cat/AllSZ_run_metrics.csv",
     vae_cont_metrics="exp/vae_continue/AllSZ_run_metrics.csv",
+    vae_cat_model_dir="exp/vae_cat/trained_model",
+    vae_cont_model_dir="exp/vae_continue/trained_model",
     out_csv="exp/diffusion/synthetic_data_full.csv",
     processed_csv="data/BP_processed.csv",
+    cat_checkpoint=None,
+    cont_checkpoint=None,
     sample_cats=False,
     sample_ords=False,
     cat_temp=1.0,
@@ -160,8 +176,8 @@ def decode_joint_latents(
 
     # Step 2: select the best checkpoint for each VAE
     print("\n[2/6] Selecting best checkpoints")
-    vae_cat_checkpoint = get_best_checkpoint(vae_cat_metrics)
-    vae_cont_checkpoint = get_best_checkpoint(vae_cont_metrics)
+    vae_cat_checkpoint = get_best_checkpoint(vae_cat_metrics, vae_cat_model_dir, cat_checkpoint)
+    vae_cont_checkpoint = get_best_checkpoint(vae_cont_metrics, vae_cont_model_dir, cont_checkpoint)
 
     print(f"\n[DEBUG] Selected checkpoints:")
     print(f"  VAE cat: {vae_cat_checkpoint}")
@@ -270,6 +286,8 @@ def decode_joint_latents(
         processed_csv,
         "--output",
         temp_cat_csv,
+        "--train_config",
+        f"{vae_cat_model_dir}/train_config.json",
         "--cat_temp", str(cat_temp),
         "--ord_temp", str(ord_temp),
     ]
@@ -277,7 +295,11 @@ def decode_joint_latents(
         cmd_cat.append("--sample_cats")
     if sample_ords:
         cmd_cat.append("--sample_ords")
-    subprocess.run(cmd_cat, check=True, env={**os.environ, "PYTHONPATH": "."})
+    subprocess.run(
+        cmd_cat,
+        check=True,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join([".", "scripts/vae_cat"])},
+    )
 
     # Decode the continuous block
     print("\n[6/6] Decoding continuous latents...")
@@ -299,7 +321,11 @@ def decode_joint_latents(
         cmd_cont.append("--sample_cats")
     if sample_ords:
         cmd_cont.append("--sample_ords")
-    subprocess.run(cmd_cont, check=True, env={**os.environ, "PYTHONPATH": "."})
+    subprocess.run(
+        cmd_cont,
+        check=True,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join([".", "scripts/vae_continue"])},
+    )
 
     # Step 7: merge the two decoded DataFrames column-wise
     print("\n[7/7] Merging decoded data")
@@ -419,6 +445,26 @@ if __name__ == "__main__":
         help="Fitted QuantileTransformers pickle produced by test_dataset.py "
              "(for --decoded_out_csv)",
     )
+    parser.add_argument(
+        "--cat_model_dir",
+        default="exp/vae_cat/trained_model",
+        help="Directory containing cat/ord VAE checkpoints (run_training.py's --output_dir)",
+    )
+    parser.add_argument(
+        "--cont_model_dir",
+        default="exp/vae_continue/trained_model",
+        help="Directory containing continuous VAE checkpoints (run_training.py's --output_dir)",
+    )
+    parser.add_argument(
+        "--checkpoint_cat",
+        default=None,
+        help="Explicit cat/ord VAE checkpoint (.pth), overrides auto-selection",
+    )
+    parser.add_argument(
+        "--checkpoint_cont",
+        default=None,
+        help="Explicit continuous VAE checkpoint (.pth), overrides auto-selection",
+    )
     args = parser.parse_args()
 
     decode_joint_latents(
@@ -426,8 +472,12 @@ if __name__ == "__main__":
         joint_config_path=args.joint_config_path,
         vae_cat_metrics=args.vae_cat_metrics,
         vae_cont_metrics=args.vae_cont_metrics,
+        vae_cat_model_dir=args.cat_model_dir,
+        vae_cont_model_dir=args.cont_model_dir,
         out_csv=args.out_csv,
         processed_csv=args.processed_csv,
+        cat_checkpoint=args.checkpoint_cat,
+        cont_checkpoint=args.checkpoint_cont,
         sample_cats=args.sample_cats,
         sample_ords=args.sample_ords,
         cat_temp=args.cat_temp,

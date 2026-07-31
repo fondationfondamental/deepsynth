@@ -1,0 +1,23 @@
+JOINT LATENT DECODING
+
+[1/6] Loading configuration
+  ✓ z_dim_cat  = 256
+  ✓ z_dim_cont = 8
+
+[2/6] Selecting best checkpoints
+Traceback (most recent call last):
+  File "/Users/leahcamarcat/Desktop/deepsynth/scripts/joint_pipeline/decode_joint_latents.py", line 470, in <module>
+    decode_joint_latents(
+    ~~~~~~~~~~~~~~~~~~~~^
+        latents_joint_path=args.latents_joint_path,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    ...<15 lines>...
+        quantile_transformers_pkl=args.quantile_transformers_pkl,
+        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+    )
+    ^
+  File "/Users/leahcamarcat/Desktop/deepsynth/scripts/joint_pipeline/decode_joint_latents.py", line 179, in decode_joint_latents
+    vae_cat_checkpoint = get_best_checkpoint(vae_cat_metrics, vae_cat_model_dir, cat_checkpoint)
+  File "/Users/leahcamarcat/Desktop/deepsynth/scripts/joint_pipeline/decode_joint_latents.py", line 93, in get_best_checkpoint
+    raise FileNotFoundError(f"Checkpoint not found: {checkpoint}")
+FileNotFoundError: Checkpoint not found: exp/vae_cat/trained_model/vae_run3_vae.pth

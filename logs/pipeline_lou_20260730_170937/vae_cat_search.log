@@ -1,0 +1,3 @@
+Testing configuration: {'z_dim': 128, 'beta_init': 0.1, 'beta_min': 0.01, 'beta_max': 0.5, 'target_kld': 4.0, 'Kp': 0.01, 'Ki': 0.001, 'emb_dim': 3, 'batch_size': 128, 'epochs': 40, 'hidden_dim': 256, 'nhead': 8}
+Epoch 1/40 | beta=0.04928 | KLD=0.4295 | train=1.4218 | val=1.1160 | latent_var=0.5302 | latent_indep=0.6649
+Epoch 2/40 | beta=0.05081 | KLD=0.6147 | train=0.9914 | val=0.8948 | latent_var=1.0040 | latent_indep=0.7749

@@ -29,6 +29,7 @@ Module structure:
 
 import argparse
 import json
+import os
 import random
 import re
 import sys
@@ -41,6 +42,9 @@ import torch
 from torch.utils.data import DataLoader, random_split
 
 from vae_tabular import TabularDataset, train_vae, vae_loss
+
+sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "eval"))
+from fidelity_eval import marginal_fidelity, mixed_association_matrix
 
 
 # ---------------------------------------------------------------------------
@@ -64,7 +68,7 @@ class SearchConfig:
 
     # β PI-controller
     beta_init: float = 0.1
-    beta_min: float = 0.0
+    beta_min: float = 0.01
     beta_max: float = 0.5
     target_kld: float = 2.0
     Kp: float = 0.01
@@ -78,6 +82,9 @@ class SearchConfig:
     # Transformer architecture
     hidden_dim: int = 256
     nhead: int = 8
+
+    # Structural (correlation-matrix SSIM) loss weight
+    corr_ssim_weight: float = 0.0
 
 
 # ---------------------------------------------------------------------------
@@ -154,6 +161,65 @@ def load_dataset(csv_path):
 # ---------------------------------------------------------------------------
 
 
+def _decode_cat_ord(cat_logits, ord_logits, cat_cardinalities, ord_cardinalities):
+    """Deterministic decode of cat/ord logits into integer codes, matching
+    the default (non-sampling) branch of decode_latents_diffusion_cat.py's
+    decode_latents(): argmax for categoricals (missing-token logit zeroed
+    out first) and rounded expected-value for ordinals."""
+    cat_codes = []
+    for i, logits in enumerate(cat_logits):
+        logits_valid = logits.clone()
+        logits_valid[:, cat_cardinalities[i]] = -1e9
+        cat_codes.append(torch.argmax(logits_valid, dim=1))
+
+    ord_codes = []
+    for i, logits in enumerate(ord_logits):
+        missing_token = ord_cardinalities[i]
+        logits_valid = logits[:, :missing_token]
+        probs = torch.softmax(logits_valid, dim=1)
+        class_ids = torch.arange(logits_valid.size(1), device=logits.device).float()
+        preds = torch.round((probs * class_ids).sum(dim=1)).long()
+        ord_codes.append(preds.clamp(0, missing_token - 1))
+
+    cat_arr = torch.stack(cat_codes, dim=1).cpu().numpy() if cat_codes else np.empty((logits.shape[0], 0))
+    ord_arr = torch.stack(ord_codes, dim=1).cpu().numpy() if ord_codes else np.empty((logits.shape[0], 0))
+    return cat_arr, ord_arr
+
+
+def _decoded_fidelity(real_cat, real_ord, synth_cat, synth_ord, mask_cat, mask_ord):
+    """Marginal JSD + structural Frobenius between real and decoded-synthetic
+    cat/ord codes (masked-out / missing entries excluded via NaN)."""
+    n_cat, n_ord = real_cat.shape[1], real_ord.shape[1]
+    cat_names = [f"cat_{i}" for i in range(n_cat)]
+    ord_names = [f"ord_{i}" for i in range(n_ord)]
+
+    def _to_df(cat, ordv, mcat, mord):
+        df = pd.DataFrame(
+            np.concatenate([cat.astype(float), ordv.astype(float)], axis=1),
+            columns=cat_names + ord_names,
+        )
+        mask = np.concatenate([mcat, mord], axis=1).astype(bool)
+        df = df.where(mask)
+        return df
+
+    real_df = _to_df(real_cat, real_ord, mask_cat, mask_ord)
+    synth_df = _to_df(synth_cat, synth_ord, mask_cat, mask_ord)
+
+    cat_ord_names = cat_names + ord_names
+    if not cat_ord_names:
+        return {"mean_jsd": 0.0, "frobenius_norm_normalized": 0.0}
+
+    _, marginal_summary = marginal_fidelity(real_df, synth_df, [], cat_ord_names)
+    mean_jsd = float(marginal_summary["mean"].get("categorical", 0.0))
+
+    real_assoc = mixed_association_matrix(real_df, [], ord_names, cat_names)
+    synth_assoc = mixed_association_matrix(synth_df, [], ord_names, cat_names)
+    diff = np.nan_to_num((real_assoc - synth_assoc).to_numpy(), nan=0.0)
+    frobenius_normalized = float(np.linalg.norm(diff, ord="fro") / diff.size ** 0.5) if diff.size else 0.0
+
+    return {"mean_jsd": mean_jsd, "frobenius_norm_normalized": frobenius_normalized}
+
+
 def evaluate_model(
     model,
     X_cat,
@@ -210,6 +276,10 @@ def evaluate_model(
     kld_total = 0.0
     kld_batches = 0
 
+    real_cat_vals, real_ord_vals = [], []
+    synth_cat_vals, synth_ord_vals = [], []
+    mask_cat_vals, mask_ord_vals = [], []
+
     with torch.no_grad():
         for x_num, x_cat, x_ord, mask_num, mask_cat, mask_ord in val_dl:
             x_cat = x_cat.to(device)
@@ -257,8 +327,28 @@ def evaluate_model(
             kld_total += kld_batch.item()
             kld_batches += 1
 
+            if cat_logits or ord_logits:
+                synth_cat, synth_ord = _decode_cat_ord(
+                    cat_logits, ord_logits, cat_cardinalities, ord_cardinalities
+                )
+                real_cat_vals.append(x_cat.cpu().numpy())
+                real_ord_vals.append(x_ord.cpu().numpy())
+                synth_cat_vals.append(synth_cat)
+                synth_ord_vals.append(synth_ord)
+                mask_cat_vals.append(mask_cat.cpu().numpy())
+                mask_ord_vals.append(mask_ord.cpu().numpy())
+
     val_loss /= val_samples
     kld_mean = kld_total / max(kld_batches, 1)
+
+    fidelity = _decoded_fidelity(
+        np.concatenate(real_cat_vals, axis=0) if real_cat_vals else np.empty((0, 0)),
+        np.concatenate(real_ord_vals, axis=0) if real_ord_vals else np.empty((0, 0)),
+        np.concatenate(synth_cat_vals, axis=0) if synth_cat_vals else np.empty((0, 0)),
+        np.concatenate(synth_ord_vals, axis=0) if synth_ord_vals else np.empty((0, 0)),
+        np.concatenate(mask_cat_vals, axis=0) if mask_cat_vals else np.empty((0, 0)),
+        np.concatenate(mask_ord_vals, axis=0) if mask_ord_vals else np.empty((0, 0)),
+    )
 
     # Latent-space diagnostics
     mu_np = np.concatenate(mu_vals, axis=0)
@@ -280,7 +370,10 @@ def evaluate_model(
         ).mean()
     )
 
-    # Composite score (lower is better)
+    # Composite score (lower is better). Fidelity terms (mean_jsd,
+    # frobenius_norm_normalized) dominate since they're what the pipeline is
+    # actually evaluated on; the ELBO/latent-diagnostic terms are kept at
+    # reduced weight as guardrails against collapsed/divergent runs.
     z_dim = max(mu_np.shape[1], 1)
     kld_gap = abs(kld_mean - target_kld) / max(target_kld, 1e-6)
     dead_ratio = dead_dims / z_dim
@@ -288,11 +381,13 @@ def evaluate_model(
     latent_indep_norm = latent_indep
 
     score = (
-        1.0 * val_loss
-        + 0.5 * kld_gap
-        + 0.5 * dead_ratio
-        + 0.3 * (1.0 - latent_var_norm)
-        + 0.3 * (1.0 - latent_indep_norm)
+        1.0 * fidelity["mean_jsd"]
+        + 1.0 * fidelity["frobenius_norm_normalized"]
+        + 0.3 * val_loss
+        + 0.3 * kld_gap
+        + 0.3 * dead_ratio
+        + 0.15 * (1.0 - latent_var_norm)
+        + 0.15 * (1.0 - latent_indep_norm)
     )
 
     return {
@@ -301,6 +396,8 @@ def evaluate_model(
         "latent_var": latent_var,
         "latent_indep": latent_indep,
         "dead_dims": dead_dims,
+        "mean_jsd": fidelity["mean_jsd"],
+        "frobenius_norm_normalized": fidelity["frobenius_norm_normalized"],
         "score": score,
     }
 
@@ -384,6 +481,7 @@ def train_and_eval(
             nhead=cfg.nhead,
             emb_dim=cfg.emb_dim,
             device=device,
+            corr_ssim_weight=cfg.corr_ssim_weight,
         )
     finally:
         sys.stdout = output_capture.original_stdout
@@ -438,7 +536,10 @@ def _aggregate_metrics(metrics_list):
     Returns:
         dict[str, float]: For each key k: {k}_mean and {k}_cv.
     """
-    keys = ["val_elbo", "kld_mean", "latent_var", "latent_indep", "dead_dims", "score"]
+    keys = [
+        "val_elbo", "kld_mean", "latent_var", "latent_indep", "dead_dims",
+        "mean_jsd", "frobenius_norm_normalized", "score",
+    ]
     aggregated = {}
     for key in keys:
         values = np.array([m[key] for m in metrics_list], dtype=np.float64)
@@ -482,6 +583,7 @@ def get_config_key(cfg):
         cfg.nhead,
         cfg.beta_init,
         cfg.beta_min,
+        cfg.corr_ssim_weight,
     ]
     return tuple(key_parts)
 
@@ -611,7 +713,7 @@ def main():
     parser.add_argument(
         "--processed_csv",
         type=str,
-        default="AllSZ_processed_test3.csv",
+        default="data/BP_processed.csv",
         help="Path to processed CSV file",
     )
     parser.add_argument(
@@ -631,6 +733,18 @@ def main():
         type=str,
         default="best_vae_config.json",
         help="Output JSON file for best configuration",
+    )
+    parser.add_argument(
+        "--z_dim", 
+        type=int, 
+        default=64, 
+        help="Latent dimension (z_dim) for phase 1"
+    )
+    parser.add_argument(
+        "--target_kld", 
+        type=float, 
+        default=3.0, 
+        help="Target KL divergence for phase 1"
     )
     args = parser.parse_args()
 
@@ -653,8 +767,8 @@ def main():
     if "phase1" in run_phases:
         phase1_configs = [
             SearchConfig(**{**base.__dict__, "z_dim": z_dim, "target_kld": target_kld})
-            for z_dim in [64]
-            for target_kld in [3.0]
+            for z_dim in [args.z_dim]
+            for target_kld in [args.target_kld]
         ]
         phase1_results = run_phase(
             "phase1",
@@ -683,11 +797,13 @@ def main():
                     "beta_max": beta_max,
                     "Kp": Kp,
                     "Ki": Ki,
+                    "corr_ssim_weight": corr_ssim_weight,
                 }
             )
             for beta_max in [0.5]
             for Kp in [0.01]
             for Ki in [0.001]
+            for corr_ssim_weight in [0.0, 0.1, 0.3]
         ]
         phase2_results = run_phase(
             "phase2",
@@ -706,6 +822,7 @@ def main():
             "beta_max": 0.5,
             "Kp": 0.05,
             "Ki": 0.001,
+            "corr_ssim_weight": 0.0,
         }
 
     # ── Phase 3: embeddings, batch size and epoch count ───────────────────
@@ -721,6 +838,7 @@ def main():
                     "beta_max": best_phase2["beta_max"],
                     "Kp": best_phase2["Kp"],
                     "Ki": best_phase2["Ki"],
+                    "corr_ssim_weight": best_phase2["corr_ssim_weight"],
                     "emb_dim": emb_dim,
                     "batch_size": batch_size,
                     "epochs": epochs,
@@ -747,6 +865,7 @@ def main():
             "beta_max": 0.5,
             "Kp": 0.05,
             "Ki": 0.001,
+            "corr_ssim_weight": 0.0,
             "emb_dim": 4,
             "batch_size": 128,
             "epochs": 60,
@@ -765,6 +884,7 @@ def main():
                     "beta_max": best_phase3.get("beta_max", base.beta_max),
                     "Kp": best_phase3.get("Kp", base.Kp),
                     "Ki": best_phase3.get("Ki", base.Ki),
+                    "corr_ssim_weight": best_phase3.get("corr_ssim_weight", base.corr_ssim_weight),
                     "emb_dim": best_phase3.get("emb_dim", base.emb_dim),
                     "batch_size": best_phase3.get("batch_size", base.batch_size),
                     "epochs": best_phase3.get("epochs", base.epochs),
@@ -792,6 +912,7 @@ def main():
             "beta_max": 0.5,
             "Kp": 0.05,
             "Ki": 0.001,
+            "corr_ssim_weight": 0.0,
             "emb_dim": 4,
             "batch_size": 128,
             "epochs": 60,
@@ -822,6 +943,7 @@ def main():
             "beta_max": best_config["beta_max"],
             "Kp": best_config["Kp"],
             "Ki": best_config["Ki"],
+            "corr_ssim_weight": best_config["corr_ssim_weight"],
         }
         with open(args.best_config, "w") as f:
             json.dump(best_params, f, indent=2)

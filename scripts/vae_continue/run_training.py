@@ -21,6 +21,7 @@ Output files:
     exp/vae_continue/latents/*.npy           Latent vectors for each run.
 """
 
+import argparse
 import json
 import os
 import sys
@@ -32,6 +33,38 @@ from io import StringIO
 
 from vae_tabular import encode_dataset_and_save, train_vae
 from phased_search import evaluate_model
+
+
+def parse_args():
+    parser = argparse.ArgumentParser(description="Train the continuous TabVAE")
+    parser.add_argument(
+        "--processed_csv",
+        type=str,
+        default="data/BP_processed.csv",
+        help="Path to the preprocessed CSV file with two-row header",
+    )
+    parser.add_argument(
+        "--best_config",
+        type=str,
+        default="exp/vae_continue/best_vae_config.json",
+        help="File of best configuration found by hyperparameter search (JSON)",
+    )
+    parser.add_argument(
+        "--results_csv",
+        type=str,
+        default="exp/vae_continue/AllSZ_run_metrics.csv",
+        help="CSV file to save per-run metrics and config",
+    )
+    parser.add_argument(
+        "--output_dir",
+        type=str,
+        default="exp/vae_continue",
+        help="Directory to save trained model, latents, and train_config.json",
+    )
+    return parser.parse_args()
+
+
+args = parse_args()
 
 # ---------------------------------------------------------------------------
 # Data loading
@@ -85,7 +118,7 @@ def load_preprocessed_data(filename):
 # Dataset preparation
 # ---------------------------------------------------------------------------
 
-df_processed, metadata = load_preprocessed_data("data/AllSZ_processed_test3.csv")
+df_processed, metadata = load_preprocessed_data(args.processed_csv)
 
 # Continuous columns are disabled for this experiment (kept as an empty list).
 # To re-enable them, uncomment the first assignment.
@@ -135,11 +168,11 @@ def set_seed(seed):
 # Try to load the best configuration found by a previous hyperparameter search.
 # If none exists, fall back to sensible defaults so the script can still run.
 try:
-    with open("exp/vae_continue/best_vae_config.json", "r") as f:
+    with open(args.best_config, "r") as f:
         best_cfg = json.load(f)
-    print(f"Configuration loaded from best_vae_config.json: {best_cfg}")
+    print(f"Configuration loaded from {args.best_config}: {best_cfg}")
 except FileNotFoundError:
-    print("best_vae_config.json not found, using default configuration")
+    print(f"{args.best_config} not found, using default configuration")
     best_cfg = {
         "batch_size": 128,
         "epochs": 60,
@@ -153,6 +186,7 @@ except FileNotFoundError:
         "emb_dim": 4,  # embedding dimension for categorical inputs
         "hidden_dim": 128,  # width of the transformer / MLP hidden layers
         "nhead": 8,  # number of attention heads in the transformer
+        "corr_ssim_weight": 0.4,  # weight of the structural (correlation-matrix) loss
     }
 
 # ---------------------------------------------------------------------------
@@ -160,6 +194,7 @@ except FileNotFoundError:
 # ---------------------------------------------------------------------------
 
 metrics_rows = []
+os.makedirs(args.output_dir, exist_ok=True)
 for run_idx in range(3):
     seed = 42 + run_idx
     set_seed(seed)
@@ -199,7 +234,7 @@ for run_idx in range(3):
             best_rec_ord,
         ) = train_vae(
             X_num=X_num,
-            out_prefix=f"exp/vae_continue/vae_run{run_idx + 1}",
+            out_prefix=f"{args.output_dir}/vae_run{run_idx + 1}",
             batch_size=best_cfg["batch_size"],
             epochs=best_cfg["epochs"],
             z_dim=best_cfg["z_dim"],
@@ -211,7 +246,7 @@ for run_idx in range(3):
             Ki=best_cfg["Ki"],
             hidden_dim=best_cfg["hidden_dim"],
             nhead=best_cfg["nhead"],
-            corr_ssim_weight=0.4
+            corr_ssim_weight=best_cfg.get("corr_ssim_weight", 0.4),
         )
     finally:
         # Always restore stdout even if training raises an exception
@@ -251,7 +286,7 @@ for run_idx in range(3):
     # Save the latent representations
     # ------------------------------------------------------------------
 
-    out_file = f"exp/vae_continue/latents/AllSZ_latents_run{run_idx + 1}.npy"
+    out_file = f"{args.output_dir}/latents/AllSZ_latents_run{run_idx + 1}.npy"
     os.makedirs(os.path.dirname(out_file), exist_ok=True)
     encode_dataset_and_save(
         model=model,
@@ -290,17 +325,17 @@ for run_idx in range(3):
     )
 
 
-os.makedirs("exp/vae_continue", exist_ok=True)
+os.makedirs(args.output_dir, exist_ok=True)
 config = {
     "continuous_cols": continuous_cols,
     "cat_cols": cat_cols,
     "ord_cols": ord_cols,
 }
-with open("exp/vae_continue/train_config.json", "w") as f:
+with open(f"{args.output_dir}/train_config.json", "w") as f:
     json.dump(config, f)
 
 metrics_df = pd.DataFrame(metrics_rows)
-metrics_df.to_csv("exp/vae_continue/AllSZ_run_metrics.csv", index=False)
+metrics_df.to_csv(args.results_csv, index=False)
 
 
 # ---------------------------------------------------------------------------

@@ -1,0 +1,5 @@
+cond shape: (6252, 6) cardinalities: [2, 3, 3, 2, 3, 16]
+[ 0 -2 -5 -5 -5  0] [ 1  3  3  2  3 16]
+[prepare_conditions] saved exp_gaspard/diffusion/cond.npy shape=(6252, 6)
+[prepare_conditions] cardinalities: {'sex': 2, 'age': 3, 'altman_': 3, 'fast30': 2, 'aim_': 3, 'edulevel': 16}
+[prepare_conditions] config: exp_gaspard/diffusion/cond_cardinalities.json

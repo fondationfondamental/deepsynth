@@ -1,0 +1,7 @@
+Traceback (most recent call last):
+  File "/Users/leahcamarcat/Desktop/deepsynth/scripts/vae_cat/decode_latents_VAE.py", line 409, in <module>
+    main()
+    ~~~~^^
+  File "/Users/leahcamarcat/Desktop/deepsynth/scripts/vae_cat/decode_latents_VAE.py", line 378, in main
+    raise FileNotFoundError(f"Metrics CSV not found: {args.metrics_csv}")
+FileNotFoundError: Metrics CSV not found: exp/vae_cat/BP_run_metrics_gaspard.csv

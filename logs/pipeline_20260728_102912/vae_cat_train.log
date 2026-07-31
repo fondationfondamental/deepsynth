@@ -1,0 +1,4 @@
+  File "/Users/leahcamarcat/Desktop/deepsynth/scripts/vae_cat/run_training.py", line 54
+    type:str,
+        ^
+SyntaxError: invalid syntax

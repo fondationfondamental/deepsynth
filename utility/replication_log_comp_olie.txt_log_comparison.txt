@@ -1,0 +1,163 @@
+==============================================================================
+JOURNAL DE COMPARAISON - DONNEES REELLES (actuelles) vs SYNTHETIQUES
+Olie et al. 2015 - pipeline de reproduction
+==============================================================================
+
+La reference qui compte ici est le REEL ACTUEL, pas l'article de 2015 : la cohorte a grandi et sa composition a pu deriver depuis. Utilise build_replication_log() separement si tu veux verifier que le pipeline d'analyse lui-meme se comporte normalement (coherence avec une source tierce), mais juge la qualite du generateur sur CE journal-ci.
+
+--- 0. Effectifs et proportions par groupe ---
+Reel (N=5469) :
+    non_SA         : n=3455   ( 63.2%)
+    non_severe_SA  : n=1444   ( 26.4%)
+    severe_SA      : n=570    ( 10.4%)
+Synthetique (N=2495) :
+    non_SA         : n=1686   ( 67.6%)
+    non_severe_SA  : n=707    ( 28.3%)
+    severe_SA      : n=102    (  4.1%)
+
+Ecart de proportion synthetique - reel (points de %) :
+    non_SA         :  +4.4 pts  <-- ECART NOTABLE (>3 pts)
+    non_severe_SA  :  +1.9 pts
+    severe_SA      :  -6.3 pts  <-- ECART NOTABLE (>3 pts)
+
+--- 1. Comparaison des effets (clinique + neuropsy), reel vs synthetique ---
+
+[bipolar_subtype]
+    Global P : reel=0.00102 (sig)  |  synthetique=0.000156 (sig)
+      non_severe_SA vs non_SA : OR reel=1.23  OR synth=1.16
+      severe_SA vs non_SA : OR reel=1.09  OR synth=0.84  <-- SENS OPPOSE
+      severe_SA vs non_severe_SA : OR reel=0.90  OR synth=1.46  <-- SENS OPPOSE
+
+[age_first_episode]
+    Global P : reel=9.42e-26 (sig)  |  synthetique=0.102 (ns)   <-- STATUT DE SIGNIFICATIVITE DIFFERENT
+      non_severe_SA vs non_SA : OR reel=0.02  OR synth=0.89  <-- AMPLITUDE TRES DIFFERENTE (meme sens)
+      severe_SA vs non_SA : OR reel=0.01  OR synth=1.14  <-- SENS OPPOSE
+
+[madrs]
+    Global P : reel=1.45e-14 (sig)  |  synthetique=6.12e-09 (sig)
+      non_severe_SA vs non_SA : OR reel=1.14  OR synth=1.08
+      severe_SA vs non_SA : OR reel=1.18  OR synth=1.09
+      severe_SA vs non_severe_SA : OR reel=1.03  OR synth=1.01  (les deux proches de 1, pas d'effet detectable de part et d'autre)
+
+[fast_total]
+    Global P : reel=1.76e-24 (sig)  |  synthetique=2.64e-14 (sig)
+      non_severe_SA vs non_SA : OR reel=3.76  OR synth=1.15  <-- AMPLITUDE TRES DIFFERENTE (meme sens)
+      severe_SA vs non_SA : OR reel=4.00  OR synth=1.28  <-- AMPLITUDE TRES DIFFERENTE (meme sens)
+      severe_SA vs non_severe_SA : OR reel=1.05  OR synth=1.13
+
+[qids_sr]
+    Global P : reel=6.54e-26 (sig)  |  synthetique=9.87e-11 (sig)
+      non_severe_SA vs non_SA : OR reel=3.40  OR synth=1.30
+      severe_SA vs non_SA : OR reel=4.81  OR synth=1.68
+      severe_SA vs non_severe_SA : OR reel=1.19  OR synth=1.33
+
+[altman]
+    Global P : reel=0.0228 (sig)  |  synthetique=0.0746 (ns)   <-- STATUT DE SIGNIFICATIVITE DIFFERENT
+      non_severe_SA vs non_SA : OR reel=1.02  OR synth=0.98  (les deux proches de 1, pas d'effet detectable de part et d'autre)
+      severe_SA vs non_SA : OR reel=1.04  OR synth=1.02  (les deux proches de 1, pas d'effet detectable de part et d'autre)
+
+[stai]
+    Global P : reel=1.57e-16 (sig)  |  synthetique=5.95e-08 (sig)
+      non_severe_SA vs non_SA : OR reel=3.71  OR synth=1.09  <-- AMPLITUDE TRES DIFFERENTE (meme sens)
+      severe_SA vs non_SA : OR reel=3.37  OR synth=1.18
+      severe_SA vs non_severe_SA : OR reel=0.95  OR synth=1.07  <-- SENS OPPOSE
+
+[mars_total]
+    Global P : reel=0.00952 (sig)  |  synthetique=0.115 (ns)   <-- STATUT DE SIGNIFICATIVITE DIFFERENT
+      non_severe_SA vs non_SA : OR reel=0.93  OR synth=0.95
+      severe_SA vs non_SA : OR reel=0.94  OR synth=1.00
+
+[ctq_physical_abuse]
+    Global P : reel=2.43e-19 (sig)  |  synthetique=0.168 (ns)   <-- STATUT DE SIGNIFICATIVITE DIFFERENT
+      non_severe_SA vs non_SA : OR reel=1.41  OR synth=1.03
+      severe_SA vs non_SA : OR reel=1.41  OR synth=1.05
+
+[ctq_emotional_neglect]
+    Global P : reel=1.35e-28 (sig)  |  synthetique=0.0249 (sig)
+      non_severe_SA vs non_SA : OR reel=1.42  OR synth=1.02
+      severe_SA vs non_SA : OR reel=1.41  OR synth=1.05
+      severe_SA vs non_severe_SA : OR reel=1.00  OR synth=1.03  (les deux proches de 1, pas d'effet detectable de part et d'autre)
+
+[ctq_physical_neglect]
+    Global P : reel=1.07e-23 (sig)  |  synthetique=0.0353 (sig)
+      non_severe_SA vs non_SA : OR reel=1.41  OR synth=1.04
+      severe_SA vs non_SA : OR reel=1.42  OR synth=1.09
+      severe_SA vs non_severe_SA : OR reel=1.01  OR synth=1.06
+
+[ctq_sexual_abuse]
+    Global P : reel=1.25e-20 (sig)  |  synthetique=0.462 (ns)   <-- STATUT DE SIGNIFICATIVITE DIFFERENT
+      non_severe_SA vs non_SA : OR reel=1.41  OR synth=0.99  <-- SENS OPPOSE
+      severe_SA vs non_SA : OR reel=1.53  OR synth=1.03
+
+[ctq_emotional_abuse]
+    Global P : reel=4.03e-33 (sig)  |  synthetique=0.00877 (sig)
+      non_severe_SA vs non_SA : OR reel=1.48  OR synth=1.02
+      severe_SA vs non_SA : OR reel=1.51  OR synth=1.06
+      severe_SA vs non_severe_SA : OR reel=1.02  OR synth=1.04  (les deux proches de 1, pas d'effet detectable de part et d'autre)
+
+[ctq_total]
+    Global P : reel=6.56e-44 (sig)  |  synthetique=0.00152 (sig)
+      non_severe_SA vs non_SA : OR reel=1.53  OR synth=1.01
+      severe_SA vs non_SA : OR reel=1.60  OR synth=1.02
+      severe_SA vs non_severe_SA : OR reel=1.04  OR synth=1.02  (les deux proches de 1, pas d'effet detectable de part et d'autre)
+
+[tmt_a_time]
+    Global P : reel=0.0276 (sig)  |  synthetique=0.322 (ns)   <-- STATUT DE SIGNIFICATIVITE DIFFERENT
+      non_severe_SA vs non_SA : OR reel=1.04  OR synth=0.99  (les deux proches de 1, pas d'effet detectable de part et d'autre)
+      severe_SA vs non_SA : OR reel=1.21  OR synth=1.01
+
+[tmt_b_time]
+    Global P : reel=0.359 (ns)  |  synthetique=0.99 (ns)
+      non_severe_SA vs non_SA : OR reel=1.08  OR synth=1.00  <-- SENS OPPOSE
+      severe_SA vs non_SA : OR reel=1.06  OR synth=1.00  <-- SENS OPPOSE
+
+[cvlt_listA_total] : NON COMPARABLE (modele non estimable sur au moins une des deux bases)
+
+[cvlt_short_free] : NON COMPARABLE (modele non estimable sur au moins une des deux bases)
+
+[cvlt_delayed_free]
+    Global P : reel=0.247 (ns)  |  synthetique=0.649 (ns)
+      non_severe_SA vs non_SA : OR reel=0.92  OR synth=0.99
+      severe_SA vs non_SA : OR reel=0.91  OR synth=0.94
+
+[wais_processing_speed_index]
+    Global P : reel=0.449 (ns)  |  synthetique=0.926 (ns)
+      non_severe_SA vs non_SA : OR reel=1.04  OR synth=1.00  (les deux proches de 1, pas d'effet detectable de part et d'autre)
+      severe_SA vs non_SA : OR reel=0.94  OR synth=1.00
+
+[fluency_letter]
+    Global P : reel=0.724 (ns)  |  synthetique=0.382 (ns)
+      non_severe_SA vs non_SA : OR reel=0.98  OR synth=1.01  (les deux proches de 1, pas d'effet detectable de part et d'autre)
+      severe_SA vs non_SA : OR reel=0.95  OR synth=0.98  (les deux proches de 1, pas d'effet detectable de part et d'autre)
+
+[fluency_category]
+    Global P : reel=0.503 (ns)  |  synthetique=0.524 (ns)
+      non_severe_SA vs non_SA : OR reel=0.98  OR synth=1.01  (les deux proches de 1, pas d'effet detectable de part et d'autre)
+      severe_SA vs non_SA : OR reel=0.92  OR synth=1.01  <-- SENS OPPOSE
+
+--- 2. Correlations de Spearman (nb de TS anterieures), reel vs synthetique ---
+    tmt_a_time                    : reel rho=0.055 (p=0.000362)  |  synth rho=0.034 (p=0.359)  <-- statut de significativite different
+    tmt_b_time                    : reel rho=0.041 (p=0.00838)  |  synth rho=-0.049 (p=0.19)  <-- statut de significativite different
+    cvlt_listA_total              : reel rho=-0.020 (p=0.196)  |  synth rho=-0.032 (p=0.379)
+    cvlt_short_free               : reel rho=-0.015 (p=0.338)  |  synth rho=-0.026 (p=0.473)
+    cvlt_delayed_free             : reel rho=-0.015 (p=0.342)  |  synth rho=-0.015 (p=0.673)
+    wais_processing_speed_index   : reel rho=-0.028 (p=0.0699)  |  synth rho=-0.011 (p=0.762)
+    fluency_letter                : reel rho=-0.011 (p=0.479)  |  synth rho=0.010 (p=0.783)
+    fluency_category              : reel rho=-0.040 (p=0.01)  |  synth rho=0.015 (p=0.681)  <-- statut de significativite different
+
+--- 3. Confondants cliniques retenus (P<0.10) ---
+    Reel seulement        : ['age_first_episode', 'ctq_physical_abuse', 'ctq_sexual_abuse', 'mars_total']
+    Synthetique seulement : []
+    Communs               : ['altman', 'bipolar_subtype', 'ctq_emotional_abuse', 'ctq_emotional_neglect', 'ctq_physical_neglect', 'ctq_total', 'fast_total', 'madrs', 'qids_sr', 'stai']
+
+--- 4. Resume ---
+    Sens oppose (OR)                 : 8
+    Amplitude tres differente (meme sens) : 4
+    Statut de significativite different   : 6
+
+Comparaisons de groupe impliquees dans un sens oppose, par frequence (une paire qui revient souvent sur plusieurs variables suggere un probleme localise sur ce groupe - ex. sous-representation ou mauvais apprentissage de ses covariables - plutot que N problemes independants) :
+    severe_SA vs non_SA : 4 variable(s)
+    severe_SA vs non_severe_SA : 2 variable(s)
+    non_severe_SA vs non_SA : 2 variable(s)
+
+Rappel d'interpretation : contrairement a build_replication_log(), ce journal ne dit rien sur la fragilite intrinseque des effets (un effet 'REPRODUIT' ici peut tres bien etre un artefact commun aux deux bases). Ce qui compte est la COHERENCE reel/synthetique elle-meme : une proportion de groupe tres ecartee (section 0), un sens d'OR inverse repete sur une meme paire de groupes (section 4), ou un changement de statut de significativite sur un effet a fort P (tres <0.05 d'un cote, tres >0.05 de l'autre) sont les signaux les plus fiables d'un probleme reel dans le generateur - pas les ecarts isoles pres du seuil 0.05.

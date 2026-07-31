@@ -1,0 +1,65 @@
+[DEBUG] Loading checkpoint from: exp_lou/vae_cat/trained_model/vae_run3_vae.pth
+[DEBUG] Model type: <class 'scripts.vae_cat.vae_tabular.TabVAE'>
+[DEBUG] Model class: <class 'scripts.vae_cat.vae_tabular.TabVAE'>
+[DEBUG] Model params: 1468548
+[DEBUG] Checkpoint keys: 498
+/Users/leahcamarcat/Desktop/deepsynth/scripts/diffusion/decode_latents_diffusion_cont.py:818: DtypeWarning: Columns (0: prism, 1: staya, 2: mars_, 3: mathys_, 4: altman_, 5: qidsr120, 6: psqi_, 7: ess0109, 8: eq5d0206, 9: eq5d_, 10: fagers, 11: ctq29, 12: ctq31, 13: ctq33, 14: ctq35, 15: ctq37, 16: ctq39, 17: ctq40, 18: wurs, 19: csm_, 20: sodium_lbstresc, 21: k_lbstresc, 22: cl_lbstresc, 23: bicarb_lbstresc, 24: prot_lbstresc, 25: alb_lbstresc, 26: urea_lbstresc, 27: urate_lbstresc, 28: creat_lbstresc, 29: creatclr_lbstresc, 30: phos_lbstresc, 31: iron_lbstresc, 32: ca_lbstresc, 33: crp_lbstresc, 34: gluc_lbstresc, 35: hba1c_lbstresc, 36: hdl_lbstresc, 37: ldl_lbstresc, 38: chol_lbstresc, 39: cholhdl_lbstresc, 40: trig_lbstresc, 41: alp_lbstresc, 42: ast_lbstresc, 43: alt_lbstresc, 44: bili_lbstresc, 45: ggt_lbstresc, 46: tsh_lbstresc, 47: t3fr_lbstresc, 48: t4fr_lbstresc, 49: wbc_lbstresc, 50: rbc_lbstresc, 51: hgb_lbstresc, 52: hct_lbstresc, 53: neut_lbstresc, 54: baso_lbstresc, 55: eos_lbstresc, 56: lym_lbstresc, 57: mono_lbstresc, 58: mcv_lbstresc, 59: mch_lbstresc, 60: mchc_lbstresc, 61: plat_lbstresc, 62: hcg_lbstresc, 63: prolctn_lbstresc, 64: height, 65: weight, 66: bmi, 67: wstcir, 68: sysbpsupine, 69: diabpsupine, 70: sysbpstanding, 71: diabpstanding, 72: hrsupine, 73: hrstanding, 74: eghrmn, 75: qt, 76: rr, 77: qtc, 78: agedebutpremier_episode, 79: agetrt, 80: egf, 81: fast25, 82: fast26, 83: fast27, 84: fast28, 85: fast29, 86: fast30, 87: fast_, 88: madrs_, 89: ymrs_, 90: cclin01_, 91: cclin08_, 92: cvlt06_, 93: cvlt08_, 94: cvlt10_, 95: tmta01_, 96: tmtb01_, 97: tmtba01_, 98: fv01_, 99: fv12_, 100: mat_std_w, 101: code04_w, 102: symbol04_w, 103: ivt01_w, 104: nstand_w, 105: age, 106: agemere, 107: agepere, 108: gstabrth, 109: brthht, 110: agedebut_hospitalisation, 111: nboccur_hospitalisation, 112: hodur_hospitalisation, 113: sudose_cigarettes_lt, 114: agedebut_cigarettes_lt, 115: agefin_cigarettes_lt, 116: migraine_mhoccur, 117: epilepsie_mhoccur, 118: traumacra_mhoccur, 119: autneuro_mhoccur, 120: hta_mhoccur, 121: trbrycard_mhoccur, 122: autcardv_mhoccur, 123: autendoc_mhoccur, 124: psoriasis_mhoccur, 125: acne_mhoccur, 126: eczema_mhoccur, 127: toxidermi_mhoccur, 128: cheveux_mhoccur, 129: menostat_rporres, 130: ulcgasduo_mhoccur, 131: hepmedic_mhoccur, 132: somat_all, 133: vih_mhoccur, 134: hvc_mhoccur, 135: genetique_mhoccur, 136: mere_structure, 137: pere_structure, 138: mere_suicide, 139: pere_suicide, 140: ctq41, 141: sex, 142: siteid, 143: arm, 144: prembrth, 145: naisstyp, 146: honeonat, 147: stprof, 148: jobclas, 149: lvsbjind, 150: hooccur_arret_travail_actuel, 151: suncf_cigarettes_lt, 152: isf01, 153: isf02, 154: isf03, 155: isf04, 156: isf05, 157: isf08, 158: isf09, 159: css0101, 160: css0102, 161: pregnn_rporres, 162: mathys21, 163: mathys22, 164: mathys23, 165: mathys24, 166: mathys25, 167: mathys26, 168: mathys27, 169: qidsr113, 170: psqi15, 171: psqi14, 172: psqi12, 173: psqi11, 174: psqi13, 175: psqi16, 176: psqi17, 177: cgi01, 178: edulevel, 179: isf07) have mixed types. Specify dtype option on import or set low_memory=False.
+  df_reel = pd.read_csv(args.processed_csv)
+[INFO] Latent std=0.9265 is acceptable, no rescaling needed
+[INFO] Using VAE config: n_num=116, n_cat=0, n_ord=0
+[INFO] Inferred architecture from checkpoint: hidden_dim=256 (was 128), emb_dim=3 (was 3), n_gmm_components=4
+Saved synthetic (encoded) data to exp_lou/joint_latents/temp_synth_cont.csv
+6252
+6253
+JOINT LATENT DECODING
+
+[1/6] Loading configuration
+  ✓ z_dim_cat  = 128
+  ✓ z_dim_cont = 32
+
+[2/6] Selecting best checkpoints
+✓ Using explicit checkpoint override: exp_lou/vae_cat/trained_model/vae_run3_vae.pth
+✓ Using explicit checkpoint override: exp_lou/vae_continue/trained_model/vae_run3_vae.pth
+
+[DEBUG] Selected checkpoints:
+  VAE cat: exp_lou/vae_cat/trained_model/vae_run3_vae.pth
+  VAE cont: exp_lou/vae_continue/trained_model/vae_run3_vae.pth
+
+[3/6] Loading joint latents
+  ✓ Shape: (6252, 160)
+
+[4/6] Splitting latents
+  ✓ Cat/Ord    : (6252, 128)
+  ✓ Continuous : (6252, 32)
+
+  [DEBUG] Cat latent stats (post-diffusion, normalised space):
+    - min: -4.9936, max: 4.7800
+    - mean: -0.0000, std: 1.0000
+  [DEBUG] Continuous latent stats (post-diffusion, normalised space):
+    - min: -4.7968, max: 5.0670
+    - mean: -0.0000, std: 1.0000
+  ✓ Cat  : std after denorm = 1.2733 (target ≈ 1.1969)
+  ✓ Cont : std after denorm = 0.9265 (target ≈ 0.7868)
+
+[DEBUG] Cat latents APRÈS dénorm:
+  mean=0.0134, std=1.2733
+  min=-6.6887, max=7.2630
+
+[5/6] Decoding cat/ord latents
+
+[6/6] Decoding continuous latents...
+
+[7/7] Merging decoded data
+
+ Kept temporary CSV files for analysis:
+   - exp_lou/joint_latents/temp_synth_cat.csv
+   - exp_lou/joint_latents/temp_synth_cont.csv
+DECODING COMPLETE
+
+ Summary:
+   - Cat/Ord latents  : (6252, 128)
+   - Continuous latents: (6252, 32)
+   - Final dataset    : (6252, 180)
+
+ Output file:
+   - exp_lou/joint_latents/reconstructed_joint.csv

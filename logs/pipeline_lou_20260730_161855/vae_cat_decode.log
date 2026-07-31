@@ -1,0 +1,5 @@
+[DEBUG] Loading checkpoint from: exp_lou/vae_cat/trained_model/vae_run3_vae.pth
+[DEBUG] Model type: <class 'vae_tabular.TabVAE'>
+[DEBUG] Model class: <class 'vae_tabular.TabVAE'>
+[DEBUG] Model params: 1468548
+[DEBUG] Checkpoint keys: 498

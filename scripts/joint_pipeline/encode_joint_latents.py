@@ -40,7 +40,7 @@ from cross_attention import CrossAttentionFusion
 # 1. Best-checkpoint selector
 
 
-def get_best_checkpoint(metrics_csv):
+def get_best_checkpoint(metrics_csv, checkpoint):
     """Select the best VAE checkpoint from a run-metrics CSV.
 
     Valid runs are those where the β controller converged within bound.
@@ -81,8 +81,8 @@ def get_best_checkpoint(metrics_csv):
 
     run_num = match.group(1)
     # The checkpoint lives next to the metrics CSV, named "vae_run{N}_vae.pth"
-    base_dir = os.path.dirname(metrics_csv)
-    checkpoint = os.path.join(base_dir, f"vae_run{run_num}_vae.pth")
+    # base_dir = os.path.dirname(metrics_csv)
+    # checkpoint = os.path.join(base_dir, f"vae_run{run_num}_vae.pth")
 
     if not os.path.exists(checkpoint):
         raise FileNotFoundError(f"Checkpoint not found: {checkpoint}")
@@ -153,8 +153,8 @@ def encode_joint_latents(
 
     # Step 1: pick the best checkpoint for each VAE
     print("\n[1/5] Best runs selection")
-    vae_cat_checkpoint, cat_latents_file = get_best_checkpoint(vae_cat_metrics)
-    vae_cont_checkpoint, cont_latents_file = get_best_checkpoint(vae_cont_metrics)
+    vae_cat_checkpoint, cat_latents_file = get_best_checkpoint(vae_cat_metrics, args.checkpoint_cat)
+    vae_cont_checkpoint, cont_latents_file = get_best_checkpoint(vae_cont_metrics, args.checkpoint_cont)
 
     # Step 2: copy the pre-computed latent arrays into out_dir
     print("\n[2/5] Copy cat/ord latents")
@@ -380,6 +380,16 @@ if __name__ == "__main__":
         "--fusion_checkpoint",
         default=None,
         help="Path to trained fusion checkpoint (.pth)",
+    )
+    parser.add_argument(
+        "--checkpoint_cat",
+        default=None,
+        help="Path to trained VAE cat/ord checkpoint (.pth)",
+    )
+    parser.add_argument(
+        "--checkpoint_cont",
+        default=None,
+        help="Path to trained VAE continue checkpoint (.pth)",
     )
     args = parser.parse_args()
 

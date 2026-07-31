@@ -1036,8 +1036,12 @@ def train_vae(
         # PI controller
         e = target_kld - epoch_kld
         P_term = Kp * e
-        if beta_min <= beta <= beta_max:
+        saturated_low  = (beta <= beta_min) and (e < 0)
+        saturated_high = (beta >= beta_max) and (e > 0)
+        if not (saturated_low or saturated_high):
             I_term += Ki * e
+        # if beta_min <= beta <= beta_max:
+        #     I_term += Ki * e
         beta = beta_min + P_term + I_term
         beta = float(np.clip(beta, beta_min, beta_max))
 

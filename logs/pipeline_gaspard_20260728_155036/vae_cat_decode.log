@@ -1,0 +1,7 @@
+Traceback (most recent call last):
+  File "/Users/leahcamarcat/Desktop/deepsynth/scripts/vae_cat/decode_latents_VAE.py", line 428, in <module>
+    main()
+    ~~~~^^
+  File "/Users/leahcamarcat/Desktop/deepsynth/scripts/vae_cat/decode_latents_VAE.py", line 412, in main
+    raise FileNotFoundError(path)
+FileNotFoundError: exp/vae_cat/trained_model/vae_run3_vae.pth

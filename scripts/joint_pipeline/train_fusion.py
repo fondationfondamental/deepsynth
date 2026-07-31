@@ -529,7 +529,7 @@ def parse_args():
     parser.add_argument("--batch_size",   type=int,   default=256)
     parser.add_argument("--lr",           type=float, default=3e-4)
     parser.add_argument("--device",       default="cuda")
-    parser.add_argument("--processed_csv", default="data/AllSZ_processed_test3.csv")
+    parser.add_argument("--processed_csv", default="data/BP_processed.csv")
     # Meilleur checkpoint sélectionné automatiquement depuis les métriques
     parser.add_argument("--vae_cat_metrics",       default="exp/vae_cat/AllSZ_run_metrics.csv")
     parser.add_argument("--vae_cat_train_config",  default="exp/vae_cat/train_config.json")

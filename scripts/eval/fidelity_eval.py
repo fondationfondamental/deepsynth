@@ -63,7 +63,7 @@ def load_typed_real(path):
     return data, continuous_cols, ordinal_cols, nominal_cols
 
 
-def load_synthetic(path, columns):
+def load_synthetic(path, columns, categorical_cols=None):
     df = pd.read_csv(path, low_memory=False)
     missing = [c for c in columns if c not in df.columns]
     if missing:
@@ -76,7 +76,19 @@ def load_synthetic(path, columns):
     if (first_row.astype(str).str.strip().isin(["continue", "cat", "ord", "heure", ""])).mean() > 0.5:
         df = df.iloc[1:].reset_index(drop=True)
 
-    return df[columns].reset_index(drop=True)
+    df = df[columns].reset_index(drop=True)
+
+    # Mirror load_typed_real's -1 (missing sentinel) -> NaN mapping for
+    # categorical/ordinal columns. Without this, a high-missingness column
+    # gets compared as "real distribution over observed values only" vs.
+    # "synthetic distribution over all values, with -1 counted as its own
+    # category" — which manufactures a large artificial JSD on exactly the
+    # columns with the highest missingness, unrelated to actual fidelity.
+    if categorical_cols:
+        for c in categorical_cols:
+            df[c] = pd.to_numeric(df[c], errors="coerce").where(lambda s: s != -1, np.nan)
+
+    return df
 
 
 # ---------------------------------------------------------------- marginal --
@@ -339,7 +351,7 @@ def main():
 
     real, continuous_cols, ordinal_cols, nominal_cols = load_typed_real(args.real)
     categorical_cols = ordinal_cols + nominal_cols
-    synth = load_synthetic(args.synthetic, real.columns.tolist())
+    synth = load_synthetic(args.synthetic, real.columns.tolist(), categorical_cols=categorical_cols)
     print(f"Real: {real.shape[0]} rows | Synthetic: {synth.shape[0]} rows | {len(continuous_cols)} continuous, {len(categorical_cols)} categorical/ordinal cols")
 
     print("\n=== Marginal fidelity ===")

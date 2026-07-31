@@ -134,7 +134,7 @@ def _fidelity_stats(decoded_csv: str, processed_csv: str) -> dict:
     """
     real, continuous_cols, ordinal_cols, nominal_cols = load_typed_real(processed_csv)
     categorical_cols = ordinal_cols + nominal_cols
-    synth = load_synthetic(decoded_csv, real.columns.tolist())
+    synth = load_synthetic(decoded_csv, real.columns.tolist(), categorical_cols=categorical_cols)
 
     _, marginal_summary = marginal_fidelity(real, synth, continuous_cols, categorical_cols)
     _, _, structural_summary = structural_fidelity(real, synth, continuous_cols, ordinal_cols, nominal_cols)

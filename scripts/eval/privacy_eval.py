@@ -168,7 +168,7 @@ def main():
 
     real, continuous_cols, ordinal_cols, nominal_cols = load_typed_real(args.real)
     categorical_cols = ordinal_cols + nominal_cols
-    synth = load_synthetic(args.synthetic, real.columns.tolist())
+    synth = load_synthetic(args.synthetic, real.columns.tolist(), categorical_cols=categorical_cols)
 
     rng = np.random.RandomState(args.seed)
     n_holdout = int(len(real) * args.holdout_frac)

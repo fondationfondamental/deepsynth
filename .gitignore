@@ -18,7 +18,7 @@ catboost_info/
 **/**.csv
 exp/**/**/results_catboost.json
 exp/**/**/results_mlp.json
-
+logs/
 
 
 # VAE specific outputs

@@ -19,7 +19,8 @@ catboost_info/
 exp/**/**/results_catboost.json
 exp/**/**/results_mlp.json
 logs/
-
+exp_lou/
+exp_gaspard/
 
 # VAE specific outputs
 exp/vae_cat/*.json

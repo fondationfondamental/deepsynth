@@ -32,8 +32,8 @@ import pickle
 import numpy as np
 import pandas as pd
 
-METADATA_JSON = "data/BP_processed_metadata.json"
-QUANTILE_PKL = "data/BP_processed_quantile_transformers.pkl"
+METADATA_JSON = "data/BP_processed_metadata_gaspard.json"
+QUANTILE_PKL = "data/BP_processed_quantile_transformers_gaspard.pkl"
 
 
 def load_encoded(path, meta):

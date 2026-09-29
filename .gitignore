@@ -7,6 +7,8 @@ catboost_info/
 **/**.ipynb
 !agg_results.ipynb
 **/**.npy
+**/**.npz
+**/**/**.npz
 **/**.gz
 **/**.sh
 **/**.obj
@@ -56,3 +58,6 @@ _data/
 _data/**
 .venv/
 .venv/**    
+env/
+.dvc/
+env/

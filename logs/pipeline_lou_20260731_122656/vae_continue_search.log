@@ -1,9 +1,0 @@
-Testing configuration: {'z_dim': 32, 'beta_init': 0.1, 'beta_min': 0.01, 'beta_max': 0.25, 'target_kld': 4.0, 'Kp': 0.01, 'Ki': 0.001, 'w1_weight': 0.05, 'emb_dim': 3, 'batch_size': 128, 'epochs': 40, 'hidden_dim': 256, 'nhead': 4}
-Epoch 1/40 | beta=0.01000 | KLD=0.0998 | train=1.8900 | val=1.7066 | rec_num=1.5470 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.0000 | latent_indep=0.6378
-Epoch 2/40 | beta=0.01000 | KLD=0.1475 | train=1.6411 | val=1.5847 | rec_num=1.3935 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.0000 | latent_indep=0.5923
-Epoch 3/40 | beta=0.01000 | KLD=0.2058 | train=1.5901 | val=1.5977 | rec_num=1.3659 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.0007 | latent_indep=0.1938
-Epoch 4/40 | beta=0.01000 | KLD=0.3018 | train=1.5777 | val=1.5690 | rec_num=1.3600 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.0031 | latent_indep=0.1060
-Epoch 5/40 | beta=0.01000 | KLD=0.3352 | train=1.5218 | val=1.5859 | rec_num=1.3113 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.0306 | latent_indep=0.0814
-Epoch 6/40 | beta=0.01000 | KLD=0.4241 | train=1.5123 | val=1.5186 | rec_num=1.3077 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1212 | latent_indep=0.0652
-Epoch 7/40 | beta=0.01000 | KLD=0.4940 | train=1.4781 | val=1.4769 | rec_num=1.2802 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.1091 | latent_indep=0.1403
-Epoch 8/40 | beta=0.01000 | KLD=0.5308 | train=1.4703 | val=1.5198 | rec_num=1.2787 | rec_cat=0.0000 | rec_ord=0.0000 | latent_var=0.2572 | latent_indep=0.1453

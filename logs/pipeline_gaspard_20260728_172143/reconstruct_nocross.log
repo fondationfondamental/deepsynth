@@ -1,5 +1,0 @@
-Traceback (most recent call last):
-  File "/Users/leahcamarcat/Desktop/deepsynth/scripts/joint_pipeline/decode_joint_latents.py", line 479, in <module>
-    cat_checkpoint=args.cat_checkpoint,
-                   ^^^^^^^^^^^^^^^^^^^
-AttributeError: 'Namespace' object has no attribute 'cat_checkpoint'

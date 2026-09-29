@@ -1,3 +1,0 @@
-[prepare_conditions] saved exp_gaspard/diffusion/cond.npy shape=(6252, 4)
-[prepare_conditions] cardinalities: {'altman_': 3, 'fast30': 2, 'aim_': 3, 'edulevel': 16}
-[prepare_conditions] config: exp_gaspard/diffusion/cond_cardinalities.json

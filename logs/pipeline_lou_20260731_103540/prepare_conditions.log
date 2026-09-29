@@ -1,3 +1,0 @@
-[prepare_conditions] saved exp_lou/diffusion/cond.npy shape=(6252, 14)
-[prepare_conditions] cardinalities: {'sex': 2, 'arm': 3, 'siteid': 15, 'stprof': 6, 'jobclas': 2, 'lvsbjind': 8, 'hooccur_arret_travail_actuel': 3, 'naisstyp': 3, 'prembrth': 4, 'honeonat': 3, 'mere_structure': 3, 'pere_structure': 3, 'somat_all': 3, 'suncf_cigarettes_lt': 4}
-[prepare_conditions] config: exp_lou/diffusion/cond_cardinalities.json

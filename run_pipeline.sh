@@ -145,7 +145,8 @@ run_stage "vae_continue_decode" \
     python scripts/vae_continue/decode_latents_VAE.py \
         --metrics_csv "${EXP_DIR}/vae_continue/BP_run_metrics.csv" \
         --processed "${PROCESSED_CSV}" \
-        --output "${EXP_DIR}/vae_continue/reconstructed_cont.csv"
+        --output "${EXP_DIR}/vae_continue/reconstructed_cont.csv" \
+        --model_dir "${EXP_DIR}/vae_continue/trained_model" \
 
 # ------------------------------------------------------------------------------
 # 3. Joint latents / fusion

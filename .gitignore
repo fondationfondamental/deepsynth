@@ -65,3 +65,4 @@ env/
 logs/
 exp_lou/
 exp_gaspard/
+*.txt

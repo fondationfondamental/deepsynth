@@ -61,3 +61,7 @@ _data/**
 env/
 .dvc/
 env/
+
+logs/
+exp_lou/
+exp_gaspard/

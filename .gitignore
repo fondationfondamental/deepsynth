@@ -10,7 +10,6 @@ catboost_info/
 **/**.npz
 **/**/**.npz
 **/**.gz
-**/**.sh
 **/**.obj
 **/**.png
 **/**.pkl
@@ -65,4 +64,4 @@ env/
 logs/
 exp_lou/
 exp_gaspard/
-*.txt
+tstr_trtr_log.txt

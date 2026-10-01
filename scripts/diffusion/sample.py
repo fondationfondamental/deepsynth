@@ -10,10 +10,8 @@ Notes:
       `parent_dir` for downstream evaluation scripts.
 """
 import sys
-
 import torch
 import numpy as np
-# import zero
 import os
 from tab_ddpm.gaussian_multinomial_diffsuion import GaussianMultinomialDiffusion
 from scripts.utils.utils_train import get_model, make_dataset

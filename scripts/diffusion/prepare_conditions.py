@@ -29,11 +29,19 @@ import pandas as pd
 # Extended set of categorical variables for conditioning
 DEFAULT_COLS = [
     "sex",
-    "age",
-    "altman_",
-    "fast30",
-    "aim_",
-    "edulevel",
+    "arm",
+    "siteid",
+    "stprof",
+    "jobclas",
+    "lvsbjind",
+    "hooccur_arret_travail_actuel",
+    "naisstyp",
+    "prembrth",
+    "honeonat",
+    "mere_structure",
+    "pere_structure",
+    "somat_all",
+    "suncf_cigarettes_lt",
 ]
 
 

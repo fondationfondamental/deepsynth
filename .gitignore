@@ -46,6 +46,31 @@ data/AllSZ_processed*.csv
 latent_quality_analysis/*.txt
 exp/patient_similarity/
 
+
+
+# VAE specific outputs
+exp/vae_cat/*.json
+exp/vae_cat/*.npy
+exp/vae_cat/*.pth
+exp/vae_cat/*.csv
+exp/vae_cat/latents/
+
+exp/vae/*.json
+exp/vae/*.npy
+exp/vae/*.pth
+exp/vae/*.csv
+exp/vae/latents/
+
+exp/vae_continue/*.json
+exp/vae_continue/*.npy
+exp/vae_continue/*.pth
+exp/vae_continue/*.csv
+exp/vae_continue/latents/
+
+data/AllSZ_processed*.csv
+latent_quality_analysis/*.txt
+exp/patient_similarity/
+
 configs/
 data/
 data/**

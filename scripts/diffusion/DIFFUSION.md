@@ -18,7 +18,7 @@ entirely in the joint latent space. It is conditioned on social variables via
 scripts/diffusion/
 ├── prepare_conditions.py          # Extract conditioning variables from the processed CSV
 ├── phased_diffusion_search.py     # Hyperparameter search (phase 1 + phase 3)
-├── run_diffusion.py               # Train + sample (main entry point for DVC)
+├── run_diffusion.py               # Train + sample (main entry point)
 ├── train.py                       # Training loop
 ├── sample.py                      # Reverse diffusion sampling loop
 ├── decode_latents_diffusion_cat.py   # Decode cat/ord latents → tabular columns
@@ -30,7 +30,7 @@ scripts/diffusion/
 
 ---
 
-## Execution order (DVC pipeline)
+## Execution order
 
 ```
 prepare_conditions
@@ -102,9 +102,9 @@ PYTHONPATH=. python scripts/diffusion/phased_diffusion_search.py \
 
 ### `run_diffusion.py`
 
-Main entry point for DVC. Calls `train.py` then `sample.py` in sequence.
+Main entry point. Calls `train.py` then `sample.py` in sequence.
 
-**Key parameters (as used in DVC):**
+**Key parameters (as used in the pipeline):**
 
 | Parameter | Value | Role |
 |-----------|-------|------|
@@ -177,7 +177,7 @@ using the trained cat/ord VAE decoder.
 | Categorical | argmax over logits (most probable class) | multinomial draw from softmax |
 | Ordinal | expected value: `E[class] = Σ prob_i × i`, rounded | multinomial draw from softmax |
 
-Temperature `cat_temp` / `ord_temp` (default `1.0`, set to `1.5` in DVC):
+Temperature `cat_temp` / `ord_temp` (default `1.0`, set to `1.5` in the pipeline):
 - `> 1` flattens the softmax → more diverse outputs
 - `= 1` standard softmax
 - `< 1` sharpens toward the mode
@@ -222,7 +222,7 @@ rate from the real dataset (quantile-threshold method).
 
 ### `diagnose_variance.py`
 
-Diagnostic script — not part of the DVC pipeline.
+Diagnostic script — not part of the main pipeline.
 
 At each recorded timestep during the reverse chain, measures:
 - `std(z_t)` — current state variance
@@ -243,7 +243,7 @@ PYTHONPATH=. python scripts/diffusion/diagnose_variance.py
 
 ### `sample_from_prior.py`
 
-Baseline script — not part of the DVC pipeline.
+Baseline script — not part of the main pipeline.
 
 Generates synthetic data by sampling latents directly from `N(0, I)` (the VAE prior),
 then decoding with the same VAE decoders used by the diffusion pipeline.
@@ -267,7 +267,7 @@ PYTHONPATH=. python scripts/diffusion/sample_from_prior.py \
 
 Utility script. Reads a VAE metrics CSV (`AllSZ_run_metrics.csv`) and returns the
 path to the checkpoint of the run with the lowest composite score.
-Used internally by other scripts — not called directly from DVC.
+Used internally by other scripts — not called directly by the pipeline.
 
 ---
 
@@ -294,7 +294,7 @@ output_guided = output_uncond + cfg_scale × (output_cond − output_uncond)
 ```
 
 `cfg_scale=1.0` → pure unconditional sampling.
-`cfg_scale=1.5` → mild conditioning (as used in DVC).
+`cfg_scale=1.5` → mild conditioning (as used in the pipeline).
 
 ### Temperature decoding
 

@@ -22,7 +22,7 @@ scripts/joint_pipeline/
 
 ---
 
-## Execution order (DVC pipeline)
+## Execution order
 
 ```
 vae_cat_train  +  vae_continue_train
@@ -89,7 +89,7 @@ Trains the `LatentFusion` module.
    - best checkpoint saved across all epochs
 5. Save `fusion_checkpoint.pth` and `fusion_config.json`.
 
-**Hyperparameters (as used in DVC):**
+**Hyperparameters (as used in the pipeline):**
 
 | Parameter | Value | Role |
 |-----------|-------|------|

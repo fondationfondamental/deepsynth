@@ -1,5 +1,0 @@
-name: synthdata
-channels:
-  - conda-forge
-dependencies: []
-prefix: /Users/leahcamarcat/miniforge3/envs/synthdata

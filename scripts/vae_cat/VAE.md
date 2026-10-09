@@ -312,6 +312,6 @@ Read `AllSZ_run_metrics.csv` and return the index of the run with the lowest sco
 
 **Push on 31/03** : 
 - ✅ VAE functional for categorical and ordinal variables
-- ✅ DVC pipeline complete
+- ✅ Pipeline complete
 - ❌ VAE not functional for continuous variables
 - ❌ Diffusion algorithm not functional (missing values problem for continuous variables)

@@ -30,7 +30,7 @@ scripts/vae_continue/
 
 ---
 
-## Execution order (DVC pipeline)
+## Execution order
 
 ```
 phased_search        (find best hyperparameters)

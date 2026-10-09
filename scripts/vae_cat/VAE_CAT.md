@@ -26,7 +26,7 @@ scripts/vae_cat/
 
 ---
 
-## Execution order (DVC pipeline)
+## Execution order
 
 ```
 phased_search        (find best hyperparameters)

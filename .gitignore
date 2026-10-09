@@ -83,10 +83,11 @@ _data/**
 .venv/
 .venv/**    
 env/
-.dvc/
 env/
 
 logs/
 exp_lou/
 exp_gaspard/
 tstr_trtr_log.txt
+
+install_log.txt

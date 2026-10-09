@@ -517,7 +517,7 @@ def parse_args():
     """Parse CLI arguments for the fusion training script.
 
     Returns:
-        argparse.Namespace: Parsed arguments with defaults matching the DVC pipeline.
+        argparse.Namespace: Parsed arguments with defaults matching the pipeline.
     """
     parser = argparse.ArgumentParser(description="Train LatentFusion MLP")
     parser.add_argument("--cat_latents",  default="exp/joint_latents/latents_cat.npy")

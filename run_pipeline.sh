@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # ==============================================================================
 # run_pipeline.sh
-# Runs every stage from dvc.yaml sequentially, in dependency order.
-# Equivalent to `dvc repro`, but as a plain shell script (no DVC required).
+# Runs every pipeline stage sequentially, in dependency order.
 #
 # To run this on a different data folder: change RUN_NAME below and, if the
 # raw data lives somewhere else, DATA_DIR. Nothing else in this file needs

@@ -20,11 +20,19 @@ export PYTHONPATH=.
 
 ## Run
 
+Nothing is hardcoded; every setting is required:
+
 ```bash
-bash run_pipeline.sh
+bash run_pipeline.sh --run-name lou --input-csv path/to/data.csv --z-dim 64 --target-kld 2.0
 ```
 
-Set `RUN_NAME`, `Z_DIM`, `TARGET_KLD` at the top of the script. Outputs go to `exp_<RUN_NAME>/`, logs to `logs/`.
+OR -> put the settings in a file (copy `run.config.example` to `run.config`, which git ignores) and run:
+
+```bash
+bash run_pipeline.sh --config run.config      # flags override the file
+```
+
+Missing or invalid settings stop the script with an error message. `--help` lists everything. Outputs go to `exp_<run-name>/`, logs to `logs/`.
 
 ## Pipeline stages (in order)
 
@@ -61,7 +69,7 @@ You give it **one raw merged CSV** (not preprocessed). The first stage, `prepare
 - Time (`heure`): sin/cos.
 - Outputs: processed CSV, a JSON legend (code -> original value), the fitted quantile transformers.
 
-The data is not in the repo. `prepare_processed` currently reads a hardcoded `data/Data_schizo/data_SZ_modif.csv` and ignores `DATA_DIR`. You need that file from the authors.
+The data is not in the repo. Pass your file with `--input-csv`.
 
 ## Libraries
 

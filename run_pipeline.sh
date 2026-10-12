@@ -3,50 +3,126 @@
 # run_pipeline.sh
 # Runs every pipeline stage sequentially, in dependency order.
 #
-# To run this on a different data folder: change RUN_NAME below and, if the
-# raw data lives somewhere else, DATA_DIR. Nothing else in this file needs
-# to change — every intermediate and output path is derived from RUN_NAME.
+# Nothing is hardcoded: pass the settings as flags and/or in a config file.
+#
+#   bash run_pipeline.sh --run-name lou --input-csv data/Data_lou/data.csv \
+#                        --z-dim 64 --target-kld 2.0
+#   bash run_pipeline.sh --config run.config
+#
+# Run `bash run_pipeline.sh --help` for details.
 # ==============================================================================
 
 set -euo pipefail  # stop on first error, undefined var, or failed pipe
 
 export PYTHONPATH=.
 
-# ==============================================================================
-# CONFIGURATION — the only section you should need to edit between runs
-# ==============================================================================
-# RUN_NAME="schizo"                       # <-- change this per dataset/run
-# DATA_DIR="data/Data_${RUN_NAME}"         # raw input folder for this run
+usage () {
+    cat <<'USAGE'
+Usage:
+  bash run_pipeline.sh --run-name NAME --input-csv FILE --z-dim N --target-kld X
+  bash run_pipeline.sh --config FILE [any flag below to override the config]
 
-# PROCESSED_CSV="data/SZ_processed_${RUN_NAME}.csv"
-# PROCESSED_META="data/SZ_processed_metadata_${RUN_NAME}.json"
-# PROCESSED_QT="data/SZ_processed_quantile_transformers_${RUN_NAME}.pkl"
-# EXP_DIR="exp_${RUN_NAME}"                # every intermediate/output file lives here
-# Z_DIM=256                                # latent dimension for VAE
-# TARGET_KLD=4.0      
-# -------------------------------------------------
-# RUN_NAME="gaspard"                       # <-- change this per dataset/run
-# DATA_DIR="data/Data_${RUN_NAME}"         # raw input folder for this run
+Required settings (no defaults):
+  --run-name NAME     Name of this run. Outputs go to exp_NAME/, processed data
+                      to data/BP_processed_NAME.csv. Letters, digits, _ and - only.
+  --input-csv FILE    Raw merged CSV (row 0 = names, row 1 = types, then patients).
+  --z-dim N           Latent dimension of the VAEs (positive integer).
+  --target-kld X      Target KLD of the VAEs (positive number).
 
-# PROCESSED_CSV="data/BP_processed_${RUN_NAME}.csv"
-# PROCESSED_META="data/BP_processed_metadata_${RUN_NAME}.json"
-# PROCESSED_QT="data/BP_processed_quantile_transformers_${RUN_NAME}.pkl"
+Options:
+  --config FILE       File with lines KEY=VALUE using the keys RUN_NAME,
+                      INPUT_CSV, Z_DIM, TARGET_KLD. See run.config.example.
+                      Flags override values from the config file.
+  -h, --help          Show this help.
+USAGE
+}
 
-# EXP_DIR="exp_${RUN_NAME}"                # every intermediate/output file lives here
-# Z_DIM=256                                # latent dimension for VAE
-# TARGET_KLD=4.0                           # target KLD for VAE
-# -------------------------------------------------
-RUN_NAME="lou"                       # <-- change this per dataset/run
-DATA_DIR="data/Data_${RUN_NAME}"         # raw input folder for this run
+die () {
+    echo "ERROR: $*" >&2
+    echo "Run 'bash run_pipeline.sh --help' for usage." >&2
+    exit 2
+}
 
+# ------------------------------------------------------------------------------
+# Settings: filled from --config and/or flags, validated below
+# ------------------------------------------------------------------------------
+RUN_NAME=""
+INPUT_CSV=""
+Z_DIM=""
+TARGET_KLD=""
+CONFIG=""
+CLI_RUN_NAME=""
+CLI_INPUT_CSV=""
+CLI_Z_DIM=""
+CLI_TARGET_KLD=""
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        -h|--help)
+            usage; exit 0 ;;
+        --run-name|--input-csv|--z-dim|--target-kld|--config)
+            [ $# -ge 2 ] || die "$1 needs a value."
+            case "$1" in
+                --run-name)   CLI_RUN_NAME="$2" ;;
+                --input-csv)  CLI_INPUT_CSV="$2" ;;
+                --z-dim)      CLI_Z_DIM="$2" ;;
+                --target-kld) CLI_TARGET_KLD="$2" ;;
+                --config)     CONFIG="$2" ;;
+            esac
+            shift 2 ;;
+        *)
+            die "Unknown argument: $1" ;;
+    esac
+done
+
+# Config file first, then flags override it.
+if [ -n "$CONFIG" ]; then
+    [ -f "$CONFIG" ] || die "Config file not found: $CONFIG"
+    while IFS= read -r line || [ -n "$line" ]; do
+        line="${line%%#*}"                                            # drop comments
+        line="$(printf '%s' "$line" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
+        [ -z "$line" ] && continue
+        case "$line" in *=*) ;; *) die "$CONFIG: invalid line (expected KEY=VALUE): $line" ;; esac
+        key="$(printf '%s' "${line%%=*}" | sed 's/[[:space:]]*$//')"
+        val="$(printf '%s' "${line#*=}" | sed 's/^[[:space:]]*//;s/^["'\'']//;s/["'\'']$//')"
+        case "$key" in
+            RUN_NAME|INPUT_CSV|Z_DIM|TARGET_KLD) printf -v "$key" '%s' "$val" ;;
+            *) die "$CONFIG: unknown key '$key' (allowed: RUN_NAME, INPUT_CSV, Z_DIM, TARGET_KLD)" ;;
+        esac
+    done < "$CONFIG"
+fi
+[ -n "$CLI_RUN_NAME" ]   && RUN_NAME="$CLI_RUN_NAME"
+[ -n "$CLI_INPUT_CSV" ]  && INPUT_CSV="$CLI_INPUT_CSV"
+[ -n "$CLI_Z_DIM" ]      && Z_DIM="$CLI_Z_DIM"
+[ -n "$CLI_TARGET_KLD" ] && TARGET_KLD="$CLI_TARGET_KLD"
+
+# Validation: report everything that is missing at once.
+missing=""
+[ -n "$RUN_NAME" ]   || missing="$missing --run-name"
+[ -n "$INPUT_CSV" ]  || missing="$missing --input-csv"
+[ -n "$Z_DIM" ]      || missing="$missing --z-dim"
+[ -n "$TARGET_KLD" ] || missing="$missing --target-kld"
+[ -z "$missing" ] || die "Missing required setting(s):$missing"
+
+printf '%s' "$RUN_NAME" | grep -Eq '^[A-Za-z0-9_-]+$' \
+    || die "--run-name '$RUN_NAME' is invalid: use only letters, digits, _ and -."
+[ -f "$INPUT_CSV" ] \
+    || die "--input-csv: file not found: $INPUT_CSV"
+printf '%s' "$Z_DIM" | grep -Eq '^[1-9][0-9]*$' \
+    || die "--z-dim '$Z_DIM' is invalid: expected a positive integer (e.g. 64)."
+printf '%s' "$TARGET_KLD" | grep -Eq '^[0-9]+(\.[0-9]+)?$' \
+    || die "--target-kld '$TARGET_KLD' is invalid: expected a number (e.g. 2.0)."
+
+# Everything below is derived from the settings above.
 PROCESSED_CSV="data/BP_processed_${RUN_NAME}.csv"
 PROCESSED_META="data/BP_processed_metadata_${RUN_NAME}.json"
 PROCESSED_QT="data/BP_processed_quantile_transformers_${RUN_NAME}.pkl"
-
 EXP_DIR="exp_${RUN_NAME}"                # every intermediate/output file lives here
-Z_DIM=64                                # latent dimension for VAE
-TARGET_KLD=2.0                           # target KLD for VAE
-# ==============================================================================
+
+echo "Run name   : ${RUN_NAME}"
+echo "Input CSV  : ${INPUT_CSV}"
+echo "Z_DIM      : ${Z_DIM}"
+echo "TARGET_KLD : ${TARGET_KLD}"
 
 LOG_DIR="logs/pipeline_${RUN_NAME}_$(date +%Y%m%d_%H%M%S)"
 mkdir -p "$LOG_DIR"
@@ -90,11 +166,10 @@ run_stage () {
 # ------------------------------------------------------------------------------
 run_stage "prepare_processed" \
     python scripts/preprocessing/build_dataset_single_csv.py \
-        --input_csv "data/Data_schizo/data_SZ_modif.csv" \
+        --input_csv "${INPUT_CSV}" \
         --output_csv "${PROCESSED_CSV}" \
         --output_meta "${PROCESSED_META}" \
         --output_qt "${PROCESSED_QT}"
-        #--data_dir "${DATA_DIR}" \
 
 # ------------------------------------------------------------------------------
 # 1. VAE cat/ord
@@ -223,9 +298,9 @@ run_stage "reconstruct_joint_latents" \
         --cat_model_dir "${EXP_DIR}/vae_cat/trained_model" \
         --cont_model_dir "${EXP_DIR}/vae_continue/trained_model"
 
-------------------------------------------------------------------------------
-4. Diffusion
-------------------------------------------------------------------------------
+# ------------------------------------------------------------------------------
+# 4. Diffusion
+# ------------------------------------------------------------------------------
 run_stage "prepare_conditions" \
     python scripts/diffusion/prepare_conditions_fixed.py \
         --processed_csv "${PROCESSED_CSV}" \

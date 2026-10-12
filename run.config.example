@@ -1,0 +1,12 @@
+# Copy to run.config (git-ignored), fill in, then run:  bash run_pipeline.sh --config run.config
+# Flags given on the command line override these values.
+
+RUN_NAME=
+INPUT_CSV=
+Z_DIM=
+TARGET_KLD=
+
+# Values used in earlier runs (for reference):
+#   lou      Z_DIM=64   TARGET_KLD=2.0
+#   gaspard  Z_DIM=256  TARGET_KLD=4.0
+#   schizo   Z_DIM=256  TARGET_KLD=4.0

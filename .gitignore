@@ -11,8 +11,8 @@ install_log.txt
 # Personal run settings (copy run.config.example to run.config)
 *.config
 
-# Run outputs: exp_<run-name>/ is created by run_pipeline.sh
-exp_*/
+# Run outputs: experiments/<date>_<run-name>/ is created by run_pipeline.sh
+experiments/
 logs/
 tstr_trtr_log.txt
 exp/vae*/latents/

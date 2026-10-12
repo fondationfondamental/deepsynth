@@ -32,7 +32,7 @@ OR -> put the settings in a file (copy `run.config.example` to `run.config`, whi
 bash run_pipeline.sh --config run.config      # flags override the file
 ```
 
-Missing or invalid settings stop the script with an error message. `--help` lists everything. Outputs go to `exp_<run-name>/`, logs to `logs/`.
+Missing or invalid settings stop the script with an error message. `--help` lists everything. Outputs go to `experiments/<YYYY-MM-DD>_<run-name>/` (a `_2`, `_3`... suffix is added if that folder already exists), logs to `logs/`.
 
 ## Pipeline stages (in order)
 

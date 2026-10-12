@@ -23,7 +23,7 @@ Usage:
   bash run_pipeline.sh --config FILE [any flag below to override the config]
 
 Required settings (no defaults):
-  --run-name NAME     Name of this run. Outputs go to exp_NAME/, processed data
+  --run-name NAME     Name of this run. Outputs go to experiments/DATE_NAME/, processed data
                       to data/BP_processed_NAME.csv. Letters, digits, _ and - only.
   --input-csv FILE    Raw merged CSV (row 0 = names, row 1 = types, then patients).
   --z-dim N           Latent dimension of the VAEs (positive integer).
@@ -117,12 +117,20 @@ printf '%s' "$TARGET_KLD" | grep -Eq '^[0-9]+(\.[0-9]+)?$' \
 PROCESSED_CSV="data/BP_processed_${RUN_NAME}.csv"
 PROCESSED_META="data/BP_processed_metadata_${RUN_NAME}.json"
 PROCESSED_QT="data/BP_processed_quantile_transformers_${RUN_NAME}.pkl"
-EXP_DIR="exp_${RUN_NAME}"                # every intermediate/output file lives here
+# Every intermediate/output file lives in experiments/<date>_<run-name>/
+# (a numeric suffix is added if that folder already exists, so runs never mix).
+EXP_DIR="experiments/$(date +%Y-%m-%d)_${RUN_NAME}"
+suffix=2
+while [ -e "$EXP_DIR" ]; do
+    EXP_DIR="experiments/$(date +%Y-%m-%d)_${RUN_NAME}_${suffix}"
+    suffix=$((suffix + 1))
+done
 
 echo "Run name   : ${RUN_NAME}"
 echo "Input CSV  : ${INPUT_CSV}"
 echo "Z_DIM      : ${Z_DIM}"
 echo "TARGET_KLD : ${TARGET_KLD}"
+echo "Experiment : ${EXP_DIR}/"
 
 LOG_DIR="logs/pipeline_${RUN_NAME}_$(date +%Y%m%d_%H%M%S)"
 mkdir -p "$LOG_DIR"

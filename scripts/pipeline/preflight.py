@@ -1,14 +1,24 @@
 """scripts/pipeline/preflight.py
 
 Checks run before any stage, so a mistake fails in seconds instead of after
-hours of training. Only the first rows of each input file are read (names row
-and type row): no patient data is loaded or printed.
+hours of training. Nothing is executed and no patient data is loaded or printed.
 
-Returns two lists, (errors, warnings). Errors stop the run.
+Two groups of checks, each returning (errors, warnings). Errors stop the run.
+
+  1. preflight(cfg)       the input files against the config (names row, type
+                          row, patient id, visit table, conditioning columns).
+  2. check_stages(stages) the stage scripts against the arguments the pipeline
+                          gives them: the script exists, every argument given
+                          exists in the script, every required argument is
+                          given, and which path defaults the script would fall
+                          back to because the pipeline does not give them.
 """
 
+import ast
 import csv
 import os
+from collections import namedtuple
+from pathlib import Path
 
 VALID_TYPES = {"cat", "ord", "continue", "heure"}   # type labels of the input format
 HEADER_SCAN_ROWS = 20                               # rows searched for the names row
@@ -139,3 +149,120 @@ def preflight(cfg):
     else:
         _check_tables(cfg, errors, warnings)
     return errors, warnings
+
+
+# ---------------------------------------------------------------------------
+# 2. Stage scripts against the arguments the pipeline gives them
+# ---------------------------------------------------------------------------
+
+PATH_SUFFIXES = (".csv", ".json", ".npy", ".npz", ".pth", ".pt", ".pkl", ".toml", ".txt", ".yaml")
+_UNREADABLE = object()      # a default that is not a plain literal
+
+
+def _literal(node):
+    try:
+        return ast.literal_eval(node)
+    except (ValueError, SyntaxError):
+        return _UNREADABLE
+
+
+def read_script_arguments(script):
+    """Read how a script defines its command-line arguments, without running it.
+
+    Returns (options, used, dynamic):
+      options : {"--name": {"required": bool, "default": value, "action": str|None}}
+      used    : names of every attribute the script reads (args.<name>, ...)
+      dynamic : True if some argument is defined in a way that cannot be read
+                statically (so "unknown argument" cannot be decided).
+    """
+    tree = ast.parse(Path(script).read_text(encoding="utf-8"))
+    options, dynamic = {}, False
+    definition_nodes = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "add_argument":
+            definition_nodes.add(id(node))
+            names = [a.value for a in node.args if isinstance(a, ast.Constant) and isinstance(a.value, str)]
+            if not node.args or len(names) != len(node.args):
+                dynamic = True
+                continue
+            flags = [n for n in names if n.startswith("-")]
+            if not flags:
+                continue                       # positional argument
+            kw = {k.arg: k.value for k in node.keywords}
+            info = {
+                "required": _literal(kw["required"]) is True if "required" in kw else False,
+                "default": _literal(kw["default"]) if "default" in kw else None,
+                "action": _literal(kw["action"]) if "action" in kw else None,
+                "dest": _literal(kw["dest"]) if "dest" in kw else None,
+                "help": _literal(kw["help"]) if "help" in kw else None,
+            }
+            for flag in flags:
+                options[flag] = info
+    used = {n.attr for n in ast.walk(tree) if isinstance(n, ast.Attribute)}
+    return options, used, dynamic
+
+
+def _resolve(flag, options):
+    """argparse accepts an unambiguous prefix of a long option: return (option, abbreviated?)."""
+    if flag in options:
+        return flag, False
+    matches = [o for o in options if o.startswith("--") and o.startswith(flag)]
+    return (matches[0], True) if len(matches) == 1 else (None, len(matches) > 1)
+
+
+# fallbacks: (stage, option, default path, exists in the repo?, help text of the argument)
+# for every path default a script would use because the pipeline does not give that argument.
+StageReport = namedtuple("StageReport", "n_scripts errors warnings notes fallbacks")
+
+
+def check_stages(stages, root="."):
+    """Check every stage script against the arguments the pipeline gives it."""
+    errors, warnings, notes, fallbacks = [], [], [], []
+    scripts_found = set()
+    for stage in stages:
+        script = Path(root) / stage.script
+        if not script.is_file():
+            errors.append(f"{stage.name}: script not found: {stage.script}")
+            continue
+        scripts_found.add(stage.script)
+        options, used, dynamic = read_script_arguments(script)
+        if not options:
+            warnings.append(f"{stage.name}: could not read the arguments of {stage.script}")
+            continue
+
+        # -- the arguments the pipeline gives
+        given = set()
+        for token in stage.args:
+            if not token.startswith("--"):
+                continue
+            option, info = _resolve(token, options)
+            if option is None:
+                if dynamic:
+                    continue
+                reason = "ambiguous abbreviation" if info else "unknown argument"
+                errors.append(f"{stage.name}: {reason} {token} (not defined in {stage.script})")
+            else:
+                given.add(option)
+                if info:
+                    notes.append(f"{stage.name}: {token} is an abbreviation of {option}")
+
+        # -- required arguments that are missing
+        for flag, info in options.items():
+            if flag.startswith("--") and info["required"] and flag not in given:
+                errors.append(f"{stage.name}: required argument {flag} is not given")
+
+        # -- path defaults the script would silently fall back to
+        shown = set()
+        for flag, info in sorted(options.items()):
+            default = info["default"]
+            if (not flag.startswith("--") or flag in given or id(info) in shown
+                    or not isinstance(default, str) or any(c.isspace() for c in default)
+                    or not ("/" in default or default.lower().endswith(PATH_SUFFIXES))):
+                continue
+            dest = info["dest"] or flag.lstrip("-").replace("-", "_")
+            if dest not in used:
+                continue                        # the script never reads it
+            shown.add(id(info))
+            help_text = info["help"] if isinstance(info["help"], str) else ""
+            fallbacks.append((stage.name, flag, default, (Path(root) / default).exists(), " ".join(help_text.split())))
+    return StageReport(len(scripts_found), errors, warnings, notes, fallbacks)

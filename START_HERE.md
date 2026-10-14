@@ -27,7 +27,7 @@ python run_pipeline.py --config my_run.config.yaml
 Copy `run.config.example.yaml` to `my_run.config.yaml` (git ignores `*.config.yaml`) and fill it in. It is a YAML file with sections (`run`, `input`, `preprocessing`, `conditioning`, `vae`, `fusion`, `diffusion`, `decoding`). **Every key is required** (no defaults), so the config is a complete record of the run. `vae.continuous_search` lists the candidate values the continuous VAE's grid search tries (several values = searched, one value = fixed), and `vae.continuous_start` gives the single starting value of each setting, used only if a search phase is skipped; `vae.z_dim` and `vae.target_kld` apply to the categorical VAE.
 
 - Override a value: `--set vae.z_dim=128`
-- Check without running: `--dry-run` validates the config, checks the input files (names row, type row, conditioning columns) and prints the 18 commands.
+- Check without running: `--dry-run` executes nothing and verifies: the config (every key present and valid), the input files (names row, type row, patient id, visit table, conditioning columns), the 14 stage scripts (they exist, every argument the pipeline gives them exists, every required argument is given), and which arguments a script would fill with a default path because the pipeline does not give them (a hidden dependency on files outside the run). It then shows the 18 stages with what each does. Errors stop a real run too; add `--commands` to also print the full command of every stage.
 
 Everything one run produces lives in `experiments/<YYYY-MM-DD>_<run-name>/` (a `_2`, `_3`... suffix is added if it exists): `config.yaml` (the settings used), `logs/`, `processed/`, and one folder per stage.
 

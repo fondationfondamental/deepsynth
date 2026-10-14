@@ -10,6 +10,7 @@ import datetime
 import os
 import platform
 import shlex
+import textwrap
 import subprocess
 import sys
 import time
@@ -18,7 +19,7 @@ from pathlib import Path
 import yaml
 
 from scripts.pipeline.config import ConfigError, load_config
-from scripts.pipeline.preflight import preflight
+from scripts.pipeline.preflight import check_stages, preflight
 from scripts.pipeline.stages import RUN_SUBDIRS, build_stages
 
 EXPERIMENTS_ROOT = "experiments"
@@ -34,8 +35,13 @@ def parse_args(argv=None):
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", dest="overrides",
                    help="override a setting, e.g. --set vae.z_dim=128 (repeatable)")
     p.add_argument("--dry-run", action="store_true",
-                   help="check the config and the input, print every command, run nothing")
-    return p.parse_args(argv)
+                   help="check the config and the input, show what would run, execute nothing")
+    p.add_argument("--commands", action="store_true",
+                   help="with --dry-run: also print the full command of every stage")
+    args = p.parse_args(argv)
+    if args.commands and not args.dry_run:
+        p.error("--commands only makes sense together with --dry-run")
+    return args
 
 
 def new_experiment_dir(run_name):
@@ -46,6 +52,86 @@ def new_experiment_dir(run_name):
         exp = Path(EXPERIMENTS_ROOT) / f"{base}_{n}"
         n += 1
     return exp
+
+
+def describe_run(cfg, exp, n_warnings):
+    """The settings of the run in a few readable lines."""
+    inp = cfg.input
+    if inp.mode == "single":
+        source = f"single CSV  {inp.csv}"
+    else:
+        visit = ("no visit filter" if inp.visit is None
+                 else f"visit kept: {inp.visit.column} == {inp.visit.value}, listed in {inp.visit.table}")
+        source = f"folder of tables  {inp.dir}  ({visit})"
+    rows = [
+        ("Run", f"{cfg.run.name}  ->  {exp}/"),
+        ("Input", f"{source}  (patient id: {inp.patient_id_prefix}*)"),
+        ("Check", f"input OK, {n_warnings} warning{'s' if n_warnings != 1 else ''}"),
+        ("Conditioning", ", ".join(cfg.conditioning.columns)),
+        ("Settings", f"categorical VAE z_dim {cfg.vae.z_dim}, target_kld {cfg.vae.target_kld} | "
+                     f"VAE run used: {cfg.vae.run_to_use}"),
+        ("", f"fusion {cfg.fusion.epochs} epochs, lr {cfg.fusion.lr} | "
+             f"diffusion {cfg.diffusion.num_samples} samples, cfg_scale {cfg.diffusion.cfg_scale}"),
+    ]
+    return "\n".join(f"{label:<13}: {text}" if label else f"{'':<13}  {text}" for label, text in rows)
+
+
+def describe_verification(cfg, input_errors, input_warnings, plan, stages):
+    """The checks, one line each (OK / WARN / ERROR), with the details under them."""
+    lines = ["Verification", "  OK     config      every key is present and valid"]
+    if input_errors:
+        lines.append(f"  ERROR  input       {len(input_errors)} problem(s):")
+        lines += [f"           - {e}" for e in input_errors]
+    else:
+        lines.append(f"  OK     input       files match the config ({len(input_warnings)} warning(s))")
+        lines += [f"           - warning: {w}" for w in input_warnings]
+    if plan.errors:
+        lines.append(f"  ERROR  stages      {len(plan.errors)} problem(s):")
+        lines += [f"           - {e}" for e in plan.errors]
+    else:
+        lines.append(f"  OK     stages      {plan.n_scripts} scripts found, every argument given exists, "
+                     "every required argument is given")
+    if plan.fallbacks:
+        lines.append(f"  WARN   defaults    {len(plan.fallbacks)} arguments are not given and fall back to a "
+                     "default path (explained below)")
+    else:
+        lines.append("  OK     defaults    no argument falls back to a default path")
+    for note in plan.notes:
+        lines.append(f"  note   {note}")
+    if plan.fallbacks:
+        index = {st.name: i for i, st in enumerate(stages)}
+        old_file = [f for f in plan.fallbacks if f[3]]
+        lines += ["", "Hidden dependencies: arguments the pipeline does not give",
+                  "  A reproducible run must depend only on its input data and its config. Below, a script",
+                  "  has its own built-in path for an argument the pipeline does not give. If the script reads",
+                  "  that path, the run silently depends on a file that is not part of the run.",
+                  f"  {len(plan.fallbacks)} found, {len(old_file)} of them point to a file that EXISTS in the repo "
+                  "(it would be read without any error).", ""]
+        last = None
+        for stage, flag, default, exists, help_text in plan.fallbacks:
+            if stage != last:
+                lines.append(f"  Stage {index[stage]}: {stage}")
+                last = stage
+            lines.append(f"    {flag}")
+            if help_text:
+                lines += textwrap.wrap(f"what it is : {help_text}", width=96,
+                                       initial_indent="        ", subsequent_indent="                    ")
+            lines.append(f"        built-in   : {default}")
+            if exists:
+                lines.append("        consequence: RISK. This file exists in the repo, so an OLD file would be read "
+                             "instead of this run's.")
+            else:
+                lines.append("        consequence: this file does not exist here. If the script reads it, it fails "
+                             "or silently falls back to something else.")
+    return "\n".join(lines)
+
+
+def describe_stages(stages):
+    """One line per stage: number, name, what it does."""
+    width = max(len(s.name) for s in stages)
+    lines = [f"{'#':>2}  {'Stage':<{width}}  What it does"]
+    lines += [f"{i:>2}  {s.name:<{width}}  {s.purpose}" for i, s in enumerate(stages)]
+    return "\n".join(lines)
 
 
 def _git(*args):
@@ -111,24 +197,38 @@ def main(argv=None):
             print(f"  - {problem}", file=sys.stderr)
         sys.exit(2)
 
-    errors, warnings = preflight(cfg)
-    for w in warnings:
-        print(f"WARNING: {w}")
-    if errors:
-        print(f"ERROR: the input does not match the config ({len(errors)} problem{'s' if len(errors) > 1 else ''}):", file=sys.stderr)
-        for problem in errors:
-            print(f"  - {problem}", file=sys.stderr)
-        sys.exit(2)
-
+    input_errors, input_warnings = preflight(cfg)
     exp = new_experiment_dir(cfg.run.name)
     stages = build_stages(cfg, exp)
+    plan = check_stages(stages)
 
     if args.dry_run:
-        print(f"Experiment folder (would be created): {exp}/")
-        for s in stages:
-            print(f"\n[{s.name}]\n  {shlex.join(['python', s.script, *s.args])}")
-        print(f"\n{len(stages)} stages. Dry run: nothing was executed.")
+        print(describe_run(cfg, exp, len(input_warnings)))
+        print(f"\n{describe_verification(cfg, input_errors, input_warnings, plan, stages)}")
+        print(f"\n{describe_stages(stages)}")
+        if args.commands:
+            for s in stages:
+                print(f"\n[{s.name}]\n  {shlex.join(['python', s.script, *s.args])}")
+        else:
+            print("\nFull commands: add --commands")
+        failed = bool(input_errors or plan.errors)
+        print(f"\n{len(stages)} stages. Dry run: nothing was executed, no folder was created."
+              + (" The checks above FAILED: a real run would stop." if failed else ""))
+        if failed:
+            sys.exit(2)
         return
+
+    for w in input_warnings:
+        print(f"WARNING: {w}")
+    if input_errors or plan.errors:
+        problems = input_errors + plan.errors
+        print(f"ERROR: the run cannot start ({len(problems)} problem{'s' if len(problems) > 1 else ''}):", file=sys.stderr)
+        for problem in problems:
+            print(f"  - {problem}", file=sys.stderr)
+        sys.exit(2)
+    if plan.fallbacks:
+        print(f"WARNING: {len(plan.fallbacks)} script arguments fall back to a default path "
+              "(see: python run_pipeline.py --config ... --dry-run)")
 
     for sub in RUN_SUBDIRS:
         (exp / sub).mkdir(parents=True, exist_ok=True)

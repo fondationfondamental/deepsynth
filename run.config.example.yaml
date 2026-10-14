@@ -1,12 +1,97 @@
-# Copy to run.config (git-ignored), fill in, then run:  bash run_pipeline.sh --config run.config
-# Flags given on the command line override these values.
+# Run configuration. Copy this file to my_run.config.yaml (git-ignored), fill in the
+# empty values, then run:
+#
+#     python run_pipeline.py --config my_run.config.yaml
+#
+# Every key is required (there are no defaults), so a config is a complete record
+# of a run: it is copied into the experiment folder. Any value can be overridden
+# on the command line, e.g.  --set vae.z_dim=128
 
-RUN_NAME=
-INPUT_CSV=
-Z_DIM=
-TARGET_KLD=
+run:
+  name:                       # letters, digits, _ and - (used in the experiment folder name)
 
-# Values used in earlier runs (for reference):
-#   lou      Z_DIM=64   TARGET_KLD=2.0
-#   gaspard  Z_DIM=256  TARGET_KLD=4.0
-#   schizo   Z_DIM=256  TARGET_KLD=4.0
+# ---- Input data -------------------------------------------------------------
+# Every CSV: row 1 = column names, row 2 = types (cat, ord, continue, heure),
+# then the patients. Columns without a type are ignored.
+input:
+  mode:                       # single = one merged CSV | tables = a folder of per-table CSVs
+  patient_id_prefix:          # name prefix of the patient-id column, e.g. usubjid
+  csv:                        # [single] path of the merged CSV (one row per patient)
+  dir:                        # [tables] folder with the per-table CSVs
+  visit:                      # [tables] keep one visit per patient (replace this section by
+                              #   "visit: null" if the tables already have one row per patient)
+    table:                    #   file of dir that lists the visits, e.g. bp_visites.csv
+    column:                   #   its column that identifies the visit to keep, e.g. id_visit
+    value:                    #   value of that column to keep, e.g. 2
+    key_prefix:               #   name prefix of the visit-key column in the tables, e.g. visitnum
+
+preprocessing:
+  max_missing: 0.95           # drop columns with more than this share of missing values
+  max_dominance: 0.98         # drop cat/ord columns where one value exceeds this share
+  clip_percentiles: [2, 98]   # continuous columns are clipped to these percentiles
+  quantile_transformer:
+    n_quantiles: 1000
+    seed: 42
+
+# ---- Conditioning -----------------------------------------------------------
+# Columns the diffusion model is conditioned on, and that also feed the cat VAE's
+# auxiliary heads. Each must be a typed column of the input (cat, or ord).
+conditioning:
+  columns: []                 # e.g. [sex, arm]
+
+# ---- Models -----------------------------------------------------------------
+vae:
+  z_dim:                      # latent dimension of the categorical VAE, e.g. 64
+  target_kld:                 # target KLD of the categorical VAE, e.g. 2.0
+  run_to_use: 3               # which of the VAE training runs feeds the next stages
+  search_phases: [phase1, phase2, phase3, phase4]
+  continuous_search:          # continuous VAE: candidate values of its grid search, phase by phase.
+                              # Several values = searched, one value = fixed.
+                              # (z_dim and target_kld above apply to the categorical VAE only.)
+    z_dim: [64, 128, 256]       # phase 1
+    target_kld: [1.5]
+    beta_max: [0.5]             # phase 2
+    Kp: [0.01, 0.05]
+    Ki: [0.001, 0.002]
+    corr_ssim_weight: [0.0, 0.2, 0.4]
+    emb_dim: [3, 4]             # phase 3
+    batch_size: [128, 256]
+    epochs: [60]
+    hidden_dim: [128, 256]      # phase 4
+    nhead: [8, 16]
+  continuous_start:           # continuous VAE: value assumed for each setting ONLY if the phase that
+                              # would choose it is skipped (search_phases). Not used when all phases run.
+                              # These are the values that were typed into the original script.
+    z_dim: 64
+    target_kld: 3.0
+    beta_max: 0.5
+    Kp: 0.05
+    Ki: 0.001
+    corr_ssim_weight: 0.0
+    emb_dim: 4
+    batch_size: 128
+    epochs: 60
+    hidden_dim: 128
+    nhead: 8
+
+fusion:
+  hidden_dim: 128
+  dropout: 0.1
+  epochs: 300
+  batch_size: 256
+  lr: 3e-4
+
+diffusion:
+  search_phases: [phase1, phase3]
+  num_samples: 1000           # number of synthetic patients
+  use_min_snr: true
+  snr_gamma: 5.0
+  correlation_weight: 0.0
+  cfg_scale: 1.5              # classifier-free guidance strength (1.0 = no guidance)
+  gaussian_parametrization: x0   # x0 | eps
+
+decoding:
+  sample_cats: true
+  sample_ords: true
+  cat_temp: 1.5
+  ord_temp: 1.5

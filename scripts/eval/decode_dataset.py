@@ -1,12 +1,12 @@
 """scripts/preprocessing/decode_dataset.py
 
-Inverse of test_dataset.py: turn an encoded dataset (same column layout as
+Inverse of build_dataset.py: turn an encoded dataset (same column layout as
 AllSZ_processed_test3.csv — integer codes for cat/ord, quantile-normalized
 floats for continuous/heure) back into human-readable values. Meant for
 synthetic data produced by a generative model trained on
 AllSZ_processed_test3.csv, so it comes out in the original units/labels.
 
-Requires the two artifacts test_dataset.py saves alongside the encoded CSV:
+Requires the two artifacts build_dataset.py saves alongside the encoded CSV:
   - the metadata JSON (column types + cat/ord code -> label legends)
   - the per-column fitted QuantileTransformers (continuous values are
     data-dependent quantile-normalized, not a simple min-max scale, so
@@ -39,7 +39,7 @@ QUANTILE_PKL = "BP_processed_quantile_transformers.pkl"
 def load_encoded(path, meta):
     """Read an encoded CSV, dropping the metadata/type row if present.
 
-    test_dataset.py's own output carries that row (e.g. df[col].iloc[0] ==
+    build_dataset.py's own output carries that row (e.g. df[col].iloc[0] ==
     "continue"); a generative model's raw output usually won't, so this is
     checked rather than assumed.
     """

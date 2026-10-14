@@ -1,0 +1,242 @@
+"""scripts/pipeline/stages.py
+
+The pipeline itself: the ordered list of stages. Each stage is a name, a script
+and its arguments, all built from the config and the experiment folder. Nothing
+dataset-specific is written here: change a setting in the config, not in this file.
+
+Layout of one experiment folder (everything a run produces lives in it):
+
+    experiments/<date>_<run-name>/
+        config.yaml          the settings used (written by the runner)
+        logs/                one log per stage
+        processed/           processed dataset, legend and quantile transformers
+        vae_cat/  vae_continue/  joint_latents/  joint_latents_nocross/  diffusion/
+"""
+
+import json
+from collections import namedtuple
+from pathlib import Path
+
+Stage = namedtuple("Stage", "name script args")
+
+# Folders created up front in every experiment folder.
+RUN_SUBDIRS = [
+    "logs",
+    "processed",
+    "vae_cat/trained_model",
+    "vae_continue/trained_model",
+    "joint_latents",
+    "joint_latents_nocross",
+    "diffusion/search",
+    "diffusion/run",
+]
+
+
+def _preprocess_args(cfg):
+    """Arguments of scripts/preprocessing/build_dataset.py that come from the config."""
+    inp, pre, qt = cfg.input, cfg.preprocessing, cfg.preprocessing.quantile_transformer
+    args = ["--mode", inp.mode, "--patient_id_prefix", inp.patient_id_prefix]
+    if inp.mode == "single":
+        args += ["--input_csv", inp.csv]
+    else:
+        args += ["--data_dir", inp.dir]
+        if inp.visit is None:
+            args += ["--no_visit_filter"]
+        else:
+            args += ["--visit_table", inp.visit.table, "--visit_column", inp.visit.column,
+                     "--visit_value", inp.visit.value, "--visit_key_prefix", inp.visit.key_prefix]
+    args += ["--max_missing", pre.max_missing, "--max_dominance", pre.max_dominance,
+             "--clip_lower", pre.clip_percentiles[0], "--clip_upper", pre.clip_percentiles[1],
+             "--qt_n_quantiles", qt.n_quantiles, "--qt_seed", qt.seed]
+    return args
+
+
+def build_stages(cfg, exp_dir):
+    """Return the ordered list of stages of one run, as Stage(name, script, [str, ...])."""
+    exp = Path(exp_dir)
+
+    def P(*parts):
+        return str(exp.joinpath(*parts))
+
+    # processed dataset
+    data_csv = P("processed", "dataset.csv")
+    data_meta = P("processed", "metadata.json")
+    data_qt = P("processed", "quantile_transformers.pkl")
+
+    # trained VAEs: the run selected in the config
+    run = cfg.vae.run_to_use
+    ckpt_cat = P("vae_cat", "trained_model", f"vae_run{run}_vae.pth")
+    ckpt_cont = P("vae_continue", "trained_model", f"vae_run{run}_vae.pth")
+    cat_metrics = P("vae_cat", "BP_run_metrics.csv")
+    cont_metrics = P("vae_continue", "BP_run_metrics.csv")
+    cat_model_dir = P("vae_cat", "trained_model")
+    cont_model_dir = P("vae_continue", "trained_model")
+
+    # joint latents and conditioning
+    cond_npy = P("diffusion", "cond.npy")
+    cond_card = P("diffusion", "cond_cardinalities.json")
+    cond_cols = list(cfg.conditioning.columns)
+    vae_phases = ",".join(cfg.vae.search_phases)
+    diff, fus, dec = cfg.diffusion, cfg.fusion, cfg.decoding
+
+    stages = [
+        # ---- 0. Preprocessing
+        Stage("prepare_processed", "scripts/preprocessing/build_dataset.py",
+              _preprocess_args(cfg) + ["--output_csv", data_csv, "--output_meta", data_meta, "--output_qt", data_qt]),
+
+        # ---- 1. VAE cat/ord
+        Stage("vae_cat_search", "scripts/vae_cat/phased_search.py", [
+            "--processed_csv", data_csv,
+            "--phases", vae_phases,
+            "--results_csv", P("vae_cat", "phased_search_results.csv"),
+            "--best_config", P("vae_cat", "best_vae_config.json"),
+            "--z_dim", cfg.vae.z_dim,
+            "--target_kld", cfg.vae.target_kld]),
+        Stage("vae_cat_train", "scripts/vae_cat/run_training.py", [
+            "--processed_csv", data_csv,
+            "--best_config", P("vae_cat", "best_vae_config.json"),
+            "--results_csv", cat_metrics,
+            "--output_dir", cat_model_dir,
+            "--cond_cols", *cond_cols]),
+        Stage("vae_cat_decode", "scripts/vae_cat/decode_latents_VAE.py", [
+            "--metrics_csv", cat_metrics,
+            "--processed", data_csv,
+            "--output", P("vae_cat", "reconstructed_cat.csv"),
+            "--model_dir", cat_model_dir,
+            "--train_config", P("vae_cat", "trained_model", "train_config.json")]),
+
+        # ---- 2. VAE continue
+        Stage("vae_continue_search", "scripts/vae_continue/phased_search.py", [
+            "--processed_csv", data_csv,
+            "--phases", vae_phases,
+            "--results_csv", P("vae_continue", "phased_search_results.csv"),
+            "--best_config", P("vae_continue", "best_vae_config.json"),
+            "--search_grid", json.dumps(vars(cfg.vae.continuous_search)),
+            "--search_start", json.dumps(
+                {k: float(v) if isinstance(v, str) else v for k, v in vars(cfg.vae.continuous_start).items()})]),
+        Stage("vae_continue_train", "scripts/vae_continue/run_training.py", [
+            "--processed_csv", data_csv,
+            "--best_config", P("vae_continue", "best_vae_config.json"),
+            "--results_csv", cont_metrics,
+            "--output_dir", cont_model_dir]),
+        Stage("vae_continue_decode", "scripts/vae_continue/decode_latents_VAE.py", [
+            "--metrics_csv", cont_metrics,
+            "--processed", data_csv,
+            "--output", P("vae_continue", "reconstructed_cont.csv"),
+            "--model_dir", cont_model_dir]),
+
+        # ---- 3. Joint latents / fusion
+        Stage("copy_latents", "scripts/joint_pipeline/encode_joint_latents.py", [
+            "--data_csv", data_csv,
+            "--vae_cat_metrics", cat_metrics,
+            "--vae_cont_metrics", cont_metrics,
+            "--out_dir", P("joint_latents"),
+            "--no_cross_attention",
+            "--checkpoint_cat", ckpt_cat,
+            "--checkpoint_cont", ckpt_cont]),
+        Stage("train_fusion", "scripts/joint_pipeline/train_fusion.py", [
+            "--cat_latents", P("joint_latents", "latents_cat.npy"),
+            "--cont_latents", P("joint_latents", "latents_cont.npy"),
+            "--output_dir", P("joint_latents"),
+            "--hidden_dim", fus.hidden_dim,
+            "--dropout", fus.dropout,
+            "--epochs", fus.epochs,
+            "--batch_size", fus.batch_size,
+            "--lr", fus.lr,
+            "--vae_cat_metrics", cat_metrics,
+            "--vae_cont_metrics", cont_metrics]),
+
+        # ---- 3b. No-cross-attention baseline (encode + reconstruct)
+        Stage("encode_nocross", "scripts/joint_pipeline/encode_joint_latents.py", [
+            "--data_csv", data_csv,
+            "--vae_cat_metrics", cat_metrics,
+            "--vae_cont_metrics", cont_metrics,
+            "--out_dir", P("joint_latents_nocross"),
+            "--checkpoint_cat", ckpt_cat,
+            "--checkpoint_cont", ckpt_cont,
+            "--no_cross_attention"]),
+        Stage("reconstruct_nocross", "scripts/joint_pipeline/decode_joint_latents.py", [
+            "--latents_joint_path", P("joint_latents_nocross", "latents_joint.npy"),
+            "--joint_config_path", P("joint_latents_nocross", "joint_config.json"),
+            "--vae_cat_metrics", cat_metrics,
+            "--vae_cont_metrics", cont_metrics,
+            "--out_csv", P("joint_latents_nocross", "reconstructed_nocross.csv"),
+            "--processed_csv", data_csv,
+            "--checkpoint_cat", ckpt_cat,
+            "--checkpoint_cont", ckpt_cont,
+            "--quantile_transformers_pkl", data_qt,
+            "--cat_model_dir", cat_model_dir,
+            "--cont_model_dir", cont_model_dir]),
+
+        # ---- 3c. With fusion (cross-attention)
+        Stage("encode_joint_latents", "scripts/joint_pipeline/encode_joint_latents.py", [
+            "--data_csv", data_csv,
+            "--vae_cat_metrics", cat_metrics,
+            "--vae_cont_metrics", cont_metrics,
+            "--out_dir", P("joint_latents"),
+            "--use_cross_attention",
+            "--fusion_checkpoint", P("joint_latents", "fusion_checkpoint.pth"),
+            "--checkpoint_cat", ckpt_cat,
+            "--checkpoint_cont", ckpt_cont]),
+        Stage("reconstruct_joint_latents", "scripts/joint_pipeline/decode_joint_latents.py", [
+            "--latents_joint_path", P("joint_latents", "latents_joint.npy"),
+            "--joint_config_path", P("joint_latents", "joint_config.json"),
+            "--vae_cat_metrics", cat_metrics,
+            "--vae_cont_metrics", cont_metrics,
+            "--out_csv", P("joint_latents", "reconstructed_joint.csv"),
+            "--processed_csv", data_csv,
+            "--checkpoint_cat", ckpt_cat,
+            "--checkpoint_cont", ckpt_cont,
+            "--cat_model_dir", cat_model_dir,
+            "--cont_model_dir", cont_model_dir]),
+
+        # ---- 4. Diffusion
+        Stage("prepare_conditions", "scripts/diffusion/prepare_conditions_fixed.py", [
+            "--processed_csv", data_csv,
+            "--out_npy", cond_npy,
+            "--cond_cols", *cond_cols]),
+        Stage("diffusion_search", "scripts/diffusion/phased_diffusion_search.py", [
+            "--latent_npy", P("joint_latents", "latents_joint.npy"),
+            "--parent_root", P("diffusion", "search"),
+            "--phases", ",".join(diff.search_phases),
+            "--processed_csv", data_csv,
+            "--cond_npy", cond_npy,
+            "--cond_cardinalities_json", cond_card]),
+        Stage("diffusion_run", "scripts/diffusion/run_diffusion.py", [
+            "--latent_npy", P("joint_latents", "latents_joint.npy"),
+            "--best_diffusion_json", P("diffusion", "search", "best_phase.json"),
+            "--parent_dir", P("diffusion", "run"),
+            "--num_samples", diff.num_samples,
+            *(["--use_min_snr"] if diff.use_min_snr else []),
+            "--snr_gamma", diff.snr_gamma,
+            "--correlation_weight", diff.correlation_weight,
+            "--cond_npy", cond_npy,
+            "--cond_cardinalities_json", cond_card,
+            "--cfg_scale", diff.cfg_scale,
+            "--gaussian_parametrization", diff.gaussian_parametrization]),
+        Stage("decode_joint_latents", "scripts/joint_pipeline/decode_joint_latents.py", [
+            "--processed_csv", data_csv,
+            "--latents_joint_path", P("diffusion", "run", "X_num_train.npy"),
+            "--joint_config_path", P("joint_latents", "joint_config.json"),
+            "--vae_cat_metrics", cat_metrics,
+            "--vae_cont_metrics", cont_metrics,
+            "--out_csv", P("diffusion", "synthetic_data_full.csv"),
+            *(["--sample_cats"] if dec.sample_cats else []),
+            *(["--sample_ords"] if dec.sample_ords else []),
+            "--cat_temp", dec.cat_temp,
+            "--ord_temp", dec.ord_temp,
+            "--decoded_out_csv", P("diffusion", "synthetic_data_decoded.csv"),
+            "--checkpoint_cat", ckpt_cat,
+            "--checkpoint_cont", ckpt_cont,
+            "--cat_model_dir", cat_model_dir,
+            "--cont_model_dir", cont_model_dir,
+            "--quantile_transformers_pkl", data_qt,
+            "--metadata", data_meta]),
+
+        # ---- 5. Evaluation
+        Stage("evaluate_synthetic", "scripts/eval/fidelity_eval.py", [
+            "--real", data_csv,
+            "--synthetic", P("diffusion", "synthetic_data_full.csv"),
+            "--out_dir", P("diffusion")]),
+    ]
+    return [Stage(s.name, s.script, [str(a) for a in s.args]) for s in stages]

@@ -53,10 +53,7 @@ encodes them as integer indices for use as conditioning signals during diffusion
 - Output is row-aligned with `latents_joint.npy`: row `i` in `cond.npy` corresponds
   to row `i` in the latent array.
 
-**Conditioning variables** (hardcoded `DEFAULT_COLS`):
-`sex`, `arm`, `siteid`, `stprof`, `jobclas`, `lvsbjind`,
-`hooccur_arret_travail_actuel`, `naisstyp`, `prembrth`, `honeonat`,
-`mere_structure`, `pere_structure`, `somat_all`, `suncf_cigarettes_lt`
+**Conditioning variables:** given with `--cond_cols` (no default). In the pipeline they come from `conditioning.columns` in the run config, which also feeds the cat VAE's auxiliary heads.
 
 **Outputs:**
 - `exp/diffusion/cond.npy` — `(N, n_cond)` int64 array

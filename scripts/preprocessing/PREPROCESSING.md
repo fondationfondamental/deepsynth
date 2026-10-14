@@ -13,7 +13,7 @@ scripts/preprocessing/
 ├── prepa_traitements.py       # Preparation of treatments dataset
 ├── prepa_dataset.py           # Preparation of individual datasets
 ├── prepare_processed.py       # Creation of complete dataset
-├── test_dataset.py            # Creation of test dataset
+├── build_dataset.py           # CURRENT: processed dataset from a single CSV or a folder of tables
 └── test_normalization.py      # Normalization tests
 ```
 
@@ -28,7 +28,7 @@ scripts/preprocessing/
 2. prepa_dataset.py          → Prepare each raw dataset individually
 3. prepare_processed.py      → Merge all datasets
    OR
-   test_dataset.py           → Merge selected datasets (TEST)
+   build_dataset.py          → CURRENT script used by the pipeline (single CSV or folder of tables)
 ```
 
 ---
@@ -152,32 +152,27 @@ data/AllSZ_processed.csv
 
 ---
 
-### **4️⃣ `test_dataset.py`**
+### **4️⃣ `build_dataset.py`** (current)
 
-**Goal** : Create a test dataset with selected datasets
+**Goal** : Build the processed dataset. This is the script the pipeline runs (stage `prepare_processed`); in the pipeline its arguments come from the `input:` and `preprocessing:` sections of the run config.
 
-**Usage** :
+**Usage** (normally through `python run_pipeline.py --config ...`):
 ```bash
-PYTHONPATH=. python scripts/preprocessing/test_dataset.py
+# one merged CSV
+python scripts/preprocessing/build_dataset.py --mode single --input_csv data.csv --patient_id_prefix usubjid ...
+# a folder of per-table CSVs
+python scripts/preprocessing/build_dataset.py --mode tables --data_dir tables/ --patient_id_prefix usubjid \
+    --visit_table visits.csv --visit_column id_visit --visit_value 2 --visit_key_prefix visitnum ...
 ```
+Run it with `--help` for the full list (thresholds, clipping, quantile transformer, outputs).
 
-**Datasets** (6 selected) :
-- BP_social_vae.csv
-- BP_biologique_vae.csv
-- BP_autoquestionnaires_vae.csv (filtered columns)
-- BP_evalmedicale_vae.csv (filtered columns)
-- BP_substances_vae.csv (filtered columns)
-- BP_hetero_vae.csv (filtered columns)
+**Input** : every CSV has row 1 = names, row 2 = types (`cat`, `ord`, `continue`, `heure`), then the patients.
+- `single`: one merged CSV, one row per patient.
+- `tables`: every `*.csv` of the folder. One visit per patient is kept using the visit table, then the tables are inner-joined on the patient id (patients missing from a table are dropped). Tables with no typed column are skipped.
 
-**Differences with `prepare_processed.py`** :
-- ✅ Manual selection of specific columns
-- ✅ Faster for tests
-- ✅ Smaller dataset
-- ✅ Same processing pipeline
+**Process** : keep typed columns, drop columns above `--max_missing`, clip and quantile-transform continuous columns, drop cat/ord columns above `--max_dominance` and integer-encode the rest, encode `heure` as sin/cos.
 
-**Process** : Same as `prepare_processed.py`
-
-**Output** : `data/AllSZ_processed_test2.csv`
+**Output** : the processed CSV (row 1 = types), a JSON legend and the fitted quantile transformers.
 
 ---
 

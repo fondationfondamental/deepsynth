@@ -639,12 +639,50 @@ def run_phase(
 # ---------------------------------------------------------------------------
 
 
+# Settings searched by the four phases: each takes a list of candidate values.
+GRID_KEYS = (
+    "z_dim", "target_kld",                                  # phase 1
+    "beta_max", "Kp", "Ki", "corr_ssim_weight",             # phase 2
+    "emb_dim", "batch_size", "epochs",                      # phase 3
+    "hidden_dim", "nhead",                                  # phase 4
+)
+
+
+def parse_search_grid(text, parser):
+    """Parse the --search_grid JSON and check it has every key, each a non-empty list."""
+    try:
+        grid = json.loads(text)
+    except json.JSONDecodeError as e:
+        parser.error(f"--search_grid is not valid JSON: {e}")
+    if not isinstance(grid, dict) or set(grid) != set(GRID_KEYS):
+        parser.error(f"--search_grid must have exactly the keys {list(GRID_KEYS)}")
+    for key, values in grid.items():
+        if not isinstance(values, list) or not values:
+            parser.error(f"--search_grid: '{key}' must be a non-empty list")
+    return grid
+
+
+def parse_search_start(text, parser):
+    """Parse the --search_start JSON: every key of GRID_KEYS, each a single number."""
+    try:
+        start = json.loads(text)
+    except json.JSONDecodeError as e:
+        parser.error(f"--search_start is not valid JSON: {e}")
+    if not isinstance(start, dict) or set(start) != set(GRID_KEYS):
+        parser.error(f"--search_start must have exactly the keys {list(GRID_KEYS)}")
+    for key, value in start.items():
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            parser.error(f"--search_start: '{key}' must be a single number")
+    return start
+
+
 def main():
     """Parse CLI arguments, orchestrate the four search phases, and save outputs.
 
     Each phase receives the best hyperparameters found in the previous one as
     fixed values, then searches only its own subset.  When a phase is skipped
-    (via --phases), hard-coded defaults are used so later phases can still run.
+    (via --phases), the values of --search_start stand in for the best result it
+    would have produced, so later phases can still run.
     """
     parser = argparse.ArgumentParser(description="Phased VAE hyperparameter search")
     parser.add_argument(
@@ -671,7 +709,24 @@ def main():
         default="exp/vae_continue/best_vae_config.json",
         help="Output JSON file for best configuration",
     )
+    parser.add_argument(
+        "--search_grid",
+        type=str,
+        required=True,
+        help="JSON object: the candidate values searched for each setting, e.g. "
+        '{"z_dim": [64, 128], "target_kld": [1.5], ...}. '
+        "One value fixes the setting. Keys: " + ", ".join(GRID_KEYS),
+    )
+    parser.add_argument(
+        "--search_start",
+        type=str,
+        required=True,
+        help="JSON object: one starting value per setting (same keys as --search_grid), "
+        "used only for the phases that are skipped with --phases.",
+    )
     args = parser.parse_args()
+    grid = parse_search_grid(args.search_grid, parser)
+    start = parse_search_start(args.search_start, parser)
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalities = load_dataset(
@@ -692,8 +747,8 @@ def main():
     if "phase1" in run_phases:
         phase1_configs = [
             SearchConfig(**{**base.__dict__, "z_dim": z_dim, "target_kld": target_kld})
-            for z_dim in [64, 128, 256]  # to change !
-            for target_kld in [1.5]  # to change !
+            for z_dim in grid["z_dim"]
+            for target_kld in grid["target_kld"]
         ]
         phase1_results = run_phase(
             "phase1",
@@ -707,8 +762,8 @@ def main():
         )
         best_phase1 = min(phase1_results, key=lambda r: r["score_mean"])
     else:
-        # Hard-coded fallback so Phase 2 can still run
-        best_phase1 = {"z_dim": 64, "target_kld": 3.0}
+        # Starting values so Phase 2 can still run (--search_start)
+        best_phase1 = {k: start[k] for k in ("z_dim", "target_kld")}
 
     # ── Phase 2: β PI-controller parameters ──────────────────────────────
     if "phase2" in run_phases:
@@ -726,10 +781,10 @@ def main():
                     "corr_ssim_weight": corr_ssim_weight,
                 }
             )
-            for beta_max in [0.5]
-            for Kp in [0.01, 0.05]
-            for Ki in [0.001, 0.002]
-            for corr_ssim_weight in [0.0, 0.2, 0.4]
+            for beta_max in grid["beta_max"]
+            for Kp in grid["Kp"]
+            for Ki in grid["Ki"]
+            for corr_ssim_weight in grid["corr_ssim_weight"]
         ]
         phase2_results = run_phase(
             "phase2",
@@ -743,14 +798,8 @@ def main():
         )
         best_phase2 = min(phase2_results, key=lambda r: r["score_mean"])
     else:
-        best_phase2 = {
-            "z_dim": 64,  # to change !
-            "target_kld": 3.0,
-            "beta_max": 0.5,
-            "Kp": 0.05,
-            "Ki": 0.001,
-            "corr_ssim_weight": 0.0,
-        }
+        best_phase2 = {k: start[k] for k in (
+            "z_dim", "target_kld", "beta_max", "Kp", "Ki", "corr_ssim_weight")}
 
     # ── Phase 3: embeddings, batch size and epoch count ───────────────────
     if "phase3" in run_phases:
@@ -771,9 +820,9 @@ def main():
                     "epochs": epochs,
                 }
             )
-            for emb_dim in [3, 4]
-            for batch_size in [128, 256]  # to change !
-            for epochs in [60]
+            for emb_dim in grid["emb_dim"]
+            for batch_size in grid["batch_size"]
+            for epochs in grid["epochs"]
         ]
         phase3_results = run_phase(
             "phase3",
@@ -787,17 +836,9 @@ def main():
         )
         best_phase3 = min(phase3_results, key=lambda r: r["score_mean"])
     else:
-        best_phase3 = {
-            "z_dim": 64,
-            "target_kld": 3.0,
-            "beta_max": 0.5,
-            "Kp": 0.05,
-            "Ki": 0.001,
-            "corr_ssim_weight": 0.0,
-            "emb_dim": 4,
-            "batch_size": 128,
-            "epochs": 60,
-        }
+        best_phase3 = {k: start[k] for k in (
+            "z_dim", "target_kld", "beta_max", "Kp", "Ki", "corr_ssim_weight",
+            "emb_dim", "batch_size", "epochs")}
 
     # ── Phase 4: transformer architecture ────────────────────────────────
     if "phase4" in run_phases:
@@ -820,8 +861,8 @@ def main():
                     "nhead": nhead,
                 }
             )
-            for hidden_dim in [128, 256]
-            for nhead in [8, 16]
+            for hidden_dim in grid["hidden_dim"]
+            for nhead in grid["nhead"]
         ]
         phase4_results = run_phase(
             "phase4",
@@ -835,19 +876,7 @@ def main():
         )
         best_phase4 = min(phase4_results, key=lambda r: r["score_mean"])
     else:
-        best_phase4 = {
-            "z_dim": 64,
-            "target_kld": 3.0,
-            "beta_max": 0.5,
-            "Kp": 0.05,
-            "Ki": 0.001,
-            "corr_ssim_weight": 0.0,
-            "emb_dim": 4,
-            "batch_size": 128,
-            "epochs": 60,
-            "hidden_dim": 128,
-            "nhead": 8,
-        }
+        best_phase4 = dict(start)
 
     # ── Save all phase results to CSV ─────────────────────────────────────
     results = phase1_results + phase2_results + phase3_results + phase4_results

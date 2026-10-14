@@ -26,15 +26,6 @@ import os
 import numpy as np
 import pandas as pd
 
-# Extended set of categorical variables for conditioning
-DEFAULT_COLS = [
-    "altman_",
-    "fast30",
-    "aim_",
-    "edulevel",
-]
-
-
 def load_preprocessed(csv_path):
     """Load a preprocessed CSV that uses the first two rows as header and type metadata.
 
@@ -146,8 +137,8 @@ def main():
     p.add_argument(
         "--cond_cols",
         nargs="+",
-        default=DEFAULT_COLS,
-        help="Conditioning columns to extract from the CSV.",
+        required=True,
+        help="Conditioning columns to extract from the CSV (no default).",
     )
     args = p.parse_args()
 

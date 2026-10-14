@@ -116,14 +116,23 @@ L = rec_num + 0.05·rec_num_mean + β·KLD + mask_weight·mask_loss
 
 Grid search over TabVAE hyperparameters, structured in four sequential phases.
 
-| Phase | Parameters searched | Current grid |
-|-------|---------------------|--------------|
-| **Phase 1** | `z_dim`, `target_kld` | z_dim=64, target_kld=3.0 |
-| **Phase 2** | `beta_max`, `Kp`, `Ki` | 0.25 / 0.01 / 0.001 |
-| **Phase 3** | `emb_dim`, `batch_size`, `epochs` | 3 / 128 / 40 |
-| **Phase 4** | `hidden_dim`, `nhead` | 256 / 4 |
+| Phase | Parameters searched |
+|-------|---------------------|
+| **Phase 1** | `z_dim`, `target_kld` |
+| **Phase 2** | `beta_max`, `Kp`, `Ki`, `corr_ssim_weight` |
+| **Phase 3** | `emb_dim`, `batch_size`, `epochs` |
+| **Phase 4** | `hidden_dim`, `nhead` |
 
-Each configuration is evaluated 3 times (different seeds) and scored by a composite
+The candidate values of every parameter are given with `--search_grid` (a JSON object with
+one list per parameter). In the pipeline they come from `vae.continuous_search` in the run
+config: several values = searched, one value = fixed. In each phase every combination is
+tried, the best one is kept and fixed for the next phase. If a phase is skipped (`--phases`),
+it produces no best result, so the values of `--search_start` (one number per parameter) are
+used instead. In the pipeline they come from `vae.continuous_start` in the run config; they
+are not used when all four phases run. The values in `run.config.example.yaml` are the ones
+that were typed into the original script.
+
+Each configuration is trained once (`n_runs=1`) and scored by a composite
 metric that includes GMM reconstruction loss, KLD distance from target, latent
 variance, latent independence, dead dimensions, and **Wasserstein-1 distance** per
 numeric feature (mean over features).

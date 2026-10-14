@@ -6,7 +6,7 @@ composite score.
 
 Numeric columns are disabled in this script (continuous_cols = []); only
 categorical and ordinal features are encoded. Auxiliary conditioning heads
-supervise the latent mean to encode the COND_COLS variables geometrically.
+supervise the latent mean to encode the --cond_cols variables geometrically.
 
 Pipeline:
     CSV  →  load_preprocessed_data()
@@ -60,6 +60,13 @@ def parse_args():
         type=str,
         default="exp/vae_cat/trained_model",
         help="Directory to save trained model and related files",
+    )
+    parser.add_argument(
+        "--cond_cols",
+        nargs="*",
+        default=[],
+        help="Columns used as auxiliary conditioning heads (same list as the "
+        "diffusion conditioning). Only columns typed 'cat' are used.",
     )
     return parser.parse_args()
 
@@ -178,28 +185,19 @@ def get_cardinalities(X):
 cat_cardinalities = get_cardinalities(X_cat)
 ord_cardinalities = get_cardinalities(X_ord)
 
-# Auxiliary conditioning: which cat_cols are COND_COLS?
-# aux heads will supervise the latent to encode these variables geometrically.
-COND_COLS = [
-    "sex",
-    "arm",
-    "siteid",
-    "stprof",
-    "jobclas",
-    "lvsbjind",
-    "hooccur_arret_travail_actuel",
-    "naisstyp",
-    "prembrth",
-    "honeonat",
-    "mdq_",
-    "mere_structure",
-    "pere_structure",
-    "somat_all",
-    "suncf_cigarettes_lt",
-]
+# Auxiliary conditioning: the columns given with --cond_cols (same list as the
+# diffusion conditioning). Aux heads supervise the latent to encode them
+# geometrically. Only columns typed "cat" can be used here.
+COND_COLS = list(args.cond_cols)
+_not_cat = [c for c in COND_COLS if c not in cat_cols]
+if _not_cat:
+    print(
+        f"WARNING: --cond_cols not used for the auxiliary heads "
+        f"(not typed 'cat' in the input): {_not_cat}"
+    )
 cond_cat_indices = [cat_cols.index(c) for c in COND_COLS if c in cat_cols]
 cond_cardinalities_aux = [cat_cardinalities[i] for i in cond_cat_indices]
-print(f"Auxiliary conditioning on {len(cond_cat_indices)} COND_COLS in cat_cols")
+print(f"Auxiliary conditioning on {len(cond_cat_indices)} of {len(COND_COLS)} cond columns")
 
 print(f"Dataset loaded: {len(df_processed)} patients")
 print(f"Continuous variables: {len(continuous_cols)}")

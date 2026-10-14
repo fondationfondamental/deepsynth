@@ -20,19 +20,18 @@ export PYTHONPATH=.
 
 ## Run
 
-Nothing is hardcoded; every setting is required:
-
 ```bash
-bash run_pipeline.sh --run-name lou --input-csv path/to/data.csv --z-dim 64 --target-kld 2.0
+python run_pipeline.py --config my_run.config.yaml
 ```
 
-OR -> put the settings in a file (copy `run.config.example` to `run.config`, which git ignores) and run:
+Copy `run.config.example.yaml` to `my_run.config.yaml` (git ignores `*.config.yaml`) and fill it in. It is a YAML file with sections (`run`, `input`, `preprocessing`, `conditioning`, `vae`, `fusion`, `diffusion`, `decoding`). **Every key is required** (no defaults), so the config is a complete record of the run. `vae.continuous_search` lists the candidate values the continuous VAE's grid search tries (several values = searched, one value = fixed), and `vae.continuous_start` gives the single starting value of each setting, used only if a search phase is skipped; `vae.z_dim` and `vae.target_kld` apply to the categorical VAE.
 
-```bash
-bash run_pipeline.sh --config run.config      # flags override the file
-```
+- Override a value: `--set vae.z_dim=128`
+- Check without running: `--dry-run` validates the config, checks the input files (names row, type row, conditioning columns) and prints the 18 commands.
 
-Missing or invalid settings stop the script with an error message. `--help` lists everything. Outputs go to `experiments/<YYYY-MM-DD>_<run-name>/` (a `_2`, `_3`... suffix is added if that folder already exists), logs to `logs/`.
+Everything one run produces lives in `experiments/<YYYY-MM-DD>_<run-name>/` (a `_2`, `_3`... suffix is added if it exists): `config.yaml` (the settings used), `logs/`, `processed/`, and one folder per stage.
+
+The runner code is in `scripts/pipeline/` (`config.py`, `preflight.py`, `stages.py`, `runner.py`).
 
 ## Pipeline stages (in order)
 
@@ -56,24 +55,28 @@ How the models work (details in the `.md` next to each script folder):
 - **Diffusion** (`scripts/diffusion`): tab-DDPM in the joint latent space, conditioned on social variables with classifier-free guidance. No whitening is applied (latents are normalized in `encode_joint_latents.py`).
 - **Decoding** (`decode_joint_latents`): synthetic latents go back through both VAE decoders; cat/ord values are sampled (`--sample_cats --sample_ords`, with temperature).
 
-Caveat: `copy_latents` and `encode_nocross` hardcode the checkpoint `vae_run3_vae.pth`, so run 3 is always used, not the best run.
+The VAE run that feeds the next stages is `vae.run_to_use` in the config. It is not selected automatically (the VAE training makes several runs).
 
 ## Data: the pipeline does its own preprocessing
 
-You give it **one raw merged CSV** (not preprocessed). The first stage, `prepare_processed` (`scripts/preprocessing/build_dataset_single_csv.py`), builds the processed dataset:
+Two input modes (`input.mode`). In both, every CSV has row 1 = column names, row 2 = types (`cat`, `ord`, `continue`, `heure`), then the patients. Columns without a type are ignored; a patient-id column is required.
 
-- Input: row 0 = column names, row 1 = types (`cat`, `ord`, `continue`, `heure`), then one row per patient (baseline only). Columns without a type are ignored, except `usubjid` (patient ID).
-- Drops columns with >95% missing, and cat/ord columns where one value is >98%.
-- Continuous: clipped, then quantile-transformed.
-- Cat/ord: integer-encoded, missing = -1.
-- Time (`heure`): sin/cos.
-- Outputs: processed CSV, a JSON legend (code -> original value), the fitted quantile transformers.
+- `single`: one merged CSV, one row per patient (`input.csv`).
+- `tables`: a folder of per-table CSVs (`input.dir`). One visit is kept per patient using a visit table (`input.visit`: file, column, value, key prefix, e.g. `bp_visites.csv`, `id_visit` = 2), then the tables are inner-joined on the patient id (patients missing from any table are dropped). Tables with no typed column are skipped.
 
-The data is not in the repo. Pass your file with `--input-csv`.
+The first stage (`scripts/preprocessing/build_dataset.py`) then:
+- drops columns with more than `max_missing` missing values, and cat/ord columns where one value exceeds `max_dominance`;
+- continuous: clipped to `clip_percentiles`, then quantile-transformed;
+- cat/ord: integer-encoded, missing = -1;
+- time (`heure`): sin/cos.
+
+Outputs (in `processed/`): the dataset, a JSON legend (code -> original value), the fitted quantile transformers.
+
+The data is not in the repo: point `input.csv` or `input.dir` to yours. `--dry-run` tells you right away if a conditioning column is missing or untyped.
 
 ## Libraries
 
-- Core: `torch` (models), `numpy`, `pandas`, `scikit-learn`, `scipy`, `matplotlib`, `seaborn`, `plotly`, `networkx`, `optuna` (hyperparameter search), `libzero` (seeding), `rtdl`, `category-encoders`, `tomli`/`tomli-w` (configs), `icecream`.
+- Core: `torch` (models), `numpy`, `pandas`, `scikit-learn`, `scipy`, `matplotlib`, `seaborn`, `plotly`, `networkx`, `optuna` (hyperparameter search), `libzero` (seeding), `rtdl`, `category-encoders`, `PyYAML` (run config), `tomli`/`tomli-w` (old TabDDPM configs), `icecream`.
 - Baselines / evaluation: `imbalanced-learn` (SMOTE), `catboost`, `skorch`, `xgboost` (optional).
 - Pinned but never imported: `dython`, `pyarrow`, `rdt`, `tqdm`.
 - **Not installed:** `mostlyai-qa`. Only `scripts/analysis/rapport_mostlyai.py` needs it, and it would upgrade `torch` and break the rest. The HTML report in `generate_report.py` does not need it.

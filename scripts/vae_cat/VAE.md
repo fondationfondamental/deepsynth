@@ -212,7 +212,7 @@ class SearchConfig:
 #### **Main functions**
 
 ##### `load_dataset()`
-Load the preprocessed CSV (already encoded by `test_dataset.py`).
+Load the preprocessed CSV (already encoded by `build_dataset.py`).
 - Reads integers directly
 - Calculates cardinalities from data
 - **Ignores continuous variables** (for now)

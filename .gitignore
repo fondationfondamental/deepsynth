@@ -8,10 +8,10 @@ catboost_info/
 env/
 install_log.txt
 
-# Personal run settings (copy run.config.example to run.config)
-*.config
+# Personal run settings (copy run.config.example.yaml to my_run.config.yaml)
+*.config.yaml
 
-# Run outputs: experiments/<date>_<run-name>/ is created by run_pipeline.sh
+# Run outputs: experiments/<date>_<run-name>/ is created by run_pipeline.py
 experiments/
 logs/
 tstr_trtr_log.txt

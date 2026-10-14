@@ -1,0 +1,350 @@
+"""scripts/pipeline/config.py
+
+Load, override and validate the YAML run config.
+
+There are no defaults: every key must be present in the file, so a config is a
+complete record of a run. Unknown keys are errors (typo protection). All the
+problems are reported together, each one naming the exact key.
+
+This module only checks the *structure and values* of the config. Checks that
+look at the files themselves (input exists, type row present, ...) are in
+preflight.py.
+"""
+
+import os
+import re
+from types import SimpleNamespace
+
+import yaml
+
+NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")    # run name (used in a folder name)
+IDENT_RE = re.compile(r"^[A-Za-z0-9_]+$")    # column-name prefixes, column names, phase names
+
+# Settings of the continuous VAE grid search (same keys for the candidate lists,
+# vae.continuous_search, and for the starting values used when a phase is skipped,
+# vae.continuous_start):
+#   key -> (integers only?, minimum, minimum excluded?)
+CONTINUOUS_SEARCH = {
+    "z_dim": (True, 1, False),
+    "target_kld": (False, 0, True),
+    "beta_max": (False, 0, True),
+    "Kp": (False, 0, False),
+    "Ki": (False, 0, False),
+    "corr_ssim_weight": (False, 0, False),
+    "emb_dim": (True, 1, False),
+    "batch_size": (True, 1, False),
+    "epochs": (True, 1, False),
+    "hidden_dim": (True, 1, False),
+    "nhead": (True, 1, False),
+}
+
+_MISSING = object()
+
+
+class ConfigError(Exception):
+    """Raised with the full list of problems found in the config."""
+
+    def __init__(self, problems):
+        super().__init__("\n".join(problems))
+        self.problems = problems
+
+
+class _Validator:
+    """Reads values out of the raw dict, records problems and tracks the keys used."""
+
+    def __init__(self, raw):
+        self.raw = raw
+        self.problems = []
+        self.used = set()
+
+    # -- access ------------------------------------------------------------
+
+    def peek(self, path):
+        """Return (value, found) for a dotted path and mark the key as used."""
+        self.used.add(path)
+        node = self.raw
+        for part in path.split("."):
+            if not isinstance(node, dict) or part not in node:
+                return None, False
+            node = node[part]
+        return node, True
+
+    def _value(self, path):
+        val, found = self.peek(path)
+        if not found or val is None or val == "" or val == []:
+            self.problems.append(f"{path}: required (missing or empty)")
+            return _MISSING
+        return val
+
+    def ignore(self, path):
+        """Mark a key (and everything below it) as used without validating it."""
+        val, found = self.peek(path)
+        if found and isinstance(val, dict):
+            for key in val:
+                self.ignore(f"{path}.{key}")
+
+    # -- typed getters: return the raw value, or None after recording a problem
+
+    def text(self, path, pattern=None, hint=""):
+        val = self._value(path)
+        if val is _MISSING:
+            return None
+        if not isinstance(val, str) or (pattern and not pattern.match(val)):
+            self.problems.append(f"{path}: expected text{' (' + hint + ')' if hint else ''}, got {val!r}")
+            return None
+        return val
+
+    def choice(self, path, options):
+        val = self._value(path)
+        if val is _MISSING:
+            return None
+        if val not in options:
+            self.problems.append(f"{path}: must be one of {list(options)}, got {val!r}")
+            return None
+        return val
+
+    def integer(self, path, minimum=None):
+        val = self._value(path)
+        if val is _MISSING:
+            return None
+        if isinstance(val, bool) or not isinstance(val, int) or (minimum is not None and val < minimum):
+            self.problems.append(f"{path}: expected an integer{f' >= {minimum}' if minimum is not None else ''}, got {val!r}")
+            return None
+        return val
+
+    def number(self, path, minimum=None, maximum=None, min_open=False):
+        """A number. PyYAML reads '3e-4' (no dot) as text: numeric text is accepted."""
+        val = self._value(path)
+        if val is _MISSING:
+            return None
+        try:
+            x = float(val) if not isinstance(val, bool) else None
+        except (TypeError, ValueError):
+            x = None
+        too_low = x is not None and minimum is not None and (x <= minimum if min_open else x < minimum)
+        too_high = x is not None and maximum is not None and x > maximum
+        if x is None or too_low or too_high:
+            bounds = []
+            if minimum is not None:
+                bounds.append(f"{'>' if min_open else '>='} {minimum}")
+            if maximum is not None:
+                bounds.append(f"<= {maximum}")
+            wanted = "a number" + (" " + " and ".join(bounds) if bounds else "")
+            self.problems.append(f"{path}: expected {wanted}, got {val!r}")
+            return None
+        return val
+
+    def boolean(self, path):
+        val = self._value(path)
+        if val is _MISSING:
+            return None
+        if not isinstance(val, bool):
+            self.problems.append(f"{path}: expected true or false, got {val!r}")
+            return None
+        return val
+
+    def names(self, path, hint):
+        """A non-empty list of identifiers."""
+        val = self._value(path)
+        if val is _MISSING:
+            return None
+        if not (isinstance(val, list) and all(isinstance(x, str) and IDENT_RE.match(x) for x in val)):
+            self.problems.append(f"{path}: expected a list of names ({hint}), got {val!r}")
+            return None
+        return val
+
+    def numbers(self, path, integer=False, minimum=None, min_open=False):
+        """A non-empty list of numbers (the candidate values of a search).
+
+        The cleaned list (numeric text such as '1e-3' turned into a number)
+        replaces the raw one, so everything downstream sees real numbers.
+        """
+        val = self._value(path)
+        if val is _MISSING:
+            return None
+        cleaned = []
+        ok = isinstance(val, list)
+        for item in val if ok else []:
+            x = None
+            if not isinstance(item, bool):
+                if integer:
+                    x = item if isinstance(item, int) else None
+                else:
+                    try:
+                        x = float(item)
+                    except (TypeError, ValueError):
+                        x = None
+            too_low = x is not None and minimum is not None and (x <= minimum if min_open else x < minimum)
+            if x is None or too_low:
+                ok = False
+                break
+            cleaned.append(x)
+        if not ok:
+            bound = f" {'>' if min_open else '>='} {minimum}" if minimum is not None else ""
+            self.problems.append(f"{path}: expected a list of {'integers' if integer else 'numbers'}{bound}, got {val!r}")
+            return None
+        node = self.raw
+        *parents, last = path.split(".")
+        for part in parents:
+            node = node[part]
+        node[last] = cleaned
+        return cleaned
+
+    def scalar(self, path):
+        val = self._value(path)
+        if val is _MISSING:
+            return None
+        if isinstance(val, (bool, list, dict)):
+            self.problems.append(f"{path}: expected a single value, got {val!r}")
+            return None
+        return val
+
+
+def _validate(v):
+    # ---- run
+    v.text("run.name", NAME_RE, "letters, digits, _ and -")
+
+    # ---- input
+    mode = v.choice("input.mode", ("single", "tables"))
+    v.text("input.patient_id_prefix", IDENT_RE, "letters, digits and _")
+    if mode == "single":
+        v.text("input.csv")
+        v.ignore("input.dir")
+        v.ignore("input.visit")
+    elif mode == "tables":
+        v.text("input.dir")
+        v.ignore("input.csv")
+        visit, found = v.peek("input.visit")
+        if not found:
+            v.problems.append("input.visit: required in 'tables' mode "
+                              "(write 'visit: null' if the tables already have one row per patient)")
+        elif visit is not None:
+            if not isinstance(visit, dict):
+                v.problems.append(f"input.visit: expected a section or null, got {visit!r}")
+            else:
+                v.text("input.visit.table")
+                v.text("input.visit.column")
+                v.scalar("input.visit.value")
+                v.text("input.visit.key_prefix", IDENT_RE, "letters, digits and _")
+    else:
+        # mode missing or invalid (already reported): do not flag the mode-specific keys
+        for key in ("input.csv", "input.dir", "input.visit"):
+            v.ignore(key)
+
+    # ---- preprocessing
+    v.number("preprocessing.max_missing", minimum=0, maximum=1, min_open=True)
+    v.number("preprocessing.max_dominance", minimum=0, maximum=1, min_open=True)
+    clip, found = v.peek("preprocessing.clip_percentiles")
+    ok = (isinstance(clip, list) and len(clip) == 2
+          and all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in clip)
+          and 0 <= clip[0] < clip[1] <= 100)
+    if not ok:
+        v.problems.append("preprocessing.clip_percentiles: expected [lower, upper] "
+                          f"with 0 <= lower < upper <= 100, got {clip!r}")
+    v.integer("preprocessing.quantile_transformer.n_quantiles", minimum=2)
+    v.integer("preprocessing.quantile_transformer.seed")
+
+    # ---- conditioning
+    v.names("conditioning.columns", "column names: letters, digits and _")
+
+    # ---- vae
+    v.integer("vae.z_dim", minimum=1)
+    v.number("vae.target_kld", minimum=0, min_open=True)
+    v.integer("vae.run_to_use", minimum=1)
+    v.names("vae.search_phases", "phase names, e.g. phase1")
+    for key, (integer, minimum, min_open) in CONTINUOUS_SEARCH.items():
+        v.numbers(f"vae.continuous_search.{key}", integer, minimum, min_open)
+        # starting value of the same setting, used only if its search phase is skipped
+        if integer:
+            v.integer(f"vae.continuous_start.{key}", minimum)
+        else:
+            v.number(f"vae.continuous_start.{key}", minimum, min_open=min_open)
+
+    # ---- fusion
+    v.integer("fusion.hidden_dim", minimum=1)
+    v.number("fusion.dropout", minimum=0, maximum=0.999)
+    v.integer("fusion.epochs", minimum=1)
+    v.integer("fusion.batch_size", minimum=1)
+    v.number("fusion.lr", minimum=0, min_open=True)
+
+    # ---- diffusion
+    v.names("diffusion.search_phases", "phase names, e.g. phase1")
+    v.integer("diffusion.num_samples", minimum=1)
+    v.boolean("diffusion.use_min_snr")
+    v.number("diffusion.snr_gamma", minimum=0, min_open=True)
+    v.number("diffusion.correlation_weight", minimum=0)
+    v.number("diffusion.cfg_scale", minimum=1)
+    v.choice("diffusion.gaussian_parametrization", ("x0", "eps"))
+
+    # ---- decoding
+    v.boolean("decoding.sample_cats")
+    v.boolean("decoding.sample_ords")
+    v.number("decoding.cat_temp", minimum=0, min_open=True)
+    v.number("decoding.ord_temp", minimum=0, min_open=True)
+
+
+def _leaves(node, prefix=""):
+    out = set()
+    for key, val in node.items():
+        path = f"{prefix}{key}"
+        if isinstance(val, dict) and val:
+            out |= _leaves(val, path + ".")
+        else:
+            out.add(path)
+    return out
+
+
+def _to_namespace(node):
+    if isinstance(node, dict):
+        return SimpleNamespace(**{k: _to_namespace(v) for k, v in node.items()})
+    return node
+
+
+def _apply_override(raw, item):
+    """--set section.key=value (the value is read as YAML: 128, 2.0, true, [a, b])."""
+    if "=" not in item:
+        raise ConfigError([f"--set {item!r}: expected key=value"])
+    key, text = item.split("=", 1)
+    try:
+        value = yaml.safe_load(text)
+    except yaml.YAMLError as e:
+        raise ConfigError([f"--set {item!r}: invalid value ({e})"])
+    node = raw
+    *parents, last = key.strip().split(".")
+    for part in parents:
+        if not isinstance(node.get(part), dict):
+            node[part] = {}
+        node = node[part]
+    node[last] = value
+
+
+def load_config(path, overrides=()):
+    """Return the validated config as nested attributes (cfg.vae.z_dim, ...).
+
+    The raw dictionary, with overrides applied, is available as cfg.raw so that
+    it can be saved next to the results.
+    """
+    if not os.path.isfile(path):
+        raise ConfigError([f"config file not found: {path}"])
+    try:
+        with open(path, encoding="utf-8") as f:
+            raw = yaml.safe_load(f)
+    except yaml.YAMLError as e:
+        raise ConfigError([f"{path} is not valid YAML: {e}"])
+    if not isinstance(raw, dict):
+        raise ConfigError([f"{path} must be a YAML file with sections (run:, input:, ...): "
+                           "copy run.config.example.yaml and fill it in"])
+    for item in overrides:
+        _apply_override(raw, item)
+
+    validator = _Validator(raw)
+    _validate(validator)
+    problems = validator.problems
+    problems += [f"{p}: unknown key (typo? see run.config.example.yaml)"
+                 for p in sorted(_leaves(raw) - validator.used)]
+    if problems:
+        raise ConfigError(problems)
+
+    cfg = _to_namespace(raw)
+    cfg.raw = raw
+    return cfg

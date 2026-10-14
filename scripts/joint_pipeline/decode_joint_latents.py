@@ -150,10 +150,10 @@ def decode_joint_latents(
         decoded_out_csv (str)    : If set, also run scripts/preprocessing/decode_dataset.py
                                    on out_csv to recover human-readable values
                                    (original units/labels) at this path.
-        metadata_json (str)      : Metadata JSON produced by test_dataset.py, passed
+        metadata_json (str)      : Metadata JSON produced by build_dataset.py, passed
                                    through to decode_dataset.py.
         quantile_transformers_pkl (str): Fitted QuantileTransformers pickle produced
-                                   by test_dataset.py, passed through to decode_dataset.py.
+                                   by build_dataset.py, passed through to decode_dataset.py.
 
     Returns:
         pd.DataFrame: Merged synthetic dataset (N rows, all columns).
@@ -360,7 +360,7 @@ def decode_joint_latents(
     # out_csv above keeps the encoded layout (integer cat/ord codes,
     # quantile-normalized continuous floats) — decode_dataset.py inverts that
     # back to the original units/labels using the metadata + fitted
-    # QuantileTransformers saved by test_dataset.py.
+    # QuantileTransformers saved by build_dataset.py.
     if decoded_out_csv:
         print(f"\n[8/8] Decoding to human-readable values")
         cmd_decode = [
@@ -437,12 +437,12 @@ if __name__ == "__main__":
     parser.add_argument(
         "--metadata_json",
         default="data/BP_processed_metadata.json",
-        help="Metadata JSON produced by test_dataset.py (for --decoded_out_csv)",
+        help="Metadata JSON produced by build_dataset.py (for --decoded_out_csv)",
     )
     parser.add_argument(
         "--quantile_transformers_pkl",
         default="data/BP_processed_quantile_transformers.pkl",
-        help="Fitted QuantileTransformers pickle produced by test_dataset.py "
+        help="Fitted QuantileTransformers pickle produced by build_dataset.py "
              "(for --decoded_out_csv)",
     )
     parser.add_argument(

@@ -33,6 +33,7 @@ import os
 import random
 import re
 import sys
+import tempfile
 from dataclasses import dataclass
 from io import StringIO
 
@@ -456,6 +457,9 @@ def train_and_eval(
             self.original_stdout.flush()
             self.captured_output.flush()
 
+    # train_vae saves and reloads its best epoch through out_prefix: keep that file in a
+    # temporary folder so nothing is written into the repository
+    tmp_dir = tempfile.TemporaryDirectory()
     output_capture = OutputCapture()
     sys.stdout = output_capture
 
@@ -465,7 +469,7 @@ def train_and_eval(
             X_ord=X_ord,
             cat_cardinalities=cat_cardinalities,
             ord_cardinalities=ord_cardinalities,
-            out_prefix="tmp_vae",
+            out_prefix=os.path.join(tmp_dir.name, "vae"),
             batch_size=cfg.batch_size,
             epochs=cfg.epochs,
             z_dim=cfg.z_dim,
@@ -496,7 +500,7 @@ def train_and_eval(
                 beta_final = float(match.group(1))
                 break
 
-    torch.save(model.state_dict(), "tmp_vae_vae.pth")
+    tmp_dir.cleanup()
 
     metrics = evaluate_model(
         model,
@@ -713,7 +717,7 @@ def main():
     parser.add_argument(
         "--processed_csv",
         type=str,
-        default="data/BP_processed.csv",
+        required=True,
         help="Path to processed CSV file",
     )
     parser.add_argument(
@@ -725,13 +729,13 @@ def main():
     parser.add_argument(
         "--results_csv",
         type=str,
-        default="phased_search_results.csv",
+        required=True,
         help="Output CSV file for results",
     )
     parser.add_argument(
         "--best_config",
         type=str,
-        default="best_vae_config.json",
+        required=True,
         help="Output JSON file for best configuration",
     )
     parser.add_argument(

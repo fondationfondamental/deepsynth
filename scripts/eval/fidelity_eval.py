@@ -17,13 +17,13 @@ evaluation:
 
 Expects two CSVs with the same columns:
   --real       MissDiff-style CSV (row 0 = column types, sep=";"), e.g.
-               data/AllSZ_processed_test3.csv
+               <run folder>/processed/dataset.csv
   --synthetic  plain CSV with the same column names (sep=";"), e.g. the
                output of generate_synthetic_tabpfn.py
 
 Example:
-    python fidelity_eval.py --real data/AllSZ_processed_test3.csv \
-        --synthetic data/AllSZ_synthetic_tabpfn.csv
+    python fidelity_eval.py --real <run folder>/processed/dataset.csv \
+        --synthetic <run folder>/diffusion/synthetic_data_full.csv
 """
 
 import argparse
@@ -344,9 +344,9 @@ def save_correlation_matrices(real_corr, synth_corr, outdir):
 
 def main():
     parser = argparse.ArgumentParser(description="Compute marginal, structural and global fidelity metrics")
-    parser.add_argument("--real", default="BP_processed_typed.csv")
-    parser.add_argument("--synthetic", default="synthetic_tabpfn_decode3.csv")
-    parser.add_argument("--out_dir", default="exp/", help="Directory to save the fidelity metrics CSVs")
+    parser.add_argument("--real", required=True)
+    parser.add_argument("--synthetic", required=True)
+    parser.add_argument("--out_dir", required=True, help="Directory to save the fidelity metrics CSVs")
     args = parser.parse_args()
 
     real, continuous_cols, ordinal_cols, nominal_cols = load_typed_real(args.real)

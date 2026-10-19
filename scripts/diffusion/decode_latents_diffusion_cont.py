@@ -44,15 +44,6 @@ import torch
 from scripts.vae_continue.vae_tabular import TabVAE
 
 
-# Default paths used when no CLI arguments are provided
-
-DEFAULT_PARENT_DIR = "exp/diffusion_latent_test_run4"
-DEFAULT_LATENT_DIR = "exp/diffusion_latent_test_run4/vae_latents_dataset"
-DEFAULT_CHECKPOINT = "vae_test_run4_vae.pth"
-DEFAULT_OUT_CSV = "exp/Face_BP/synth_diffusion_run4_encoded.csv"
-DEFAULT_PROCESSED = "data/AllSZ_processed_test3.csv"
-
-
 # 1. CLI utilities
 
 
@@ -594,13 +585,13 @@ def main():
     p.add_argument(
         "--best_diffusion_json", default=None, help="JSON with best diffusion params."
     )
-    p.add_argument("--parent_dir", default=DEFAULT_PARENT_DIR)
-    p.add_argument("--latent_dir", default=DEFAULT_LATENT_DIR)
+    p.add_argument("--parent_dir", default=None, help="Diffusion run folder (only used when --latents is not given)")
+    p.add_argument("--latent_dir", default=None, help="Latents folder (only used when --latents is not given)")
     p.add_argument("--split", default="test", choices=["train", "val", "test"])
     p.add_argument("--latents", default=None, help="Override latent .npy path")
-    p.add_argument("--checkpoint", default=DEFAULT_CHECKPOINT)
-    p.add_argument("--out_csv", default=DEFAULT_OUT_CSV)
-    p.add_argument("--processed_csv", default=DEFAULT_PROCESSED)
+    p.add_argument("--checkpoint", required=True, help="Path to the VAE .pth checkpoint")
+    p.add_argument("--out_csv", required=True, help="Output CSV")
+    p.add_argument("--processed_csv", required=True, help="Processed CSV (column layout and cardinalities)")
     p.add_argument("--n_num", type=int, default=None)
     p.add_argument("--cat_cardinalities", default="")
     p.add_argument("--ord_cardinalities", default="")

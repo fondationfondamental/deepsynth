@@ -55,7 +55,7 @@ How the models work (details in the `.md` next to each script folder):
 - **Diffusion** (`scripts/diffusion`): tab-DDPM in the joint latent space, conditioned on social variables with classifier-free guidance. No whitening is applied (latents are normalized in `encode_joint_latents.py`).
 - **Decoding** (`decode_joint_latents`): synthetic latents go back through both VAE decoders; cat/ord values are sampled (`--sample_cats --sample_ords`, with temperature).
 
-The VAE run that feeds the next stages is `vae.run_to_use` in the config. It is not selected automatically (the VAE training makes several runs).
+Each VAE is trained several times (one run per seed). Every later stage uses the same run of each VAE: the lowest score among the runs whose beta controller converged, chosen by `scripts/utils/vae_runs.py` and printed in each stage's log. Each run is a different network, so its latents are always decoded with its own checkpoint.
 
 ## Data: the pipeline does its own preprocessing
 

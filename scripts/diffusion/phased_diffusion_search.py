@@ -284,6 +284,9 @@ def _run_config(
     # a same-named `vae_tabular` module that can't be imported side-by-side
     # in this process — hence the subprocess isolation there).
     if args.joint_config_path and args.processed_csv and os.path.exists(args.joint_config_path):
+        if not (args.vae_cat_metrics and args.vae_cont_metrics and args.vae_cat_model_dir and args.vae_cont_model_dir):
+            raise ValueError("--joint_config_path needs --vae_cat_metrics, --vae_cont_metrics, "
+                             "--vae_cat_model_dir and --vae_cont_model_dir")
         decoded_csv = os.path.join(run_dir, "synthetic_data_full.csv")
         if not os.path.exists(decoded_csv):
             decode_joint_latents(
@@ -449,8 +452,8 @@ def main() -> None:
     p.add_argument(
         "--best_vae_json", default=None, help="JSON with best VAE run (latents_file)."
     )
-    p.add_argument("--latent_npy", default="data/AllSZ_latents_test_run4.npy")
-    p.add_argument("--parent_root", default="exp/diffusion_search")
+    p.add_argument("--latent_npy", required=True)
+    p.add_argument("--parent_root", required=True)
     p.add_argument("--steps", type=int, default=10000)
     p.add_argument("--batch_size", type=int, default=256)
     p.add_argument("--lr", type=float, default=2e-5)
@@ -490,23 +493,23 @@ def main() -> None:
     )
     p.add_argument(
         "--vae_cat_metrics",
-        default="exp/vae_cat/run_metrics.csv",
-        help="Metrics CSV for the cat/ord VAE (used to auto-select its best checkpoint)",
+        default=None,
+        help="Metrics CSV for the cat/ord VAE (required with --joint_config_path)",
     )
     p.add_argument(
         "--vae_cont_metrics",
-        default="exp/vae_continue/run_metrics.csv",
-        help="Metrics CSV for the continuous VAE (used to auto-select its best checkpoint)",
+        default=None,
+        help="Metrics CSV for the continuous VAE (required with --joint_config_path)",
     )
     p.add_argument(
         "--vae_cat_model_dir",
-        default="exp/vae_cat/trained_model",
-        help="Directory containing cat/ord VAE checkpoints",
+        default=None,
+        help="Directory containing cat/ord VAE checkpoints (required with --joint_config_path)",
     )
     p.add_argument(
         "--vae_cont_model_dir",
-        default="exp/vae_continue/trained_model",
-        help="Directory containing continuous VAE checkpoints",
+        default=None,
+        help="Directory containing continuous VAE checkpoints (required with --joint_config_path)",
     )
     p.add_argument(
         "--cond_npy",

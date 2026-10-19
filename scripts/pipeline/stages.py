@@ -63,10 +63,8 @@ def build_stages(cfg, exp_dir):
     data_meta = P("processed", "metadata.json")
     data_qt = P("processed", "quantile_transformers.pkl")
 
-    # trained VAEs: the run selected in the config
-    run = cfg.vae.run_to_use
-    ckpt_cat = P("vae_cat", "trained_model", f"vae_run{run}_vae.pth")
-    ckpt_cont = P("vae_continue", "trained_model", f"vae_run{run}_vae.pth")
+    # trained VAEs: every stage picks the same run itself from the metrics CSVs
+    # (scripts/utils/vae_runs.py: lowest score among the runs whose beta converged)
     cat_metrics = P("vae_cat", "run_metrics.csv")
     cont_metrics = P("vae_continue", "run_metrics.csv")
     cat_model_dir = P("vae_cat", "trained_model")
@@ -130,10 +128,10 @@ def build_stages(cfg, exp_dir):
             "--data_csv", data_csv,
             "--vae_cat_metrics", cat_metrics,
             "--vae_cont_metrics", cont_metrics,
+            "--vae_cat_model_dir", cat_model_dir,
+            "--vae_cont_model_dir", cont_model_dir,
             "--out_dir", P("joint_latents"),
-            "--no_cross_attention",
-            "--checkpoint_cat", ckpt_cat,
-            "--checkpoint_cont", ckpt_cont]),
+            "--no_cross_attention"]),
         Stage("train_fusion", "train the cross-attention fusion", "scripts/joint_pipeline/train_fusion.py", [
             "--cat_latents", P("joint_latents", "latents_cat.npy"),
             "--cont_latents", P("joint_latents", "latents_cont.npy"),
@@ -144,16 +142,23 @@ def build_stages(cfg, exp_dir):
             "--batch_size", fus.batch_size,
             "--lr", fus.lr,
             "--vae_cat_metrics", cat_metrics,
-            "--vae_cont_metrics", cont_metrics]),
+            "--vae_cont_metrics", cont_metrics,
+            "--vae_cat_model_dir", cat_model_dir,
+            "--vae_cont_model_dir", cont_model_dir,
+            "--processed_csv", data_csv,
+            "--vae_cat_train_config", P("vae_cat", "trained_model", "train_config.json"),
+            "--vae_cont_train_config", P("vae_continue", "trained_model", "train_config.json"),
+            "--vae_cat_best_config", P("vae_cat", "best_vae_config.json"),
+            "--vae_cont_best_config", P("vae_continue", "best_vae_config.json")]),
 
         # ---- 3b. No-cross-attention baseline (encode + reconstruct)
         Stage("encode_nocross", "baseline: join the latents without fusion", "scripts/joint_pipeline/encode_joint_latents.py", [
             "--data_csv", data_csv,
             "--vae_cat_metrics", cat_metrics,
             "--vae_cont_metrics", cont_metrics,
+            "--vae_cat_model_dir", cat_model_dir,
+            "--vae_cont_model_dir", cont_model_dir,
             "--out_dir", P("joint_latents_nocross"),
-            "--checkpoint_cat", ckpt_cat,
-            "--checkpoint_cont", ckpt_cont,
             "--no_cross_attention"]),
         Stage("reconstruct_nocross", "check the baseline: decode it back", "scripts/joint_pipeline/decode_joint_latents.py", [
             "--latents_joint_path", P("joint_latents_nocross", "latents_joint.npy"),
@@ -162,8 +167,6 @@ def build_stages(cfg, exp_dir):
             "--vae_cont_metrics", cont_metrics,
             "--out_csv", P("joint_latents_nocross", "reconstructed_nocross.csv"),
             "--processed_csv", data_csv,
-            "--checkpoint_cat", ckpt_cat,
-            "--checkpoint_cont", ckpt_cont,
             "--quantile_transformers_pkl", data_qt,
             "--cat_model_dir", cat_model_dir,
             "--cont_model_dir", cont_model_dir]),
@@ -173,11 +176,11 @@ def build_stages(cfg, exp_dir):
             "--data_csv", data_csv,
             "--vae_cat_metrics", cat_metrics,
             "--vae_cont_metrics", cont_metrics,
+            "--vae_cat_model_dir", cat_model_dir,
+            "--vae_cont_model_dir", cont_model_dir,
             "--out_dir", P("joint_latents"),
             "--use_cross_attention",
-            "--fusion_checkpoint", P("joint_latents", "fusion_checkpoint.pth"),
-            "--checkpoint_cat", ckpt_cat,
-            "--checkpoint_cont", ckpt_cont]),
+            "--fusion_checkpoint", P("joint_latents", "fusion_checkpoint.pth")]),
         Stage("reconstruct_joint_latents", "check the fused latents: decode them back", "scripts/joint_pipeline/decode_joint_latents.py", [
             "--latents_joint_path", P("joint_latents", "latents_joint.npy"),
             "--joint_config_path", P("joint_latents", "joint_config.json"),
@@ -185,8 +188,6 @@ def build_stages(cfg, exp_dir):
             "--vae_cont_metrics", cont_metrics,
             "--out_csv", P("joint_latents", "reconstructed_joint.csv"),
             "--processed_csv", data_csv,
-            "--checkpoint_cat", ckpt_cat,
-            "--checkpoint_cont", ckpt_cont,
             "--cat_model_dir", cat_model_dir,
             "--cont_model_dir", cont_model_dir]),
 
@@ -226,8 +227,6 @@ def build_stages(cfg, exp_dir):
             "--cat_temp", dec.cat_temp,
             "--ord_temp", dec.ord_temp,
             "--decoded_out_csv", P("diffusion", "synthetic_data_decoded.csv"),
-            "--checkpoint_cat", ckpt_cat,
-            "--checkpoint_cont", ckpt_cont,
             "--cat_model_dir", cat_model_dir,
             "--cont_model_dir", cont_model_dir,
             "--quantile_transformers_pkl", data_qt,

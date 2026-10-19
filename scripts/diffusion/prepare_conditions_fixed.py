@@ -15,7 +15,7 @@ Outputs:
 
 Usage:
     python scripts/diffusion/prepare_conditions.py \
-        --processed_csv data/AllSZ_processed_test3.csv \
+        --processed_csv <run folder>/processed/dataset.csv \
         --out_npy exp/diffusion/cond.npy
 """
 
@@ -132,8 +132,8 @@ def main():
         {out_npy without .npy}_cardinalities.json : Column names and cardinalities.
     """
     p = argparse.ArgumentParser()
-    p.add_argument("--processed_csv", default="data/AllSZ_processed_test3.csv")
-    p.add_argument("--out_npy", default="exp/diffusion/cond.npy")
+    p.add_argument("--processed_csv", required=True)
+    p.add_argument("--out_npy", required=True)
     p.add_argument(
         "--cond_cols",
         nargs="+",

@@ -63,13 +63,13 @@ def main():
     p.add_argument(
         "--best_diffusion_json", default=None, help="JSON with best diffusion params."
     )
-    p.add_argument("--latent_npy", default="data/processed_latents_test_run4.npy")
+    p.add_argument("--latent_npy", required=True)
     p.add_argument(
         "--continuous_npy",
         default=None,
         help="Path to continuous variables .npy to concatenate with latents",
     )
-    p.add_argument("--parent_dir", default="exp/diffusion_latent_test_run4")
+    p.add_argument("--parent_dir", required=True)
     p.add_argument("--steps", type=int, default=20000)
     p.add_argument("--batch_size", type=int, default=256)
     p.add_argument("--lr", type=float, default=1e-5)
@@ -89,7 +89,7 @@ def main():
     )
     p.add_argument("--device", default=("cuda" if torch.cuda.is_available() else "cpu"))
     p.add_argument("--seed", type=int, default=0)
-    p.add_argument("--real_data_path", default="data/higgs-small")
+    p.add_argument("--real_data_path", default=None, help="Prepared dataset folder (only needed without --latent_npy)")
     p.add_argument("--sample", action="store_true", default=True)
     p.add_argument("--no-sample", action="store_false", dest="sample")
     p.add_argument("--skip_train", action="store_true", default=False,
@@ -253,6 +253,8 @@ def main():
         if args.latent_npy is not None:
             real_data_path = os.path.join(args.parent_dir, "vae_latents_dataset")
         else:
+            if args.real_data_path is None:
+                raise ValueError("--real_data_path is required when --latent_npy is not given")
             real_data_path = args.real_data_path
 
         num_samples = args.num_samples

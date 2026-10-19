@@ -188,7 +188,7 @@ def _multicond_postprocess(
 
 def sample(
     parent_dir,
-    real_data_path="data/higgs-small",
+    real_data_path=None,
     batch_size=2000,
     num_samples=0,
     model_type="mlp",
@@ -236,6 +236,8 @@ def sample(
     torch.manual_seed(seed)
     np.random.seed(seed)
 
+    if real_data_path is None:
+        raise ValueError("real_data_path is required")
     T = lib.Transformations(**T_dict)
     D = make_dataset(
         real_data_path,

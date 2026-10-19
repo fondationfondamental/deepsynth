@@ -320,7 +320,7 @@ def _prepare_latent_dataset_dir(
 
 def train(
     parent_dir,
-    real_data_path="data/higgs-small",
+    real_data_path=None,
     latent_npy=None,
     continuous_npy=None,
     cond_npy=None,
@@ -379,6 +379,8 @@ def train(
             continuous_npy=continuous_npy,
             cond_npy=cond_npy,
         )
+    if real_data_path is None:
+        raise ValueError("real_data_path is required when latent_npy is not given")
     real_data_path = os.path.normpath(real_data_path)
     parent_dir = os.path.normpath(parent_dir)
 

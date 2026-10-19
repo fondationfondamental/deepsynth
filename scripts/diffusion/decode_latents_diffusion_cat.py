@@ -162,7 +162,7 @@ def decode_latents(
     latents_path,
     processed_path,
     output_csv,
-    train_config_path="exp/vae_cat/train_config.json",
+    train_config_path,
     hidden_dim=256,
     nhead=8,
     emb_dim=3,

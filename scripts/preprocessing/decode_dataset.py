@@ -1,10 +1,10 @@
 """scripts/preprocessing/decode_dataset.py
 
 Inverse of build_dataset.py: turn an encoded dataset (same column layout as
-AllSZ_processed_test3.csv — integer codes for cat/ord, quantile-normalized
-floats for continuous/heure) back into human-readable values. Meant for
-synthetic data produced by a generative model trained on
-AllSZ_processed_test3.csv, so it comes out in the original units/labels.
+the processed dataset of build_dataset.py — integer codes for cat/ord,
+quantile-normalized floats for continuous/heure) back into human-readable
+values. Meant for synthetic data produced by a generative model trained on
+that processed dataset, so it comes out in the original units/labels.
 
 Requires the two artifacts build_dataset.py saves alongside the encoded CSV:
   - the metadata JSON (column types + cat/ord code -> label legends)
@@ -31,10 +31,6 @@ import pickle
 
 import numpy as np
 import pandas as pd
-
-METADATA_JSON = "data/BP_processed_metadata_gaspard.json"
-QUANTILE_PKL = "data/BP_processed_quantile_transformers_gaspard.pkl"
-
 
 def load_encoded(path, meta):
     """Read an encoded CSV, dropping the metadata/type row if present.
@@ -98,11 +94,11 @@ def inverse_quantile(values, qt):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Decode an AllSZ-style encoded CSV back to readable values")
+    parser = argparse.ArgumentParser(description="Decode an encoded CSV (made by build_dataset.py) back to readable values")
     parser.add_argument("--input", required=True)
     parser.add_argument("--output", required=True)
-    parser.add_argument("--metadata", default=METADATA_JSON)
-    parser.add_argument("--quantile-transformers", default=QUANTILE_PKL)
+    parser.add_argument("--metadata", required=True, help="Metadata JSON written by build_dataset.py")
+    parser.add_argument("--quantile-transformers", required=True, help="Quantile transformers pickle written by build_dataset.py")
     args = parser.parse_args()
 
     with open(args.metadata) as f:

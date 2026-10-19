@@ -250,7 +250,6 @@ def _validate(v):
     # ---- vae
     v.integer("vae.z_dim", minimum=1)
     v.number("vae.target_kld", minimum=0, min_open=True)
-    v.integer("vae.run_to_use", minimum=1)
     v.names("vae.search_phases", "phase names, e.g. phase1")
     for key, (integer, minimum, min_open) in CONTINUOUS_SEARCH.items():
         v.numbers(f"vae.continuous_search.{key}", integer, minimum, min_open)

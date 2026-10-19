@@ -43,7 +43,6 @@ conditioning:
 vae:
   z_dim:                      # latent dimension of the categorical VAE, e.g. 64
   target_kld:                 # target KLD of the categorical VAE, e.g. 2.0
-  run_to_use: 3               # which of the VAE training runs feeds the next stages
   search_phases: [phase1, phase2, phase3, phase4]
   continuous_search:          # continuous VAE: candidate values of its grid search, phase by phase.
                               # Several values = searched, one value = fixed.

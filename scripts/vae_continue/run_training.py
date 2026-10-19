@@ -40,25 +40,25 @@ def parse_args():
     parser.add_argument(
         "--processed_csv",
         type=str,
-        default="data/BP_processed.csv",
+        required=True,
         help="Path to the preprocessed CSV file with two-row header",
     )
     parser.add_argument(
         "--best_config",
         type=str,
-        default="exp/vae_continue/best_vae_config.json",
+        required=True,
         help="File of best configuration found by hyperparameter search (JSON)",
     )
     parser.add_argument(
         "--results_csv",
         type=str,
-        default="exp/vae_continue/run_metrics.csv",
+        required=True,
         help="CSV file to save per-run metrics and config",
     )
     parser.add_argument(
         "--output_dir",
         type=str,
-        default="exp/vae_continue",
+        required=True,
         help="Directory to save trained model, latents, and train_config.json",
     )
     return parser.parse_args()

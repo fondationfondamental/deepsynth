@@ -6,16 +6,16 @@ representation for downstream diffusion model training.
 
 Pipeline:
     metrics CSVs (cat + cont)
-        → get_best_checkpoint()       – select the best run per VAE
+        → select_best_run()           – the same best run per VAE as every other stage
         → copy latents_{cat,cont}.npy
         → (optional) CrossAttentionFusion
         → np.concatenate
         → latents_joint.npy + joint_config.json
 
 Module structure:
-    1. get_best_checkpoint()    – pick the best VAE run from a metrics CSV
-    2. encode_joint_latents()   – full encoding + fusion pipeline
-    3. __main__                 – CLI entry point
+    1. encode_joint_latents()   – full encoding + fusion pipeline
+    2. __main__                 – CLI entry point
+(The run selection is scripts/utils/vae_runs.py.)
 """
 
 import argparse
@@ -35,73 +35,20 @@ sys.path.insert(0, "scripts/vae_continue")
 sys.path.insert(0, "scripts/joint_pipeline")
 
 from cross_attention import CrossAttentionFusion
+from scripts.utils.vae_runs import checkpoint_of, select_best_run
 
 
-# 1. Best-checkpoint selector
-
-
-def get_best_checkpoint(metrics_csv, checkpoint):
-    """Select the best VAE checkpoint from a run-metrics CSV.
-
-    Valid runs are those where the β controller converged within bound.
-    Among them, the run with the lowest composite score is chosen.  The
-    corresponding checkpoint path is reconstructed from the run number
-    embedded in the latents filename.
-
-    Args:
-        metrics_csv (str): Path to the CSV produced by run_training.py.
-                           Required columns: beta_ok (bool), score (float),
-                           latents_file (str).
-
-    Returns:
-        tuple[str, str]:
-            checkpoint    : Absolute path to the best .pth model file.
-            latents_file  : Path to the matching .npy latents array.
-
-    Raises:
-        ValueError: If no valid runs exist, or if the run number cannot be
-                    parsed from the latents filename.
-        FileNotFoundError: If the reconstructed checkpoint path does not exist.
-    """
-    df = pd.read_csv(metrics_csv)
-
-    # Keep only runs where β stayed within the acceptable range
-    valid_runs = df[df["beta_ok"] == True]
-    if len(valid_runs) == 0:
-        raise ValueError(f"No valid runs found in {metrics_csv}")
-
-    # Lower score is better (composite metric from evaluate_model)
-    best_run = valid_runs.loc[valid_runs["score"].idxmin()]
-    latents_file = best_run["latents_file"]
-
-    # Extract the run index from a filename like "…_run3.npy"
-    match = re.search(r"run(\d+)", latents_file)
-    if not match:
-        raise ValueError(f"Cannot extract run number from {latents_file}")
-
-    run_num = match.group(1)
-    # The checkpoint lives next to the metrics CSV, named "vae_run{N}_vae.pth"
-    # base_dir = os.path.dirname(metrics_csv)
-    # checkpoint = os.path.join(base_dir, f"vae_run{run_num}_vae.pth")
-
-    if not os.path.exists(checkpoint):
-        raise FileNotFoundError(f"Checkpoint not found: {checkpoint}")
-
-    print(f"✓ Best run: {run_num} (score={best_run['score']:.4f})")
-    print(f"  Checkpoint: {checkpoint}")
-    print(f"  Latents: {latents_file}")
-
-    return checkpoint, latents_file
-
-
-# 2. Full encoding and fusion pipeline
+# Full encoding and fusion pipeline
 
 
 def encode_joint_latents(
-    data_csv="data/AllSZ_processed_test3.csv",
-    vae_cat_metrics="exp/vae_cat/run_metrics.csv",
-    vae_cont_metrics="exp/vae_continue/run_metrics.csv",
-    out_dir="exp/joint_latents",
+    *,
+    data_csv,
+    vae_cat_metrics,
+    vae_cont_metrics,
+    vae_cat_model_dir,
+    vae_cont_model_dir,
+    out_dir,
     use_cross_attention=True,
     no_normalize=False,
     hidden_dim=128,
@@ -116,7 +63,7 @@ def encode_joint_latents(
     non-linear interactions between the two modalities.
 
     Steps:
-        1. Select the best checkpoint for each VAE via get_best_checkpoint().
+        1. Select the best run of each VAE (select_best_run, shared by every stage).
         2. Copy the corresponding latent arrays into out_dir.
         3. Load both arrays and verify they have the same number of samples.
         4. Normalize latents to mean=0, std=1 for diffusion training.
@@ -153,8 +100,12 @@ def encode_joint_latents(
 
     # Step 1: pick the best checkpoint for each VAE
     print("\n[1/5] Best runs selection")
-    vae_cat_checkpoint, cat_latents_file = get_best_checkpoint(vae_cat_metrics, args.checkpoint_cat)
-    vae_cont_checkpoint, cont_latents_file = get_best_checkpoint(vae_cont_metrics, args.checkpoint_cont)
+    cat_run, cat_latents_file = select_best_run(vae_cat_metrics)
+    vae_cat_checkpoint = checkpoint_of(cat_run, vae_cat_model_dir)
+    cont_run, cont_latents_file = select_best_run(vae_cont_metrics)
+    vae_cont_checkpoint = checkpoint_of(cont_run, vae_cont_model_dir)
+    print(f"  VAE cat/ord run: {cat_run}  ({vae_cat_checkpoint})")
+    print(f"  VAE continuous run: {cont_run}  ({vae_cont_checkpoint})")
 
     # Step 2: copy the pre-computed latent arrays into out_dir
     print("\n[2/5] Copy cat/ord latents")
@@ -230,15 +181,19 @@ def encode_joint_latents(
         d_cont = z_cont.shape[1]
 
         # Load checkpoint first to recover architecture params saved during training
-        checkpoint = None
-        if fusion_checkpoint and Path(fusion_checkpoint).exists():
-            print(f"  Loading trained fusion from {fusion_checkpoint}")
-            checkpoint = torch.load(fusion_checkpoint, map_location=device)
+        # A trained fusion is required: without it the fusion would be random weights.
+        if not fusion_checkpoint or not Path(fusion_checkpoint).exists():
+            raise FileNotFoundError(
+                f"Fusion checkpoint not found: {fusion_checkpoint}. "
+                "Train the fusion first (train_fusion.py), or use --no_cross_attention."
+            )
+        print(f"  Loading trained fusion from {fusion_checkpoint}")
+        checkpoint = torch.load(fusion_checkpoint, map_location=device)
 
-        ckpt_hidden_dim = (checkpoint or {}).get("hidden_dim", hidden_dim)
-        ckpt_d_tok      = (checkpoint or {}).get("d_tok",       None)
-        ckpt_n_cat      = (checkpoint or {}).get("n_cat_features", None)
-        ckpt_n_cont     = (checkpoint or {}).get("n_cont_features", None)
+        ckpt_hidden_dim = checkpoint.get("hidden_dim", hidden_dim)
+        ckpt_d_tok      = checkpoint.get("d_tok",       None)
+        ckpt_n_cat      = checkpoint.get("n_cat_features", None)
+        ckpt_n_cont     = checkpoint.get("n_cont_features", None)
 
         fusion = CrossAttentionFusion(
             d_cat=d_cat,
@@ -250,18 +205,8 @@ def encode_joint_latents(
             d_tok=ckpt_d_tok,
         ).to(device)
 
-        if checkpoint is not None:
-            fusion.load_state_dict(checkpoint["fusion_state_dict"])
-            print(
-                f"  Loaded checkpoint (trained for {checkpoint.get('epochs_trained', 'unknown')} epochs)"
-            )
-        else:
-            print(
-                "  Warning: No trained fusion checkpoint provided, using random weights"
-            )
-            print(
-                "  Train fusion first with: python scripts/joint_pipeline/train_fusion.py"
-            )
+        fusion.load_state_dict(checkpoint["fusion_state_dict"])
+        print(f"  Loaded checkpoint (trained for {checkpoint.get('epochs_trained', 'unknown')} epochs)")
 
         fusion.eval()
         with torch.no_grad():
@@ -271,7 +216,7 @@ def encode_joint_latents(
         latents_cat_enriched = z_cat_enriched.cpu().numpy()
         latents_cont_enriched = z_cont_enriched.cpu().numpy()
 
-        print(f"  Applied fusion (hidden_dim={hidden_dim})")
+        print(f"  Applied fusion (hidden_dim={ckpt_hidden_dim})")
         print(f"  Cat enriched  : {latents_cat_enriched.shape}")
         print(f"  Cont enriched : {latents_cont_enriched.shape}")
 
@@ -296,7 +241,7 @@ def encode_joint_latents(
         "cat_latents_file": cat_latents_file,
         "cont_latents_file": cont_latents_file,
         "use_cross_attention": use_cross_attention,
-        "fusion_hidden_dim": hidden_dim if use_cross_attention else None,
+        "fusion_hidden_dim": ckpt_hidden_dim if use_cross_attention else None,
         "fusion_dropout": dropout if use_cross_attention else None,
         "latent_normalization": {
             "cat_mean": cat_mean.tolist(),
@@ -330,22 +275,22 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--data_csv",
-        default="data/AllSZ_processed_test3.csv",
+        required=True,
         help="Path to preprocessed data CSV",
     )
     parser.add_argument(
         "--vae_cat_metrics",
-        default="exp/vae_cat/run_metrics.csv",
+        required=True,
         help="Path to VAE cat/ord metrics CSV",
     )
     parser.add_argument(
         "--vae_cont_metrics",
-        default="exp/vae_continue/run_metrics.csv",
+        required=True,
         help="Path to VAE continue metrics CSV",
     )
     parser.add_argument(
         "--out_dir",
-        default="exp/joint_latents",
+        required=True,
         help="Output directory for joint latents",
     )
     parser.add_argument(
@@ -382,14 +327,14 @@ if __name__ == "__main__":
         help="Path to trained fusion checkpoint (.pth)",
     )
     parser.add_argument(
-        "--checkpoint_cat",
-        default=None,
-        help="Path to trained VAE cat/ord checkpoint (.pth)",
+        "--vae_cat_model_dir",
+        required=True,
+        help="Folder with the cat/ord VAE checkpoints (run_training.py's --output_dir)",
     )
     parser.add_argument(
-        "--checkpoint_cont",
-        default=None,
-        help="Path to trained VAE continue checkpoint (.pth)",
+        "--vae_cont_model_dir",
+        required=True,
+        help="Folder with the continuous VAE checkpoints (run_training.py's --output_dir)",
     )
     args = parser.parse_args()
 
@@ -401,6 +346,8 @@ if __name__ == "__main__":
         data_csv=args.data_csv,
         vae_cat_metrics=args.vae_cat_metrics,
         vae_cont_metrics=args.vae_cont_metrics,
+        vae_cat_model_dir=args.vae_cat_model_dir,
+        vae_cont_model_dir=args.vae_cont_model_dir,
         out_dir=args.out_dir,
         use_cross_attention=args.use_cross_attention,
         no_normalize=args.no_normalize,

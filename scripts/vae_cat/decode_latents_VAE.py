@@ -34,6 +34,8 @@ from vae_tabular import TabVAE
 # ---------------------------------------------------------------------------
 
 
+from scripts.utils.vae_runs import checkpoint_of, select_best_run
+
 def load_metadata_and_cardinalities(processed_path):
     """Parse a preprocessed CSV to recover column types and category counts.
 
@@ -149,7 +151,7 @@ def decode_latents(
     latents_path,
     processed_path,
     output_csv,
-    train_config_path="exp/vae_cat/train_config.json",
+    train_config_path,
     hidden_dim=256,
     nhead=8,
     emb_dim=3,
@@ -354,29 +356,23 @@ def main():
         default=None,
         help="Path to .npy latents file (auto-selected if not provided)",
     )
-    parser.add_argument("--processed", default="data/BP_processed.csv")
-    parser.add_argument("--output", default="exp/vae_cat/synth_vae_best_encoded.csv")
+    parser.add_argument("--processed", required=True)
+    parser.add_argument("--output", required=True)
     parser.add_argument("--hidden-dim", type=int, default=256)
     parser.add_argument("--nhead", type=int, default=8)
     parser.add_argument("--emb-dim", type=int, default=3)
     parser.add_argument("--device", default=None)
     parser.add_argument(
         "--metrics_csv",
-        default="exp/vae_cat/run_metrics.csv",
+        required=True,
         help="Metrics CSV to find best run",
-    )
-    parser.add_argument(
-        "--select_best",
-        action="store_true",
-        default=True,
-        help="Use best run from metrics CSV",
     )
     parser.add_argument(
         "--out_prefix", default="vae_model", help="Checkpoint prefix"
     )
     parser.add_argument(
         "--model_dir",
-        default="exp/vae_cat/trained_model",
+        required=True,
         help="Directory produced by run_training.py's --output_dir "
         "(used to locate checkpoints, latents/, and train_config.json "
         "when --checkpoint/--latents/--train_config are not given)",
@@ -392,20 +388,12 @@ def main():
         args.train_config = f"{args.model_dir}/train_config.json"
 
     if args.checkpoint is None or args.latents is None:
-        if not os.path.exists(args.metrics_csv):
-            raise FileNotFoundError(f"Metrics CSV not found: {args.metrics_csv}")
-
-        metrics = pd.read_csv(args.metrics_csv)
-        if args.select_best:
-            best_row = metrics.loc[metrics["score"].idxmin()]
-            run_id = best_row["run"]
-        else:
-            run_id = 1
-
+        run_id, latents_file = select_best_run(args.metrics_csv)
+        print(f"Selected VAE run: {run_id}")
         if args.checkpoint is None:
-            args.checkpoint = f"{args.model_dir}/vae_run{run_id}_vae.pth"
+            args.checkpoint = checkpoint_of(run_id, args.model_dir)
         if args.latents is None:
-            args.latents = f"{args.model_dir}/latents/latents_run{run_id}.npy"
+            args.latents = latents_file
 
     for path in (args.checkpoint, args.latents, args.processed):
         if not os.path.exists(path):

@@ -69,7 +69,7 @@ def describe_run(cfg, exp, n_warnings):
         ("Check", f"input OK, {n_warnings} warning{'s' if n_warnings != 1 else ''}"),
         ("Conditioning", ", ".join(cfg.conditioning.columns)),
         ("Settings", f"categorical VAE z_dim {cfg.vae.z_dim}, target_kld {cfg.vae.target_kld} | "
-                     f"VAE run used: {cfg.vae.run_to_use}"),
+                     "VAE run: best score of each VAE"),
         ("", f"fusion {cfg.fusion.epochs} epochs, lr {cfg.fusion.lr} | "
              f"diffusion {cfg.diffusion.num_samples} samples, cfg_scale {cfg.diffusion.cfg_scale}"),
     ]

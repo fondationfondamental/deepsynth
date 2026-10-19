@@ -299,9 +299,9 @@ def train_fusion(
     lr=3e-4,
     device="cuda",
     processed_csv="data/AllSZ_processed_test3.csv",
-    vae_cat_metrics="exp/vae_cat/AllSZ_run_metrics.csv",
+    vae_cat_metrics="exp/vae_cat/run_metrics.csv",
     vae_cat_train_config="exp/vae_cat/train_config.json",
-    vae_cont_metrics="exp/vae_continue/AllSZ_run_metrics.csv",
+    vae_cont_metrics="exp/vae_continue/run_metrics.csv",
     vae_cont_train_config="exp/vae_continue/train_config.json",
 ):
     """Train the LatentFusion cross-attention module.
@@ -531,9 +531,9 @@ def parse_args():
     parser.add_argument("--device",       default="cuda")
     parser.add_argument("--processed_csv", default="data/BP_processed.csv")
     # Meilleur checkpoint sélectionné automatiquement depuis les métriques
-    parser.add_argument("--vae_cat_metrics",       default="exp/vae_cat/AllSZ_run_metrics.csv")
+    parser.add_argument("--vae_cat_metrics",       default="exp/vae_cat/run_metrics.csv")
     parser.add_argument("--vae_cat_train_config",  default="exp/vae_cat/train_config.json")
-    parser.add_argument("--vae_cont_metrics",      default="exp/vae_continue/AllSZ_run_metrics.csv")
+    parser.add_argument("--vae_cont_metrics",      default="exp/vae_continue/run_metrics.csv")
     parser.add_argument("--vae_cont_train_config", default="exp/vae_continue/train_config.json")
     return parser.parse_args()
 

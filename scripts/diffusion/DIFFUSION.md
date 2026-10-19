@@ -252,8 +252,8 @@ model actually contributes: if the two are similar, the model is not learning us
 ```bash
 PYTHONPATH=. python scripts/diffusion/sample_from_prior.py \
     --joint_config_path exp/joint_latents/joint_config.json \
-    --vae_cat_metrics exp/vae_cat/AllSZ_run_metrics.csv \
-    --vae_cont_metrics exp/vae_continue/AllSZ_run_metrics.csv \
+    --vae_cat_metrics exp/vae_cat/run_metrics.csv \
+    --vae_cont_metrics exp/vae_continue/run_metrics.csv \
     --n_samples 5529 \
     --out_csv exp/prior_baseline/synthetic_data_prior.csv
 ```
@@ -262,7 +262,7 @@ PYTHONPATH=. python scripts/diffusion/sample_from_prior.py \
 
 ### `select_best_vae_run.py`
 
-Utility script. Reads a VAE metrics CSV (`AllSZ_run_metrics.csv`) and returns the
+Utility script. Reads a VAE metrics CSV (`run_metrics.csv`) and returns the
 path to the checkpoint of the run with the lowest composite score.
 Used internally by other scripts — not called directly by the pipeline.
 

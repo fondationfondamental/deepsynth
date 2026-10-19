@@ -68,8 +68,8 @@ python scripts/vae/run_training.py \
     --processed_csv data/AllSZ_processed_test.csv \
     --best_config exp/vae/best_vae_config.json \
     --out_prefix exp/vae/vae_model \
-    --latents_out exp/vae/AllSZ_latents_run{run}.npy \
-    --metrics_csv exp/vae/AllSZ_run_metrics.csv \
+    --latents_out exp/vae/latents_run{run}.npy \
+    --metrics_csv exp/vae/run_metrics.csv \
     --runs 3
 ```
 
@@ -87,8 +87,8 @@ python scripts/vae/run_training.py \
 
 **Outputs** :
 - `exp/vae/vae_model_run1_vae.pth`, `run2`, `run3` : Model checkpoints
-- `exp/vae/latents/AllSZ_latents_run1.npy`, `run2`, `run3` : Latent vectors
-- `exp/vae/AllSZ_run_metrics.csv` : Comparative metrics of the runs
+- `exp/vae/latents/latents_run1.npy`, `run2`, `run3` : Latent vectors
+- `exp/vae/run_metrics.csv` : Comparative metrics of the runs
 - `exp/vae/train_config.json` : Training configuration (column lists)
 
 ---
@@ -98,7 +98,7 @@ python scripts/vae/run_training.py \
 
 ```bash
 python scripts/vae/decode_latents_VAE.py \
-    --metrics_csv exp/vae/AllSZ_run_metrics.csv \
+    --metrics_csv exp/vae/run_metrics.csv \
     --select_best \
     --processed data/AllSZ_processed_test.csv \
     --output exp/vae/synth_vae_best_encoded.csv
@@ -107,7 +107,7 @@ python scripts/vae/decode_latents_VAE.py \
 **Goal** : Decode the latent vectors into synthetic tabular data.
 
 **Functionality** :
-1. Automatically selects the best run from `AllSZ_run_metrics.csv`
+1. Automatically selects the best run from `run_metrics.csv`
 2. Loads the `.pth` checkpoint and corresponding `.npy` latents
 3. Reconstructs the data :
    - **Categorical** : `argmax(logits)` → encoded integers
@@ -303,7 +303,7 @@ Complete pipeline:
 6. Export CSV with metadata
 
 ##### `select_best_run()`
-Read `AllSZ_run_metrics.csv` and return the index of the run with the lowest score.
+Read `run_metrics.csv` and return the index of the run with the lowest score.
 
 
 ---

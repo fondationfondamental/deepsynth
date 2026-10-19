@@ -104,8 +104,8 @@ def get_best_checkpoint(metrics_csv, model_dir, checkpoint=None):
 def decode_joint_latents(
     latents_joint_path="exp/diffusion/run/X_num_train.npy",
     joint_config_path="exp/joint_latents/joint_config.json",
-    vae_cat_metrics="exp/vae_cat/AllSZ_run_metrics.csv",
-    vae_cont_metrics="exp/vae_continue/AllSZ_run_metrics.csv",
+    vae_cat_metrics="exp/vae_cat/run_metrics.csv",
+    vae_cont_metrics="exp/vae_continue/run_metrics.csv",
     vae_cat_model_dir="exp/vae_cat/trained_model",
     vae_cont_model_dir="exp/vae_continue/trained_model",
     out_csv="exp/diffusion/synthetic_data_full.csv",
@@ -395,12 +395,12 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--vae_cat_metrics",
-        default="exp/vae_cat/AllSZ_run_metrics.csv",
+        default="exp/vae_cat/run_metrics.csv",
         help="Path to the cat/ord VAE run-metrics CSV",
     )
     parser.add_argument(
         "--vae_cont_metrics",
-        default="exp/vae_continue/AllSZ_run_metrics.csv",
+        default="exp/vae_continue/run_metrics.csv",
         help="Path to the continuous VAE run-metrics CSV",
     )
     parser.add_argument(

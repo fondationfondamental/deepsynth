@@ -99,8 +99,8 @@ def get_best_checkpoint(metrics_csv, checkpoint):
 
 def encode_joint_latents(
     data_csv="data/AllSZ_processed_test3.csv",
-    vae_cat_metrics="exp/vae_cat/AllSZ_run_metrics.csv",
-    vae_cont_metrics="exp/vae_continue/AllSZ_run_metrics.csv",
+    vae_cat_metrics="exp/vae_cat/run_metrics.csv",
+    vae_cont_metrics="exp/vae_continue/run_metrics.csv",
     out_dir="exp/joint_latents",
     use_cross_attention=True,
     no_normalize=False,
@@ -335,12 +335,12 @@ if __name__ == "__main__":
     )
     parser.add_argument(
         "--vae_cat_metrics",
-        default="exp/vae_cat/AllSZ_run_metrics.csv",
+        default="exp/vae_cat/run_metrics.csv",
         help="Path to VAE cat/ord metrics CSV",
     )
     parser.add_argument(
         "--vae_cont_metrics",
-        default="exp/vae_continue/AllSZ_run_metrics.csv",
+        default="exp/vae_continue/run_metrics.csv",
         help="Path to VAE continue metrics CSV",
     )
     parser.add_argument(

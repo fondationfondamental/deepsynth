@@ -110,8 +110,8 @@ PYTHONPATH=. python scripts/joint_pipeline/train_fusion.py \
     --cont_latents exp/joint_latents/latents_cont.npy \
     --output_dir   exp/joint_latents \
     --hidden_dim 128 --epochs 300 --batch_size 256 --lr 3e-4 \
-    --vae_cat_metrics  exp/vae_cat/AllSZ_run_metrics.csv \
-    --vae_cont_metrics exp/vae_continue/AllSZ_run_metrics.csv
+    --vae_cat_metrics  exp/vae_cat/run_metrics.csv \
+    --vae_cont_metrics exp/vae_continue/run_metrics.csv
 ```
 
 ---

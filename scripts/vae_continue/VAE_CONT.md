@@ -106,7 +106,7 @@ L = rec_num + 0.05·rec_num_mean + β·KLD + mask_weight·mask_loss
 
 **Outputs per training run:**
 - `exp/vae_continue/vae_run<k>_vae.pth` — best-epoch checkpoint
-- `exp/vae_continue/latents/AllSZ_latents_run<k>.npy` — latent matrix (N, z_dim)
+- `exp/vae_continue/latents/latents_run<k>.npy` — latent matrix (N, z_dim)
   (sampled with reparameterization, not the deterministic mean)
 - `exp/vae_continue/vae_run<k>_loss_history.pkl` — training curves
 
@@ -167,9 +167,9 @@ from `best_vae_config.json`, evaluates each run, and selects the best one.
 `β_final ≥ beta_max`. Only `beta_ok=True` runs participate in best-run selection.
 
 **Outputs:**
-- `exp/vae_continue/AllSZ_run_metrics.csv` — per-run metrics + config
+- `exp/vae_continue/run_metrics.csv` — per-run metrics + config
 - `exp/vae_continue/train_config.json` — `{"continuous_cols": [...], "cat_cols": [], "ord_cols": []}` (used by decoders)
-- `exp/vae_continue/latents/AllSZ_latents_run<k>.npy` — latent vectors (reparameterized z)
+- `exp/vae_continue/latents/latents_run<k>.npy` — latent vectors (reparameterized z)
 
 **Usage:**
 ```bash
@@ -198,7 +198,7 @@ calls `decode_latents_diffusion_cont.py` instead (more options, MDN sampling).
 ```bash
 PYTHONPATH=scripts/vae_continue python scripts/vae_continue/decode_latents_VAE.py \
     --checkpoint exp/vae_continue/vae_run2_vae.pth \
-    --latents exp/vae_continue/latents/AllSZ_latents_run2.npy \
+    --latents exp/vae_continue/latents/latents_run2.npy \
     --processed data/AllSZ_processed_test3.csv \
     --output exp/vae_continue/synth_vae_best_encoded.csv
 ```

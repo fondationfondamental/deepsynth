@@ -362,7 +362,7 @@ def main():
     parser.add_argument("--device", default=None)
     parser.add_argument(
         "--metrics_csv",
-        default="exp/vae_cat/AllSZ_run_metrics.csv",
+        default="exp/vae_cat/run_metrics.csv",
         help="Metrics CSV to find best run",
     )
     parser.add_argument(
@@ -405,7 +405,7 @@ def main():
         if args.checkpoint is None:
             args.checkpoint = f"{args.model_dir}/vae_run{run_id}_vae.pth"
         if args.latents is None:
-            args.latents = f"{args.model_dir}/latents/BP_latents_run{run_id}.npy"
+            args.latents = f"{args.model_dir}/latents/latents_run{run_id}.npy"
 
     for path in (args.checkpoint, args.latents, args.processed):
         if not os.path.exists(path):

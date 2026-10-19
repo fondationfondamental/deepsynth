@@ -13,10 +13,10 @@ Pipeline:
          →  evaluate_model()
          →  encode_dataset_and_save()
          →  select best run by composite score among beta_ok runs
-         →  exp/vae_continue/latents/AllSZ_latents_run<k>.npy
+         →  exp/vae_continue/latents/latents_run<k>.npy
 
 Output files:
-    exp/vae_continue/AllSZ_run_metrics.csv   Per-run metrics + config.
+    exp/vae_continue/run_metrics.csv   Per-run metrics + config.
     exp/vae_continue/train_config.json       Column lists (continuous_cols, cat_cols, ord_cols).
     exp/vae_continue/latents/*.npy           Latent vectors for each run.
 """
@@ -52,7 +52,7 @@ def parse_args():
     parser.add_argument(
         "--results_csv",
         type=str,
-        default="exp/vae_continue/AllSZ_run_metrics.csv",
+        default="exp/vae_continue/run_metrics.csv",
         help="CSV file to save per-run metrics and config",
     )
     parser.add_argument(
@@ -286,7 +286,7 @@ for run_idx in range(3):
     # Save the latent representations
     # ------------------------------------------------------------------
 
-    out_file = f"{args.output_dir}/latents/AllSZ_latents_run{run_idx + 1}.npy"
+    out_file = f"{args.output_dir}/latents/latents_run{run_idx + 1}.npy"
     os.makedirs(os.path.dirname(out_file), exist_ok=True)
     encode_dataset_and_save(
         model=model,

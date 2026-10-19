@@ -490,12 +490,12 @@ def main() -> None:
     )
     p.add_argument(
         "--vae_cat_metrics",
-        default="exp/vae_cat/BP_run_metrics.csv",
+        default="exp/vae_cat/run_metrics.csv",
         help="Metrics CSV for the cat/ord VAE (used to auto-select its best checkpoint)",
     )
     p.add_argument(
         "--vae_cont_metrics",
-        default="exp/vae_continue/BP_run_metrics.csv",
+        default="exp/vae_continue/run_metrics.csv",
         help="Metrics CSV for the continuous VAE (used to auto-select its best checkpoint)",
     )
     p.add_argument(

@@ -81,7 +81,7 @@ L = rec_cat + rec_ord + β·KLD + mask_weight·mask_loss + corr_ssim_weight·ssi
 
 **Outputs per training run:**
 - `exp/vae_cat/vae_run<k>_vae.pth` — best-epoch checkpoint
-- `exp/vae_cat/latents/AllSZ_latents_run<k>.npy` — latent matrix (N, z_dim)
+- `exp/vae_cat/latents/latents_run<k>.npy` — latent matrix (N, z_dim)
 
 ---
 
@@ -132,9 +132,9 @@ Trains the TabVAE 3 times (seeds 42, 43, 44) using the best configuration from
 `β_final ≥ beta_max`. Only `beta_ok=True` runs participate in best-run selection.
 
 **Outputs:**
-- `exp/vae_cat/AllSZ_run_metrics.csv` — per-run metrics + config
+- `exp/vae_cat/run_metrics.csv` — per-run metrics + config
 - `exp/vae_cat/train_config.json` — `{"cat_cols": [...], "ord_cols": [...]}` (used by decoders)
-- `exp/vae_cat/latents/AllSZ_latents_run<k>.npy` — latent vectors
+- `exp/vae_cat/latents/latents_run<k>.npy` — latent vectors
 
 **Usage:**
 ```bash
@@ -164,7 +164,7 @@ Primarily used for standalone inspection; the diffusion pipeline calls
 ```bash
 PYTHONPATH=scripts/vae_cat python scripts/vae_cat/decode_latents_VAE.py \
     --checkpoint exp/vae_cat/vae_run2_vae.pth \
-    --latents exp/vae_cat/latents/AllSZ_latents_run2.npy \
+    --latents exp/vae_cat/latents/latents_run2.npy \
     --processed data/AllSZ_processed_test3.csv \
     --output exp/vae_cat/synth_vae_best_encoded.csv
 ```

@@ -67,8 +67,8 @@ def build_stages(cfg, exp_dir):
     run = cfg.vae.run_to_use
     ckpt_cat = P("vae_cat", "trained_model", f"vae_run{run}_vae.pth")
     ckpt_cont = P("vae_continue", "trained_model", f"vae_run{run}_vae.pth")
-    cat_metrics = P("vae_cat", "BP_run_metrics.csv")
-    cont_metrics = P("vae_continue", "BP_run_metrics.csv")
+    cat_metrics = P("vae_cat", "run_metrics.csv")
+    cont_metrics = P("vae_continue", "run_metrics.csv")
     cat_model_dir = P("vae_cat", "trained_model")
     cont_model_dir = P("vae_continue", "trained_model")
 

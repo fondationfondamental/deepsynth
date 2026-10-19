@@ -358,60 +358,24 @@ def decode_latents(
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--checkpoint",
-        default=None,
-        help="Path to .pth checkpoint (auto-selected if not provided)",
-    )
-    parser.add_argument(
-        "--latents",
-        default=None,
-        help="Path to .npy latents file (auto-selected if not provided)",
-    )
-    parser.add_argument("--processed", default="data/BP_processed.csv")
-    parser.add_argument("--output", default="exp/vae_cat/synth_vae_best_encoded.csv")
+    parser.add_argument("--checkpoint", required=True, help="Path to the VAE .pth checkpoint")
+    parser.add_argument("--latents", required=True, help="Path to the .npy latents to decode")
+    parser.add_argument("--processed", required=True, help="Processed CSV (column layout and cardinalities)")
+    parser.add_argument("--output", required=True, help="Output CSV")
     parser.add_argument("--hidden-dim", type=int, default=256)
     parser.add_argument("--nhead", type=int, default=8)
     parser.add_argument("--emb-dim", type=int, default=3)
     parser.add_argument("--device", default=None)
-    parser.add_argument(
-        "--metrics_csv",
-        default="AllSZ_run_metrics.csv",
-        help="Metrics CSV to find best run",
-    )
-    parser.add_argument(
-        "--select_best",
-        action="store_true",
-        default=True,
-        help="Use best run from metrics CSV",
-    )
-    parser.add_argument("--out_prefix", default="vae_model", help="Checkpoint prefix")
     parser.add_argument("--sample_cats", action="store_true", default=False)
     parser.add_argument("--sample_ords", action="store_true", default=False)
     parser.add_argument("--cat_temp", type=float, default=1.0)
     parser.add_argument("--ord_temp", type=float, default=1.0)
     parser.add_argument(
         "--train_config",
-        default="exp/vae_cat/train_config.json",
+        required=True,
         help="Path to train_config.json written by run_training.py's --output_dir",
     )
     args = parser.parse_args()
-
-    if args.checkpoint is None or args.latents is None:
-        if not os.path.exists(args.metrics_csv):
-            raise FileNotFoundError(f"Metrics CSV not found: {args.metrics_csv}")
-
-        metrics = pd.read_csv(args.metrics_csv)
-        if args.select_best:
-            best_row = metrics.loc[metrics["score"].idxmin()]
-            run_id = best_row["run"]
-        else:
-            run_id = 1
-
-        if args.checkpoint is None:
-            args.checkpoint = f"vae_run{run_id}_vae.pth"
-        if args.latents is None:
-            args.latents = f"exp/vae_cat/latents/AllSZ_latents_run{run_id}.npy"
 
     for path in (args.checkpoint, args.latents, args.processed):
         if not os.path.exists(path):

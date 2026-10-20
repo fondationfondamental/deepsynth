@@ -1,7 +1,7 @@
 """Entry point of the pipeline.
 
     python run_pipeline.py --config my_run.config.yaml
-    python run_pipeline.py --config my_run.config.yaml --set vae.z_dim=128
+    python run_pipeline.py --config my_run.config.yaml --set fusion.epochs=100
     python run_pipeline.py --config my_run.config.yaml --dry-run              # what would run
     python run_pipeline.py --config my_run.config.yaml --dry-run --commands   # with the full commands
 

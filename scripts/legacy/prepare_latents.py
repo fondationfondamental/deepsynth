@@ -18,6 +18,38 @@ Outputs:
     - Optionally writes an updated config pointing to the latent dataset.
 """
 
+# ---------------------------------------------------------------------------
+# NOTE: THIS SCRIPT DOES NOT WORK ANY MORE. It is kept for reference only.
+#
+# It was written for an older, single `scripts/vae_tabular.py`. Since then:
+#   1. That module no longer exists. It was split into
+#        scripts/vae_cat/vae_tabular.py       (categorical and ordinal columns)
+#        scripts/vae_continue/vae_tabular.py  (continuous columns)
+#      so the import `from scripts.vae_tabular import ...` below fails.
+#   2. train_vae() no longer has default values: its arguments are keyword-only and ALL
+#      required, because every training value now comes from the run config
+#      (blocks vae.continuous_training and vae.continuous_search of run.config.example.yaml).
+#
+# To make it work again (this script encodes numeric latents, i.e. the continuous VAE):
+#   - import from scripts.vae_continue.vae_tabular instead of scripts.vae_tabular;
+#   - drop X_cat / cat_cardinalities from the call (the continuous VAE has no categorical
+#     inputs; for categorical columns use scripts/vae_cat/vae_tabular.py instead);
+#   - give every argument of scripts.vae_continue.vae_tabular.train_vae, for example
+#       train_vae(X_num=..., out_prefix=..., batch_size=..., epochs=..., z_dim=..., hidden_dim=...,
+#                 val_ratio=..., patience=..., beta_init=..., beta_min=..., beta_max=...,
+#                 target_kld=..., Kp=..., Ki=..., corr_ssim_weight=..., n_gmm_components=...,
+#                 learning_rate=..., weight_decay=..., grad_clip=..., mask_weight=...,
+#                 ssim_mask_threshold=..., ssim_alpha=..., ssim_min_batch=...,
+#                 mean_anchor_weight=..., gumbel_tau=...)
+#     (typical values: run.config.example.yaml, vae.continuous_search / vae.continuous_training);
+#   - train_vae returns a tuple, so use  model = train_vae(...)[0];
+#   - encode_dataset_and_save(model, X_num, X_cat, X_ord, out_file, device, ...) is the
+#     current signature: pass the arrays by keyword, and no `X_cat` for the continuous VAE.
+#
+# Simplest way to get the same result today: run the pipeline (python run_pipeline.py
+# --config ...), whose stage "vae_continue_train" calls scripts/vae_continue/run_training.py.
+# ---------------------------------------------------------------------------
+
 import argparse
 import os
 import shutil

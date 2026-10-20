@@ -5,7 +5,7 @@
 #
 # Every key is required (there are no defaults), so a config is a complete record
 # of a run: it is copied into the experiment folder. Any value can be overridden
-# on the command line, e.g.  --set vae.z_dim=128
+# on the command line, e.g.  --set fusion.epochs=100
 
 run:
   name:                       # letters, digits, _ and - (used in the experiment folder name)
@@ -43,25 +43,23 @@ conditioning:
 
 # ---- Models -----------------------------------------------------------------
 vae:
-  z_dim:                      # latent dimension of the categorical VAE, e.g. 64
-  target_kld:                 # target KLD of the categorical VAE, e.g. 2.0
   search_phases: [phase1, phase2, phase3, phase4]
-  continuous_search:          # continuous VAE: candidate values of its grid search, phase by phase.
-                              # Several values = searched, one value = fixed.
-                              # (z_dim and target_kld above apply to the categorical VAE only.)
-    z_dim: [64, 128, 256]       # phase 1
-    target_kld: [1.5]
+  # Grid search of each VAE, phase by phase. *_search: candidate values (several = searched,
+  # one = fixed). *_fallback: one value per setting, used when its phase is skipped (search_phases)
+  # and, in phase 1, for the settings no phase has chosen yet.
+  # The values below are the ones the original authors found to work; none is built into the code.
+  categorical_search:
+    z_dim: [64]                # phase 1
+    target_kld: [2.0]
     beta_max: [0.5]             # phase 2
-    Kp: [0.01, 0.05]
-    Ki: [0.001, 0.002]
-    corr_ssim_weight: [0.0, 0.2, 0.4]
-    emb_dim: [3, 4]             # phase 3
-    batch_size: [128, 256]
+    Kp: [0.01]
+    Ki: [0.001]
+    corr_ssim_weight: [0.0, 0.1, 0.3]
+    emb_dim: [3]                # phase 3
+    batch_size: [256]
     epochs: [60]
-    hidden_dim: [128, 256]      # phase 4
-  continuous_start:           # continuous VAE: value assumed for each setting ONLY if the phase that
-                              # would choose it is skipped (search_phases). Not used when all phases run.
-                              # These are the values that were typed into the original script.
+    hidden_dim: [256]           # phase 4
+  categorical_fallback:
     z_dim: 64
     target_kld: 3.0
     beta_max: 0.5
@@ -72,6 +70,82 @@ vae:
     batch_size: 128
     epochs: 60
     hidden_dim: 128
+  categorical_training:         # fixed settings of every training of this VAE (search and final)
+    learning_rate: 0.001
+    weight_decay: 0.000001
+    grad_clip: 5.0              # gradients are clipped to this norm
+    val_ratio: 0.2              # share of patients held out to stop the training early
+    patience: 8                 # epochs without improvement before stopping
+    beta_init: 0.1              # KL weight at the start, adjusted each epoch toward target_kld
+    beta_min: 0.01              # lowest KL weight
+    beta_valid_min: 0.001       # a run counts as converged if its final beta is above this and below beta_max
+    mask_weight: 0.5            # weight of the "is this value present" prediction in the loss
+    ssim_mask_threshold: 0.3    # correlations weaker than this are ignored by the correlation loss
+    ssim_alpha: 0.5             # correlation loss = alpha x (absolute difference) + (1 - alpha) x (structural difference)
+    ssim_min_batch: 20          # batches with fewer patients than this skip the correlation loss
+    search_runs: 1              # trainings (different seeds) per candidate in the search
+    final_runs: 3               # trainings (different seeds) in the final step; the best one is used
+    first_seed: 42              # seed of the first training; the next ones use +1, +2, ...
+  categorical_score:            # how a trained VAE is graded (lower = better). It decides the search winner
+                                # and which of the final runs is used by every later stage.
+    marginal_distance_weight: 1.0     # rebuilt answers vs real answers (distance between their distributions)
+    association_weight: 1.0           # rebuilt correlations vs real correlations
+    val_loss_weight: 0.3              # reconstruction loss on held-out patients
+    kld_gap_weight: 0.3               # distance of the KL from its target
+    dead_dims_weight: 0.3             # share of latent numbers that carry nothing
+    latent_variance_weight: 0.15      # latent numbers that barely vary
+    latent_independence_weight: 0.15  # latent numbers that copy each other
+    dead_dim_threshold: 0.05          # a latent number whose KL is below this carries nothing
+    elbo_beta: 1.0                    # beta of the ELBO used in val_loss (1 = the standard ELBO)
+  continuous_search:
+    z_dim: [64, 128, 256]       # phase 1
+    target_kld: [1.5]
+    beta_max: [0.5]             # phase 2
+    Kp: [0.01, 0.05]
+    Ki: [0.001, 0.002]
+    corr_ssim_weight: [0.0, 0.2, 0.4]
+    batch_size: [128, 256]      # phase 3
+    epochs: [60]
+    hidden_dim: [128, 256]      # phase 4
+  continuous_fallback:
+    z_dim: 64
+    target_kld: 3.0
+    beta_max: 0.5
+    Kp: 0.05
+    Ki: 0.001
+    corr_ssim_weight: 0.0
+    batch_size: 128
+    epochs: 60
+    hidden_dim: 128
+  continuous_training:          # same settings as categorical_training, plus the three below
+    learning_rate: 0.001
+    weight_decay: 0.000001
+    grad_clip: 5.0
+    val_ratio: 0.2
+    patience: 8
+    beta_init: 0.1
+    beta_min: 0.01
+    beta_valid_min: 0.001
+    mask_weight: 0.5
+    ssim_mask_threshold: 0.3
+    ssim_alpha: 0.5
+    ssim_min_batch: 20
+    search_runs: 1
+    final_runs: 3
+    first_seed: 42
+    gmm_components: 4           # Gaussians mixed to model each continuous column
+    mean_anchor_weight: 0.05    # weight of the loss term that keeps the mixture mean on the real value
+    gumbel_tau: 0.5             # temperature of the sampling used by the correlation loss
+  continuous_score:             # same settings as categorical_score
+    marginal_distance_weight: 1.0
+    association_weight: 1.0
+    val_loss_weight: 0.3
+    kld_gap_weight: 0.3
+    dead_dims_weight: 0.3
+    latent_variance_weight: 0.15
+    latent_independence_weight: 0.15
+    dead_dim_threshold: 0.05
+    elbo_beta: 1.0
 
 fusion:
   hidden_dim: 128

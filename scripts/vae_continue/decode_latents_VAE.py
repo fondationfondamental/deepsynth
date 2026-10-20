@@ -22,7 +22,7 @@ Pipeline:
 
 Module structure:
     1. load_metadata_and_cardinalities() – parse column types from the processed CSV
-    2. load_state_dict_safe()            – shape-safe checkpoint loading
+    2. (strict checkpoint loading and sizes: scripts/utils/vae_rebuild.py)
     3. decode_latents()                  – full decoding pipeline
     4. main()                            – CLI entry point
 """
@@ -42,6 +42,7 @@ from vae_tabular import TabVAE
 
 
 from scripts.utils.vae_runs import checkpoint_of, select_best_run
+from scripts.utils.vae_rebuild import check_latent_width, load_state_dict_checked, read_sizes
 
 def load_metadata_and_cardinalities(processed_path):
     """Parse a preprocessed CSV to recover column types and category counts.
@@ -128,30 +129,6 @@ def load_metadata_and_cardinalities(processed_path):
 
 
 # ---------------------------------------------------------------------------
-# 2. Safe checkpoint loading
-# ---------------------------------------------------------------------------
-
-
-def load_state_dict_safe(model: torch.nn.Module, state: dict) -> None:
-    """Load a checkpoint while skipping shape-mismatched keys.
-
-    Args:
-        model (torch.nn.Module): The model to load weights into.
-        state (dict): Raw state dict loaded from a .pth file.
-    """
-    model_state = model.state_dict()
-    filtered = {}
-    for key, value in state.items():
-        if key in model_state and model_state[key].shape == value.shape:
-            filtered[key] = value
-    missing, unexpected = model.load_state_dict(filtered, strict=False)
-    if missing or unexpected:
-        print(
-            f"Warning: checkpoint load mismatch. Missing={missing}, unexpected={unexpected}"
-        )
-
-
-# ---------------------------------------------------------------------------
 # 3. Core decoding pipeline
 # ---------------------------------------------------------------------------
 
@@ -162,8 +139,6 @@ def decode_latents(
     processed_path,
     output_csv,
     train_config_path,
-    hidden_dim=256,
-    emb_dim=3,
     device=None,
 ):
     """Decode a .npy latents file back to a tabular CSV using a trained TabVAE.
@@ -172,7 +147,7 @@ def decode_latents(
         1. Load column configuration from exp/vae_continue/train_config.json.
         2. Parse the processed CSV to recover cardinalities and metadata.
         3. Load the latent vectors from the .npy file.
-        4. Infer model hyperparameters (hidden_dim, emb_dim, z_dim) from the
+        4. Read the model sizes (hidden_dim, z_dim, mixture components) from the
            checkpoint so the architecture matches exactly.
         5. Run TabVAE.decode_from_latent() on the full latent matrix.
         6. Post-process each modality:
@@ -186,10 +161,6 @@ def decode_latents(
         latents_path (str)    : Path to the .npy latent vectors (N, z_dim).
         processed_path (str)  : Path to the preprocessed CSV (for metadata).
         output_csv (str)      : Destination path for the decoded CSV.
-        hidden_dim (int)      : Fallback hidden dimension (overridden by
-                                checkpoint introspection when possible).
-        emb_dim (int)         : Fallback embedding dimension (overridden by
-                                checkpoint introspection when possible).
         device (str | None)   : Torch device; auto-detected when None.
     """
     if device is None:
@@ -224,22 +195,17 @@ def decode_latents(
     if latents.ndim != 2:
         raise ValueError(f"Expected 2D latents array, got shape {latents.shape}")
 
-    # Step 4: introspect the checkpoint to infer parameters
+    # Step 4: rebuild the empty network with the sizes stored in the weights file, then fill it.
+    # The sizes (hidden_dim, z_dim, emb_dim) are NOT taken from the config: the config only lists
+    # candidates and the search picked one, whereas every saved matrix keeps the shape it was
+    # trained with. See scripts/utils/vae_rebuild.py. Loading is strict: a mismatch stops the run.
+    # The number of mixture components is read the same way (width of the mixture head / columns).
     state = torch.load(checkpoint_path, map_location=device)
+    sizes = read_sizes(state, n_num=len(continuous_cols))
+    check_latent_width(latents, sizes["z_dim"], checkpoint_path)
+    model = TabVAE(n_num=len(continuous_cols), **sizes).to(device)
 
-    inferred_hidden_dim = hidden_dim
-    if "enc.0.weight" in state:
-        inferred_hidden_dim = int(state["enc.0.weight"].shape[0])
-
-    z_dim = latents.shape[1]
-    # Reconstruct the model with the inferred architecture
-    model = TabVAE(
-        n_num=len(continuous_cols),
-        hidden_dim=inferred_hidden_dim,
-        z_dim=z_dim,
-    ).to(device)
-
-    load_state_dict_safe(model, state)
+    load_state_dict_checked(model, state)
     model.eval()
 
     # Step 5: decode latent vectors
@@ -471,8 +437,6 @@ def main():
     parser.add_argument(
         "--output", required=True
     )
-    parser.add_argument("--hidden-dim", type=int, default=256)
-    parser.add_argument("--emb-dim", type=int, default=3)
     parser.add_argument("--device", default=None)
     parser.add_argument(
         "--metrics_csv",
@@ -515,8 +479,6 @@ def main():
         processed_path=args.processed,
         output_csv=args.output,
         train_config_path=args.train_config,
-        hidden_dim=args.hidden_dim,
-        emb_dim=args.emb_dim,
         device=args.device,
     )
 

@@ -120,22 +120,24 @@ Grid search over TabVAE hyperparameters, structured in four sequential phases.
 |-------|---------------------|
 | **Phase 1** | `z_dim`, `target_kld` |
 | **Phase 2** | `beta_max`, `Kp`, `Ki`, `corr_ssim_weight` |
-| **Phase 3** | `emb_dim`, `batch_size`, `epochs` |
+| **Phase 3** | `batch_size`, `epochs` |
 | **Phase 4** | `hidden_dim` |
 
 The candidate values of every parameter are given with `--search_grid` (a JSON object with
 one list per parameter). In the pipeline they come from `vae.continuous_search` in the run
 config: several values = searched, one value = fixed. In each phase every combination is
 tried, the best one is kept and fixed for the next phase. If a phase is skipped (`--phases`),
-it produces no best result, so the values of `--search_start` (one number per parameter) are
-used instead. In the pipeline they come from `vae.continuous_start` in the run config; they
+it produces no best result, so the values of `--search_fallback` (one number per parameter) are
+used instead. In the pipeline they come from `vae.continuous_fallback` in the run config; they
 are not used when all four phases run. The values in `run.config.example.yaml` are the ones
 that were typed into the original script.
 
-Each configuration is trained once (`n_runs=1`) and scored by a composite
-metric that includes GMM reconstruction loss, KLD distance from target, latent
-variance, latent independence, dead dimensions, and **Wasserstein-1 distance** per
-numeric feature (mean over features).
+Each configuration is trained `search_runs` times (different seeds) and scored by a composite
+score (lower is better) that includes GMM reconstruction loss, KLD distance from target, latent
+variance, latent independence, dead dimensions, the difference between the real and rebuilt
+correlations, and **Wasserstein-1 distance** per numeric feature (mean over features). The weights
+and thresholds of this score come from `vae.continuous_score` in the run config (passed as
+`--score`). The score also decides which of the final runs is used by every later stage.
 
 **Outputs:**
 - `phased_search_results.csv` — metrics for every tested configuration
@@ -154,17 +156,21 @@ PYTHONPATH=. python scripts/vae_continue/phased_search.py \
 
 ### `run_training.py`
 
-Trains the continuous TabVAE 3 times (seeds 42, 43, 44) using the best configuration
-from `best_vae_config.json`, evaluates each run, and selects the best one.
+Trains the continuous TabVAE `final_runs` times (seeds `first_seed`, `first_seed + 1`, ...) using the
+best configuration from `best_vae_config.json`, evaluates each run, and selects the best one.
+The fixed training settings (learning rate, weight decay, gradient clip, validation share,
+patience, `beta_init`, `beta_min`, mask weight, SSIM threshold, number of mixture components,
+mean-anchor weight, Gumbel temperature, number of runs, first seed) come from
+`vae.continuous_training` in the run config, passed as `--training` (JSON).
 
 **Training setup:**
 - `continuous_cols`: all columns tagged `continue` in the CSV metadata row, minus `usubjid`.
 - `cat_cols = [], ord_cols = []`: no categorical or ordinal features.
-- `corr_ssim_weight = 0.4`: correlation SSIM regularisation is active.
+- `corr_ssim_weight`: correlation SSIM regularisation, from the search result (`best_vae_config.json`).
 - No auxiliary conditioning heads (the continuous VAE is unconditional).
 
-**β validity check:** a run is marked `beta_ok=False` if `β_final ≤ 0.001` or
-`β_final ≥ beta_max`. Only `beta_ok=True` runs participate in best-run selection.
+**β validity check:** a run is marked `beta_ok=False` if `β_final ≤ beta_valid_min` or
+`β_final ≥ beta_max` (the same rule in the search and in the final training). Only `beta_ok=True` runs participate in best-run selection.
 
 **Outputs:**
 - `exp/vae_continue/run_metrics.csv` — per-run metrics + config
@@ -187,7 +193,7 @@ calls `decode_latents_diffusion_cont.py` instead (more options, MDN sampling).
 **Steps:**
 1. Load column lists from `exp/vae_continue/train_config.json`.
 2. Parse the processed CSV to recover the type-metadata row.
-3. Infer `hidden_dim` and `z_dim` from the checkpoint.
+3. Read `hidden_dim`, `z_dim` and the number of mixture components from the shapes of the saved weights (`scripts/utils/vae_rebuild.py`), not from the config: the config only lists candidates and the search picked one. Loading is strict: a mismatch stops the run.
 4. Run `TabVAE.decode_from_latent()` to get GMM parameters.
 5. Sample one GMM component per patient per feature via multinomial draw.
 6. Apply calibrated missing-value masks: quantile threshold per column matched

@@ -91,16 +91,25 @@ Grid search over TabVAE hyperparameters, structured in four sequential phases.
 Each phase fixes the best values from the previous phase and searches only its
 own subset.
 
-| Phase | Parameters searched | Current grid |
-|-------|---------------------|--------------|
-| **Phase 1** | `z_dim`, `target_kld` | z_dim=64, target_kld=3.0 |
-| **Phase 2** | `beta_max`, `Kp`, `Ki` | 0.5 / 0.01 / 0.001 |
-| **Phase 3** | `emb_dim`, `batch_size`, `epochs` | 3 / 256 / 60 |
-| **Phase 4** | `hidden_dim` | 256 |
+| Phase | Parameters searched |
+|-------|---------------------|
+| **Phase 1** | `z_dim`, `target_kld` |
+| **Phase 2** | `beta_max`, `Kp`, `Ki`, `corr_ssim_weight` |
+| **Phase 3** | `emb_dim`, `batch_size`, `epochs` |
+| **Phase 4** | `hidden_dim` |
 
-Each configuration is evaluated 3 times (different seeds) and scored by a
-composite metric that balances reconstruction loss, KLD distance from target,
-latent variance, latent independence, and dead dimensions.
+The candidate values of every parameter are given with `--search_grid` (a JSON object with
+one list per parameter). In the pipeline they come from `vae.categorical_search` in the run
+config: several values = searched, one value = fixed. If a phase is skipped (`--phases`), the
+values of `--search_fallback` (one number per parameter, `vae.categorical_fallback` in the
+run config) are used instead; in phase 1 they also supply the settings no phase has chosen yet.
+
+Each configuration is trained `search_runs` times (different seeds) and scored by a
+composite score (lower is better) that combines the distance between the real and rebuilt answers
+(JSD), the difference between the real and rebuilt correlations, reconstruction loss, KLD distance
+from target, latent variance, latent independence, and dead dimensions. The weights and thresholds
+of this score come from `vae.categorical_score` in the run config (passed as `--score`). The score
+also decides which of the final runs is used by every later stage.
 
 **Outputs:**
 - `phased_search_results.csv` — metrics for every tested configuration
@@ -119,17 +128,20 @@ PYTHONPATH=. python scripts/vae_cat/phased_search.py \
 
 ### `run_training.py`
 
-Trains the TabVAE 3 times (seeds 42, 43, 44) using the best configuration from
-`best_vae_config.json`, evaluates each run, and selects the best one.
+Trains the TabVAE `final_runs` times (seeds `first_seed`, `first_seed + 1`, ...) using the best
+configuration from `best_vae_config.json`, evaluates each run, and selects the best one.
+The fixed training settings (learning rate, weight decay, gradient clip, validation share,
+patience, `beta_init`, `beta_min`, mask weight, SSIM threshold, number of runs, first seed)
+come from `vae.categorical_training` in the run config, passed as `--training` (JSON).
 
 **Training setup:**
 - `continuous_cols = []` — numeric features are disabled; only `cat_cols` and `ord_cols` are used.
 - `COND_COLS`: 15 social/demographic columns are supervised via auxiliary heads.
 - `aux_weight` (config: `conditioning.aux_weight`): conditioning pressure on the latent mean.
-- `corr_ssim_weight = 0.1`: mild SSIM correlation regularisation.
+- `corr_ssim_weight`: SSIM correlation regularisation, from the search result (`best_vae_config.json`).
 
-**β validity check:** a run is marked `beta_ok=False` if `β_final ≤ 0.001` or
-`β_final ≥ beta_max`. Only `beta_ok=True` runs participate in best-run selection.
+**β validity check:** a run is marked `beta_ok=False` if `β_final ≤ beta_valid_min` or
+`β_final ≥ beta_max` (the same rule in the search and in the final training). Only `beta_ok=True` runs participate in best-run selection.
 
 **Outputs:**
 - `exp/vae_cat/run_metrics.csv` — per-run metrics + config
@@ -152,7 +164,7 @@ Primarily used for standalone inspection; the diffusion pipeline calls
 **Steps:**
 1. Load column lists from `exp/vae_cat/train_config.json`.
 2. Parse the processed CSV to recover cardinalities and the type-metadata row.
-3. Infer `hidden_dim`, `emb_dim`, `z_dim` from the checkpoint (no need to pass them manually).
+3. Read `hidden_dim`, `emb_dim`, `z_dim` from the shapes of the saved weights (`scripts/utils/vae_rebuild.py`), not from the config: the config only lists candidates and the search picked one. There is no flag to pass them, and loading is strict: a mismatch stops the run.
 4. Run `TabVAE.decode_from_latent()` on the full latent matrix.
 5. Post-process: argmax for cat/ord; stochastic mask → `-1` for missing values.
 6. Reassemble and save CSV with the same column order and type-metadata row as the input.

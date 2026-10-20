@@ -226,9 +226,10 @@ class TabVAE(nn.Module):
         self,
         cat_cardinalities,
         ord_cardinalities=None,
-        emb_dim=3,
-        hidden_dim=128,
-        z_dim=64,
+        *,
+        emb_dim,
+        hidden_dim,
+        z_dim,
         aux_cond_indices=None,
         aux_cond_cardinalities=None,
         # n_num kept for backward-compat call sites; always treated as 0
@@ -637,10 +638,10 @@ def ssim_correlation_loss(
     ord_logits,
     x_cat: torch.Tensor,
     x_ord: torch.Tensor,
+    mask_threshold: float,
+    alpha: float,
+    min_batch: int,
     questionnaire_groups=None,
-    mask_threshold: float = 0.3,
-    alpha: float = 0.5,
-    min_batch: int = 20,
 ) -> torch.Tensor:
     """Loss SSIM sur la matrice de corrélation cat/ord.
 
@@ -659,8 +660,8 @@ def ssim_correlation_loss(
         x_cat            : codes catégoriels réels [B, n_cat].
         x_ord            : codes ordinaux réels [B, n_ord].
         questionnaire_groups : liste de listes d'indices (features par questionnaire).
-        mask_threshold   : seuil |r| pour le masque binaire (défaut 0.3).
-        alpha            : poids L1 vs SSIM  (défaut 0.5).
+        mask_threshold   : seuil |r| pour le masque binaire.
+        alpha            : poids L1 vs SSIM.
         min_batch        : taille minimale de batch pour activer la loss.
 
     Returns:
@@ -739,8 +740,11 @@ def vae_loss(
     logvar,
     cat_cardinalities,
     ord_cardinalities,
-    beta=1.0,
-    mask_weight=0.5,
+    beta,
+    mask_weight,
+    ssim_mask_threshold,
+    ssim_alpha,
+    ssim_min_batch,
     corr_ssim_weight=0.0,
     questionnaire_groups=None,
 ):
@@ -781,6 +785,9 @@ def vae_loss(
         ord_cardinalities (list[int])  : Number of levels per ord. feature.
         beta (float)                   : Weight on the KL divergence term.
         mask_weight (float)            : Weight on the mask prediction loss.
+        ssim_mask_threshold (float)    : |r| below which a correlation is ignored by the SSIM loss.
+        ssim_alpha (float)             : Weight of the L1 part vs the SSIM part of the SSIM loss.
+        ssim_min_batch (int)           : Batches smaller than this skip the SSIM loss.
 
     Returns:
         tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor]:
@@ -859,6 +866,9 @@ def vae_loss(
             ord_logits=ord_logits,
             x_cat=x_cat,
             x_ord=x_ord,
+            mask_threshold=ssim_mask_threshold,
+            alpha=ssim_alpha,
+            min_batch=ssim_min_batch,
             questionnaire_groups=questionnaire_groups,
         )
 
@@ -883,25 +893,33 @@ def train_vae(
     X_ord,
     cat_cardinalities,
     ord_cardinalities,
-    out_prefix="vae_out",
-    batch_size=64,
-    epochs=40,
-    z_dim=64,
-    val_ratio=0.2,
-    patience=8,
-    beta_init=0.1,
-    beta_min=0.0,
-    beta_max=0.5,
-    target_kld=2.0,
-    Kp=0.01,
-    Ki=0.001,
-    hidden_dim=64,
-    emb_dim=3,
+    *,
+    out_prefix,
+    batch_size,
+    epochs,
+    z_dim,
+    val_ratio,
+    patience,
+    beta_init,
+    beta_min,
+    beta_max,
+    target_kld,
+    Kp,
+    Ki,
+    hidden_dim,
+    emb_dim,
+    corr_ssim_weight,
+    learning_rate,
+    weight_decay,
+    grad_clip,
+    mask_weight,
+    ssim_mask_threshold,
+    ssim_alpha,
+    ssim_min_batch,
     device="cuda" if torch.cuda.is_available() else "cpu",
     cond_cat_indices=None,
     cond_cardinalities_aux=None,
-    aux_weight=0.5,
-    corr_ssim_weight=0.0,
+    aux_weight=None,
     questionnaire_groups=None,
     # X_num kept for backward-compat call sites; always ignored
     X_num=None,
@@ -930,11 +948,22 @@ def train_vae(
         Ki (float): Integral gain of the β PI controller.
         hidden_dim (int): Hidden layer width.
         emb_dim (int): Base embedding dimension for cat/ord features.
+        learning_rate (float): Adam learning rate.
+        weight_decay (float): Adam weight decay.
+        grad_clip (float): Gradient-norm clipping threshold.
+        mask_weight (float): Weight of the missing-value mask loss.
+        ssim_mask_threshold (float): |r| below which the SSIM loss ignores a correlation.
+        ssim_alpha (float): Weight of the L1 part vs the SSIM part of the SSIM loss.
+        ssim_min_batch (int): Batches smaller than this skip the SSIM loss.
+        aux_weight (float | None): Weight of the conditioning-heads loss (required with cond_cat_indices).
         device (str): Torch device string ("cuda" or "cpu").
 
     Returns:
         nn.Module: Trained TabVAE loaded with the best validation checkpoint.
     """
+
+    if cond_cat_indices and aux_weight is None:
+        raise ValueError("aux_weight is required when cond_cat_indices is given")
 
     # Dataset and DataLoaders
     full_ds = TabularDataset(None, X_cat, X_ord)
@@ -956,7 +985,7 @@ def train_vae(
         hidden_dim=hidden_dim,
     ).to(device)
 
-    opt = torch.optim.Adam(model.parameters(), lr=1e-3, weight_decay=1e-6)
+    opt = torch.optim.Adam(model.parameters(), lr=learning_rate, weight_decay=weight_decay)
 
     # Training state
     best_val_loss = float("inf")
@@ -1008,6 +1037,10 @@ def train_vae(
                 cat_cardinalities,
                 ord_cardinalities,
                 beta=beta,
+                mask_weight=mask_weight,
+                ssim_mask_threshold=ssim_mask_threshold,
+                ssim_alpha=ssim_alpha,
+                ssim_min_batch=ssim_min_batch,
                 corr_ssim_weight=corr_ssim_weight,
                 questionnaire_groups=questionnaire_groups,
             )
@@ -1016,7 +1049,7 @@ def train_vae(
 
             opt.zero_grad()
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0)
+            torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
             opt.step()
 
             train_loss += loss.item() * bs
@@ -1084,6 +1117,10 @@ def train_vae(
                     cat_cardinalities,
                     ord_cardinalities,
                     beta=beta,
+                    mask_weight=mask_weight,
+                    ssim_mask_threshold=ssim_mask_threshold,
+                    ssim_alpha=ssim_alpha,
+                    ssim_min_batch=ssim_min_batch,
                     corr_ssim_weight=corr_ssim_weight,
                     questionnaire_groups=questionnaire_groups,
                 )

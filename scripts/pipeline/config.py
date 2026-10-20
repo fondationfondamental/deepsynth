@@ -17,14 +17,18 @@ from types import SimpleNamespace
 
 import yaml
 
+from scripts.utils.search_grid import SEARCH_KEYS
+from scripts.utils.score_config import SCORE_KEYS
+from scripts.utils.training_config import TRAINING_KEYS
+
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")    # run name (used in a folder name)
 IDENT_RE = re.compile(r"^[A-Za-z0-9_]+$")    # column-name prefixes, column names, phase names
 
-# Settings of the continuous VAE grid search (same keys for the candidate lists,
-# vae.continuous_search, and for the starting values used when a phase is skipped,
-# vae.continuous_start):
+# Rules of the settings of a VAE grid search, for the candidate lists (vae.<kind>_search)
+# and for the fallback values used when a phase is skipped (vae.<kind>_fallback). Which
+# settings each VAE has is in scripts/utils/search_grid.py (SEARCH_KEYS).
 #   key -> (integers only?, minimum, minimum excluded?)
-CONTINUOUS_SEARCH = {
+SEARCH_SETTINGS = {
     "z_dim": (True, 1, False),
     "target_kld": (False, 0, True),
     "beta_max": (False, 0, True),
@@ -35,6 +39,45 @@ CONTINUOUS_SEARCH = {
     "batch_size": (True, 1, False),
     "epochs": (True, 1, False),
     "hidden_dim": (True, 1, False),
+}
+
+# Rules of the fixed training settings of a VAE (vae.<kind>_training). Which settings each
+# VAE has is in scripts/utils/training_config.py (TRAINING_KEYS).
+#   key -> (integers only?, minimum, minimum excluded?, maximum)
+TRAINING_SETTINGS = {
+    "learning_rate": (False, 0, True, None),
+    "weight_decay": (False, 0, False, None),
+    "grad_clip": (False, 0, True, None),
+    "val_ratio": (False, 0, True, 0.99),
+    "patience": (True, 1, False, None),
+    "beta_init": (False, 0, False, None),
+    "beta_min": (False, 0, False, None),
+    "beta_valid_min": (False, 0, False, None),
+    "mask_weight": (False, 0, False, None),
+    "ssim_mask_threshold": (False, 0, False, 1),
+    "ssim_alpha": (False, 0, False, 1),
+    "ssim_min_batch": (True, 2, False, None),
+    "search_runs": (True, 1, False, None),
+    "final_runs": (True, 1, False, None),
+    "first_seed": (True, 0, False, None),
+    "gmm_components": (True, 1, False, None),
+    "mean_anchor_weight": (False, 0, False, None),
+    "gumbel_tau": (False, 0, True, None),
+}
+
+# Rules of the settings of the VAE score (vae.<kind>_score). Which settings there are is in
+# scripts/utils/score_config.py (SCORE_KEYS). Weights are >= 0; the beta of the ELBO is > 0.
+#   key -> (minimum, minimum excluded?)
+SCORE_SETTINGS = {
+    "marginal_distance_weight": (0, False),
+    "association_weight": (0, False),
+    "val_loss_weight": (0, False),
+    "kld_gap_weight": (0, False),
+    "dead_dims_weight": (0, False),
+    "latent_variance_weight": (0, False),
+    "latent_independence_weight": (0, False),
+    "dead_dim_threshold": (0, False),
+    "elbo_beta": (0, True),
 }
 
 _MISSING = object()
@@ -248,16 +291,25 @@ def _validate(v):
     v.number("conditioning.aux_weight", minimum=0)
 
     # ---- vae
-    v.integer("vae.z_dim", minimum=1)
-    v.number("vae.target_kld", minimum=0, min_open=True)
     v.names("vae.search_phases", "phase names, e.g. phase1")
-    for key, (integer, minimum, min_open) in CONTINUOUS_SEARCH.items():
-        v.numbers(f"vae.continuous_search.{key}", integer, minimum, min_open)
-        # starting value of the same setting, used only if its search phase is skipped
-        if integer:
-            v.integer(f"vae.continuous_start.{key}", minimum)
-        else:
-            v.number(f"vae.continuous_start.{key}", minimum, min_open=min_open)
+    for kind in ("categorical", "continuous"):
+        for key in SEARCH_KEYS[kind]:
+            integer, minimum, min_open = SEARCH_SETTINGS[key]
+            v.numbers(f"vae.{kind}_search.{key}", integer, minimum, min_open)
+            # fallback value of the same setting, used only if its search phase is skipped
+            if integer:
+                v.integer(f"vae.{kind}_fallback.{key}", minimum)
+            else:
+                v.number(f"vae.{kind}_fallback.{key}", minimum, min_open=min_open)
+        for key in TRAINING_KEYS[kind]:
+            integer, minimum, min_open, maximum = TRAINING_SETTINGS[key]
+            if integer:
+                v.integer(f"vae.{kind}_training.{key}", minimum)
+            else:
+                v.number(f"vae.{kind}_training.{key}", minimum, maximum, min_open)
+        for key in SCORE_KEYS:
+            minimum, min_open = SCORE_SETTINGS[key]
+            v.number(f"vae.{kind}_score.{key}", minimum, min_open=min_open)
 
     # ---- fusion
     v.integer("fusion.hidden_dim", minimum=1)
@@ -319,7 +371,7 @@ def _apply_override(raw, item):
 
 
 def load_config(path, overrides=()):
-    """Return the validated config as nested attributes (cfg.vae.z_dim, ...).
+    """Return the validated config as nested attributes (cfg.fusion.epochs, ...).
 
     The raw dictionary, with overrides applied, is available as cfg.raw so that
     it can be saved next to the results.

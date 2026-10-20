@@ -9,7 +9,7 @@ columns are set to empty. The decoder is a per-feature GMM (K=4 components).
 
 Pipeline:
     CSV  →  load_preprocessed_data()
-         →  train_vae()  (repeated N times with seeds 42, 43, 44)
+         →  train_vae()  (repeated final_runs times with seeds first_seed, first_seed + 1, ...)
          →  evaluate_model()
          →  encode_dataset_and_save()
          →  select best run by composite score among beta_ok runs
@@ -33,6 +33,8 @@ from io import StringIO
 
 from vae_tabular import encode_dataset_and_save, train_vae
 from phased_search import evaluate_model
+from scripts.utils.score_config import parse_score
+from scripts.utils.training_config import parse_training
 
 
 def parse_args():
@@ -61,7 +63,24 @@ def parse_args():
         required=True,
         help="Directory to save trained model, latents, and train_config.json",
     )
-    return parser.parse_args()
+    parser.add_argument(
+        "--training",
+        type=str,
+        required=True,
+        help="JSON object: the fixed training settings (learning rate, patience, ...), "
+        "see scripts/utils/training_config.py",
+    )
+    parser.add_argument(
+        "--score",
+        type=str,
+        required=True,
+        help="JSON object: the settings of the VAE score (weights, ...), "
+        "see scripts/utils/score_config.py",
+    )
+    args = parser.parse_args()
+    args.training = parse_training(args.training, parser, "continuous")
+    args.score = parse_score(args.score, parser)
+    return args
 
 
 args = parse_args()
@@ -165,28 +184,11 @@ def set_seed(seed):
 # Hyperparameter configuration
 # ---------------------------------------------------------------------------
 
-# Try to load the best configuration found by a previous hyperparameter search.
-# If none exists, fall back to sensible defaults so the script can still run.
-try:
-    with open(args.best_config, "r") as f:
-        best_cfg = json.load(f)
-    print(f"Configuration loaded from {args.best_config}: {best_cfg}")
-except FileNotFoundError:
-    print(f"{args.best_config} not found, using default configuration")
-    best_cfg = {
-        "batch_size": 128,
-        "epochs": 60,
-        "z_dim": 64,  # dimensionality of the latent space
-        "beta_init": 0.1,  # initial KL weight (β-VAE style)
-        "beta_min": 0.0,  # lower bound for the adaptive β controller
-        "beta_max": 0.5,  # upper bound for the adaptive β controller
-        "target_kld": 3.0,  # target KL divergence for the PI controller
-        "Kp": 0.05,  # proportional gain of the β PI controller
-        "Ki": 0.001,  # integral gain of the β PI controller
-        "emb_dim": 4,  # embedding dimension for categorical inputs
-        "hidden_dim": 128,  # width of the MLP hidden layers
-        "corr_ssim_weight": 0.4,  # weight of the structural (correlation-matrix) loss
-    }
+# The best configuration found by the hyperparameter search (required).
+with open(args.best_config, "r") as f:
+    best_cfg = json.load(f)
+print(f"Configuration loaded from {args.best_config}: {best_cfg}")
+training = args.training
 
 # ---------------------------------------------------------------------------
 # Multi-run training loop
@@ -194,8 +196,8 @@ except FileNotFoundError:
 
 metrics_rows = []
 os.makedirs(args.output_dir, exist_ok=True)
-for run_idx in range(3):
-    seed = 42 + run_idx
+for run_idx in range(training["final_runs"]):
+    seed = training["first_seed"] + run_idx
     set_seed(seed)
 
     class OutputCapture:
@@ -237,14 +239,26 @@ for run_idx in range(3):
             batch_size=best_cfg["batch_size"],
             epochs=best_cfg["epochs"],
             z_dim=best_cfg["z_dim"],
-            beta_init=best_cfg["beta_init"],
-            beta_min=best_cfg["beta_min"],
+            val_ratio=training["val_ratio"],
+            patience=training["patience"],
+            beta_init=training["beta_init"],
+            beta_min=training["beta_min"],
             beta_max=best_cfg["beta_max"],
             target_kld=best_cfg["target_kld"],
             Kp=best_cfg["Kp"],
             Ki=best_cfg["Ki"],
             hidden_dim=best_cfg["hidden_dim"],
-            corr_ssim_weight=best_cfg.get("corr_ssim_weight", 0.4),
+            corr_ssim_weight=best_cfg["corr_ssim_weight"],
+            n_gmm_components=training["gmm_components"],
+            learning_rate=training["learning_rate"],
+            weight_decay=training["weight_decay"],
+            grad_clip=training["grad_clip"],
+            mask_weight=training["mask_weight"],
+            ssim_mask_threshold=training["ssim_mask_threshold"],
+            ssim_alpha=training["ssim_alpha"],
+            ssim_min_batch=training["ssim_min_batch"],
+            mean_anchor_weight=training["mean_anchor_weight"],
+            gumbel_tau=training["gumbel_tau"],
         )
     finally:
         # Always restore stdout even if training raises an exception
@@ -278,6 +292,8 @@ for run_idx in range(3):
         batch_size=best_cfg["batch_size"],
         target_kld=best_cfg["target_kld"],
         device="cuda" if torch.cuda.is_available() else "cpu",
+        training=training,
+        score=args.score,
     )
 
     # ------------------------------------------------------------------
@@ -299,7 +315,7 @@ for run_idx in range(3):
 
     beta_ok = True
     if beta_final is not None:
-        if beta_final <= 0.001 or beta_final >= best_cfg["beta_max"]:
+        if beta_final <= training["beta_valid_min"] or beta_final >= best_cfg["beta_max"]:
             beta_ok = False
             print(f"Run {run_idx + 1}: beta={beta_final:.6f} HORS LIMITES - exclusion")
         else:
@@ -348,7 +364,7 @@ valid_runs = metrics_df[metrics_df["beta_ok"] == True]
 
 if len(valid_runs) == 0:
     print("No valid runs found - all runs have beta outside acceptable range")
-    print("All runs have beta <= 0.001 or beta >= beta_max")
+    print("All runs have beta <= beta_valid_min or beta >= beta_max")
 else:
     print(f"{len(valid_runs)} valid run(s) found out of {len(metrics_df)} total")
 

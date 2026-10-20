@@ -18,14 +18,13 @@ Training uses cosine annealing LR and gradient clipping (max_norm=1.0).
 The best checkpoint (lowest loss across all epochs) is saved.
 
 Module structure:
-    1. load_state_dict_checked()     – strict checkpoint loading (errors on any mismatch)
+    1. (checkpoint loading, sizes) – scripts/utils/vae_rebuild.py, shared by every stage
     2. (run selection)               – scripts/utils/vae_runs.py, shared by every stage
-    3. _infer_arch_from_checkpoint() – infer z_dim and hidden_dim from weights
-    4. load_frozen_vae()             – load and freeze a VAE for feature decoding
-    5. decode_to_features()          – batch-decode latents to feature space
-    6. compute_cross_corr()          – compute the cross-correlation matrix C_real
-    7. train_fusion()                – main training loop
-    8. parse_args() / __main__       – CLI entry point
+    3. load_frozen_vae()             – load and freeze a VAE for feature decoding
+    4. decode_to_features()          – batch-decode latents to feature space
+    5. compute_cross_corr()          – compute the cross-correlation matrix C_real
+    6. train_fusion()                – main training loop
+    7. parse_args() / __main__       – CLI entry point
 """
 
 import argparse
@@ -46,6 +45,7 @@ sys.path.insert(0, ".")
 from scripts.vae_cat.vae_tabular import TabVAE as TabVAE_cat
 from scripts.vae_continue.vae_tabular import TabVAE as TabVAE_cont
 from scripts.utils.vae_runs import checkpoint_of, select_best_run
+from scripts.utils.vae_rebuild import load_state_dict_checked, read_sizes
 
 
 # ---------------------------------------------------------------------------
@@ -53,77 +53,17 @@ from scripts.utils.vae_runs import checkpoint_of, select_best_run
 # ---------------------------------------------------------------------------
 
 
-def load_state_dict_checked(model, state_dict):
-    """Load a checkpoint into a rebuilt VAE and refuse anything that does not match.
-
-    The only layers allowed to be absent from the rebuilt model are the
-    training-only auxiliary heads of the cat VAE (aux_heads.*): they are not
-    needed to decode. Any other missing layer or shape difference means the VAE
-    was rebuilt with the wrong architecture, and decoding with partly random
-    weights would be silently wrong, so it is an error.
-    """
-    model_dict = model.state_dict()
-    unexpected = [k for k in state_dict if k not in model_dict and not k.startswith("aux_heads.")]
-    mismatched = [k for k in state_dict if k in model_dict and state_dict[k].shape != model_dict[k].shape]
-    absent = [k for k in model_dict if k not in state_dict]
-    if unexpected or mismatched or absent:
-        raise ValueError(
-            "The checkpoint does not match the rebuilt VAE "
-            f"({len(unexpected)} unexpected, {len(mismatched)} different shape, {len(absent)} missing layers; "
-            f"e.g. {(unexpected + mismatched + absent)[:3]}). The VAE was probably rebuilt with a wrong "
-            "emb_dim or hidden_dim."
-        )
-    model.load_state_dict({k: v for k, v in state_dict.items() if k in model_dict})
-
-
-def _infer_arch_from_checkpoint(checkpoint_path):
-    """Infer z_dim and hidden_dim from a VAE checkpoint's weight shapes.
-
-    Reads the fc_mu layer (Linear(hidden_dim, z_dim)) to extract both
-    dimensions. The checkpoint is the source of truth — the JSON config may
-    be out of sync after a hyperparameter search.
-
-    Args:
-        checkpoint_path (str): Path to the .pth checkpoint file.
-
-    Returns:
-        tuple[int, int]: (z_dim, hidden_dim).
-
-    Raises:
-        ValueError: If z_dim cannot be inferred from any known key.
-    """
-    state = torch.load(checkpoint_path, map_location="cpu")
-    z_dim, hidden_dim = None, None
-    # fc_mu : Linear(hidden_dim, z_dim) → shape[0] = z_dim (fiable)
-    for key, tensor in state.items():
-        if ("enc_mu" in key or "fc_mu" in key) and key.endswith(".weight"):
-            z_dim = tensor.shape[0]
-            hidden_dim = tensor.shape[1]
-            break
-    # Fallback : première couche du décodeur — valable seulement si dec_in == z_dim
-    # (pas de mask concaténé), donc non utilisé pour vae_continue
-    if z_dim is None:
-        for key, tensor in state.items():
-            if "dec_fc" in key and key.endswith(".0.weight"):
-                hidden_dim, z_dim = tensor.shape
-                break
-    if z_dim is None:
-        raise ValueError(f"Cannot infer z_dim from {checkpoint_path}")
-    return z_dim, hidden_dim or 256
-
-
-def load_frozen_vae(checkpoint_path, train_config_path, best_config_path, processed_csv,
-                    TabVAEClass, device):
+def load_frozen_vae(checkpoint_path, train_config_path, processed_csv, TabVAEClass, device):
     """Load a TabVAE with frozen weights, rebuilt exactly as it was trained.
 
     Reads the train_config.json to recover column lists and cardinalities,
-    infers z_dim, hidden_dim and emb_dim from the checkpoint weight shapes,
-    instantiates the model, loads the weights strictly, and freezes all parameters.
+    infers z_dim, hidden_dim, emb_dim (if the weights have an embedding table) and the number of
+    mixture components (if they have a mixture head) from the checkpoint weight shapes, instantiates the model, loads the weights strictly,
+    and freezes all parameters.
 
     Args:
         checkpoint_path (str)  : Path to the .pth checkpoint.
         train_config_path (str): Path to the train_config.json saved during VAE training.
-        best_config_path (str) : Path to the best_vae_config.json the VAE was trained with.
         processed_csv (str)    : Preprocessed CSV to recover column cardinalities.
         TabVAEClass            : TabVAE class (TabVAE_cat or TabVAE_cont).
         device (torch.device)  : Device to load the model onto.
@@ -148,22 +88,19 @@ def load_frozen_vae(checkpoint_path, train_config_path, best_config_path, proces
             cards.append(int(vals.max()) + 1 if len(vals) > 0 else 2)
         return cards
 
-    z_dim, hidden_dim = _infer_arch_from_checkpoint(checkpoint_path)
+    # Rebuild the empty network with the sizes stored in the weights file, then fill it.
+    # The sizes are NOT taken from the config or from best_vae_config.json: the config only
+    # lists candidates and the search picked one, whereas every saved matrix keeps the shape it
+    # was trained with. See scripts/utils/vae_rebuild.py.
     state = torch.load(checkpoint_path, map_location="cpu")
-    with open(best_config_path) as f:
-        best_cfg = json.load(f)
-    # run_training.py does not pass emb_dim to train_vae, so the weights are the truth. The
-    # continuous VAE has no embedding layer at all: its emb_dim has no effect.
-    emb_dim = state["embs.0.weight"].shape[1] if "embs.0.weight" in state else best_cfg["emb_dim"]
-    print(f"  Rebuilt with: z_dim={z_dim}, hidden_dim={hidden_dim}, emb_dim={emb_dim}")
+    sizes = read_sizes(state, n_num=len(continuous_cols))
+    print("  Rebuilt with: " + ", ".join(f"{k}={v}" for k, v in sizes.items()))
 
     model = TabVAEClass(
         n_num=len(continuous_cols),
         cat_cardinalities=get_cards(cat_cols),
         ord_cardinalities=get_cards(ord_cols),
-        emb_dim=emb_dim,
-        hidden_dim=hidden_dim,
-        z_dim=z_dim,
+        **sizes,
     )
     load_state_dict_checked(model, state)
     model.eval()
@@ -267,8 +204,6 @@ def train_fusion(
     vae_cont_model_dir,
     vae_cat_train_config,
     vae_cont_train_config,
-    vae_cat_best_config,
-    vae_cont_best_config,
     nhead,
     hidden_dim=128,
     dropout=0.1,
@@ -301,8 +236,6 @@ def train_fusion(
         processed_csv (str)          : Preprocessed CSV for cardinality inference.
         vae_cat_metrics (str)        : Metrics CSV for cat/ord VAE checkpoint selection.
         vae_cat_model_dir (str)      : Folder with the cat/ord VAE checkpoints.
-        vae_cat_best_config (str)    : best_vae_config.json of the cat/ord VAE (its emb_dim).
-        vae_cont_best_config (str)   : best_vae_config.json of the continuous VAE (its emb_dim).
         vae_cont_model_dir (str)     : Folder with the continuous VAE checkpoints.
         vae_cat_train_config (str)   : train_config.json for the cat/ord VAE.
         vae_cont_metrics (str)       : Metrics CSV for continuous VAE checkpoint selection.
@@ -349,10 +282,10 @@ def train_fusion(
     vae_cont_checkpoint = checkpoint_of(cont_run, vae_cont_model_dir)
     print(f"  VAE cat/ord run: {cat_run}, continuous run: {cont_run}")
     cat_vae = load_frozen_vae(
-        vae_cat_checkpoint, vae_cat_train_config, vae_cat_best_config, processed_csv, TabVAE_cat, device,
+        vae_cat_checkpoint, vae_cat_train_config, processed_csv, TabVAE_cat, device,
     )
     cont_vae = load_frozen_vae(
-        vae_cont_checkpoint, vae_cont_train_config, vae_cont_best_config, processed_csv, TabVAE_cont, device,
+        vae_cont_checkpoint, vae_cont_train_config, processed_csv, TabVAE_cont, device,
     )
     print("  ✓ Both VAE decoders loaded (frozen)")
 
@@ -511,8 +444,6 @@ def parse_args():
     parser.add_argument("--vae_cont_model_dir",    required=True)
     parser.add_argument("--vae_cat_train_config",  required=True)
     parser.add_argument("--vae_cont_train_config", required=True)
-    parser.add_argument("--vae_cat_best_config",   required=True)
-    parser.add_argument("--vae_cont_best_config",  required=True)
     return parser.parse_args()
 
 
@@ -535,7 +466,5 @@ if __name__ == "__main__":
         vae_cont_metrics=args.vae_cont_metrics,
         vae_cat_model_dir=args.vae_cat_model_dir,
         vae_cont_model_dir=args.vae_cont_model_dir,
-        vae_cat_best_config=args.vae_cat_best_config,
-        vae_cont_best_config=args.vae_cont_best_config,
         vae_cont_train_config=args.vae_cont_train_config,
     )

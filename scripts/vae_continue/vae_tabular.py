@@ -175,10 +175,10 @@ class TabVAE(nn.Module):
         n_num,
         cat_cardinalities=None,
         ord_cardinalities=None,
-        emb_dim=3,
-        hidden_dim=128,
-        z_dim=64,
-        n_gmm_components=4,
+        *,
+        hidden_dim,
+        z_dim,
+        n_gmm_components,
     ):
         super().__init__()
         self.n_num = n_num
@@ -508,10 +508,10 @@ def ssim_correlation_loss_cont(
     num_mu: torch.Tensor,
     x_num: torch.Tensor,
     mask_num: torch.Tensor,
+    mask_threshold: float,
+    alpha: float,
+    min_batch: int,
     questionnaire_groups=None,
-    mask_threshold: float = 0.3,
-    alpha: float = 0.5,
-    min_batch: int = 20,
 ) -> torch.Tensor:
     """Masked L1 + SSIM loss on the numeric correlation matrix.
 
@@ -524,7 +524,7 @@ def ssim_correlation_loss_cont(
         x_num (Tensor)           : Real numeric values (B, n_num).
         mask_num (Tensor)        : Observation mask (B, n_num); 1 = present.
         questionnaire_groups     : Ignored (no a-priori structure used here).
-        mask_threshold (float)   : |r| threshold for the binary mask (default 0.3).
+        mask_threshold (float)   : |r| threshold for the binary mask.
         alpha (float)            : Weight between L1 and SSIM (0 = pure SSIM, 1 = pure L1).
         min_batch (int)          : Minimum batch size to activate the loss.
 
@@ -598,8 +598,14 @@ def vae_loss(
     logvar,
     cat_cardinalities=None,
     ord_cardinalities=None,
-    beta=1.0,
-    mask_weight=0.5,
+    *,
+    beta,
+    mask_weight,
+    ssim_mask_threshold,
+    ssim_alpha,
+    ssim_min_batch,
+    mean_anchor_weight,
+    gumbel_tau,
     corr_ssim_weight=0.0,
     questionnaire_groups=None,
 ):
@@ -623,6 +629,11 @@ def vae_loss(
         cat_cardinalities, ord_cardinalities: Ignored.
         beta (float)                   : Weight on the KL divergence term.
         mask_weight (float)            : Weight on the mask prediction loss.
+        ssim_mask_threshold (float)    : |r| below which a correlation is ignored by the SSIM loss.
+        ssim_alpha (float)             : Weight of the L1 part vs the SSIM part of the SSIM loss.
+        ssim_min_batch (int)           : Batches smaller than this skip the SSIM loss.
+        mean_anchor_weight (float)     : Weight of the loss term keeping the mixture mean on the real value.
+        gumbel_tau (float)             : Temperature of the Gumbel sampling used by the SSIM loss.
 
     Returns:
         tuple[Tensor x 7]:
@@ -645,7 +656,7 @@ def vae_loss(
         rec_num = ((-log_p) * mask_num).sum() / (mask_num.sum() + 1e-8)
 
         # Mean anchor: MSE between weighted mean Σ_k π_k·μ_k and the real value.
-        # Weight 0.05 prevents GMM drift without collapsing to a single component.
+        # A small weight (mean_anchor_weight) prevents GMM drift without collapsing to a single component.
         gmm_mean = (F.softmax(gmm_pi_logits, dim=-1) * gmm_mus).sum(-1)   # (B, n_num)
         rec_num_mean = ((gmm_mean - x_num) ** 2 * mask_num).sum() / (mask_num.sum() + 1e-8)
 
@@ -665,7 +676,7 @@ def vae_loss(
     total_loss = torch.tensor(0.0, device=device)
 
     if x_num.numel() > 0 and gmm_mus.numel() > 0:
-        total_loss += rec_num + 0.05 * rec_num_mean
+        total_loss += rec_num + mean_anchor_weight * rec_num_mean
 
     if not torch.isnan(kld):
         total_loss += beta * kld
@@ -680,7 +691,7 @@ def vae_loss(
     # SSIM correlation loss
     ssim_loss = torch.tensor(0.0, device=device)
     if corr_ssim_weight > 0.0 and gmm_mus.numel() > 0:
-        gumbel_w = F.gumbel_softmax(gmm_pi_logits, tau=0.5, hard=False)  # (B, n_num, K)
+        gumbel_w = F.gumbel_softmax(gmm_pi_logits, tau=gumbel_tau, hard=False)  # (B, n_num, K)
         eps      = torch.randn_like(gmm_mus)
         sigma    = torch.exp(gmm_log_sigmas).clamp(1e-4, 1e4)
         num_sample_ssim = (gumbel_w * (gmm_mus + eps * sigma)).sum(-1)   # (B, n_num)
@@ -688,6 +699,9 @@ def vae_loss(
             num_mu=num_sample_ssim,
             x_num=x_num,
             mask_num=mask_num,
+            mask_threshold=ssim_mask_threshold,
+            alpha=ssim_alpha,
+            min_batch=ssim_min_batch,
             questionnaire_groups=questionnaire_groups,
         )
         if not torch.isnan(ssim_loss):
@@ -721,24 +735,33 @@ def train_vae(
     X_ord=None,
     cat_cardinalities=None,
     ord_cardinalities=None,
-    out_prefix="vae_out",
-    batch_size=64,
-    epochs=40,
-    z_dim=64,
-    val_ratio=0.2,
-    patience=8,
-    beta_init=0.1,
-    beta_min=0.0,
-    beta_max=0.5,
-    target_kld=2.0,
-    Kp=0.01,
-    Ki=0.001,
-    hidden_dim=64,
-    emb_dim=3,
+    *,
+    out_prefix,
+    batch_size,
+    epochs,
+    z_dim,
+    val_ratio,
+    patience,
+    beta_init,
+    beta_min,
+    beta_max,
+    target_kld,
+    Kp,
+    Ki,
+    hidden_dim,
+    corr_ssim_weight,
+    n_gmm_components,
+    learning_rate,
+    weight_decay,
+    grad_clip,
+    mask_weight,
+    ssim_mask_threshold,
+    ssim_alpha,
+    ssim_min_batch,
+    mean_anchor_weight,
+    gumbel_tau,
     device="cuda" if torch.cuda.is_available() else "cpu",
-    corr_ssim_weight=0.0,
     questionnaire_groups=None,
-    n_gmm_components=4,
 ):
     """Train a TabVAE with adaptive β scheduling via a PI controller.
 
@@ -762,7 +785,16 @@ def train_vae(
         Kp (float): Proportional gain of the β PI controller.
         Ki (float): Integral gain of the β PI controller.
         hidden_dim (int): Hidden layer width.
-        emb_dim (int): Ignored.
+        n_gmm_components (int): Gaussians mixed per continuous column.
+        learning_rate (float): Adam learning rate.
+        weight_decay (float): Adam weight decay.
+        grad_clip (float): Gradient-norm clipping threshold.
+        mask_weight (float): Weight of the missing-value mask loss.
+        ssim_mask_threshold (float): |r| below which the SSIM loss ignores a correlation.
+        ssim_alpha (float): Weight of the L1 part vs the SSIM part of the SSIM loss.
+        ssim_min_batch (int): Batches smaller than this skip the SSIM loss.
+        mean_anchor_weight (float): Weight of the mixture-mean anchor term.
+        gumbel_tau (float): Gumbel-softmax temperature of the SSIM loss.
         device (str): Torch device string ("cuda" or "cpu").
 
     Returns:
@@ -787,7 +819,7 @@ def train_vae(
         n_gmm_components=n_gmm_components,
     ).to(device)
 
-    opt = torch.optim.Adam(model.parameters(), lr=1e-3, weight_decay=1e-6)
+    opt = torch.optim.Adam(model.parameters(), lr=learning_rate, weight_decay=weight_decay)
 
     # Training state
     best_val_loss = float("inf")
@@ -860,13 +892,19 @@ def train_vae(
                 mu,
                 logvar,
                 beta=beta,
+                mask_weight=mask_weight,
+                ssim_mask_threshold=ssim_mask_threshold,
+                ssim_alpha=ssim_alpha,
+                ssim_min_batch=ssim_min_batch,
+                mean_anchor_weight=mean_anchor_weight,
+                gumbel_tau=gumbel_tau,
                 corr_ssim_weight=corr_ssim_weight,
                 questionnaire_groups=questionnaire_groups,
             )
 
             opt.zero_grad()
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(model.parameters(), 5.0)
+            torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
             opt.step()
 
             train_loss += loss.item() * bs
@@ -947,6 +985,12 @@ def train_vae(
                     mu,
                     logvar,
                     beta=beta,
+                    mask_weight=mask_weight,
+                    ssim_mask_threshold=ssim_mask_threshold,
+                    ssim_alpha=ssim_alpha,
+                    ssim_min_batch=ssim_min_batch,
+                    mean_anchor_weight=mean_anchor_weight,
+                    gumbel_tau=gumbel_tau,
                     corr_ssim_weight=corr_ssim_weight,
                     questionnaire_groups=questionnaire_groups,
                 )

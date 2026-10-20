@@ -7,7 +7,7 @@ configuration found in the previous phase:
 
     Phase 1 – latent space dimension (z_dim) and KL target
     Phase 2 – β-controller parameters (beta_max, Kp, Ki)
-    Phase 3 – embedding size, batch size, number of epochs
+    Phase 3 – batch size, number of epochs
     Phase 4 – network width (hidden_dim)
 
 Results are cached in memory to avoid re-training identical configurations
@@ -46,6 +46,11 @@ from vae_tabular import TabularDataset, train_vae, vae_loss
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "eval"))
 from fidelity_eval import marginal_fidelity, mixed_association_matrix
+from scripts.utils.score_config import parse_score
+from scripts.utils.search_grid import SEARCH_KEYS, parse_search_fallback, parse_search_grid
+from scripts.utils.training_config import parse_training
+
+GRID_KEYS = SEARCH_KEYS["continuous"]
 
 
 # ---------------------------------------------------------------------------
@@ -60,31 +65,21 @@ class SearchConfig:
     Grouped logically to match the four search phases:
         Phase 1 : z_dim, target_kld
         Phase 2 : beta_max, Kp, Ki  (β PI-controller)
-        Phase 3 : emb_dim, batch_size, epochs
+        Phase 3 : batch_size, epochs
         Phase 4 : hidden_dim
     """
 
-    # Latent space
-    z_dim: int = 32
-
-    # β PI-controller
-    beta_init: float = 0.1
-    beta_min: float = 0.01
-    beta_max: float = 0.25
-    target_kld: float = 1.5
-    Kp: float = 0.01
-    Ki: float = 0.001
-
-    # Structural (correlation-matrix SSIM) loss weight
-    corr_ssim_weight: float = 0.0
-
-    # Embeddings and data
-    emb_dim: int = 3
-    batch_size: int = 128
-    epochs: int = 40
-
-    # Network width
-    hidden_dim: int = 256
+    # Searched settings: no defaults, every value comes from the run config
+    # (--search_grid / --search_fallback)
+    z_dim: int
+    target_kld: float
+    beta_max: float
+    Kp: float
+    Ki: float
+    corr_ssim_weight: float  # structural (correlation-matrix SSIM) loss weight
+    batch_size: int
+    epochs: int
+    hidden_dim: int
 
 
 # ---------------------------------------------------------------------------
@@ -151,6 +146,8 @@ def evaluate_model(
     batch_size,
     target_kld,
     device,
+    training,
+    score,
 ):
     """Evaluate a trained TabVAE and return a composite quality score.
 
@@ -159,14 +156,16 @@ def evaluate_model(
 
       - latent_var    : Mean per-dimension variance of μ.
       - latent_indep  : 1 - mean |Spearman| between latent dimensions.
-      - dead_dims     : Number of dimensions whose per-dim KL < 0.05.
+      - dead_dims     : Number of dimensions whose per-dim KL < score["dead_dim_threshold"].
 
-    Composite score (lower is better):
-        score = val_loss
-              + 0.5 x |KLD - target| / target
-              + 0.5 x dead_ratio
-              + 0.3 x (1 - normalised_latent_var)
-              + 0.3 x (1 - latent_indep)
+    Composite score (lower is better), with the weights of the run config (vae.continuous_score):
+        score = marginal_distance_weight x w1_distance
+              + association_weight x frobenius_norm_normalized
+              + val_loss_weight x val_loss
+              + kld_gap_weight x |KLD - target| / target
+              + dead_dims_weight x dead_ratio
+              + latent_variance_weight x (1 - normalised_latent_var)
+              + latent_independence_weight x (1 - latent_indep)
 
     Args:
         model (nn.Module)              : Trained TabVAE.
@@ -178,13 +177,15 @@ def evaluate_model(
         batch_size (int)               : Batch size for the validation loop.
         target_kld (float)             : Desired KL divergence (PI set-point).
         device (str)                   : Torch device string.
+        training (dict)                : Fixed training settings (val_ratio, mask_weight, ...).
+        score (dict)                   : Score settings (weights, dead_dim_threshold, elbo_beta).
 
     Returns:
         dict[str, float]: Keys: val_elbo, kld_mean, latent_var, latent_indep,
                           dead_dims, score.
     """
     full_ds = TabularDataset(X_num, X_cat, X_ord)
-    val_size = int(len(full_ds) * 0.2)
+    val_size = int(len(full_ds) * training["val_ratio"])
     train_size = len(full_ds) - val_size
     _, val_ds = random_split(full_ds, [train_size, val_size])
     val_dl = DataLoader(val_ds, batch_size=batch_size, shuffle=False)
@@ -252,7 +253,13 @@ def evaluate_model(
                 mask_ord,
                 mu,
                 logvar,
-                beta=1.0,
+                beta=score["elbo_beta"],
+                mask_weight=training["mask_weight"],
+                ssim_mask_threshold=training["ssim_mask_threshold"],
+                ssim_alpha=training["ssim_alpha"],
+                ssim_min_batch=training["ssim_min_batch"],
+                mean_anchor_weight=training["mean_anchor_weight"],
+                gumbel_tau=training["gumbel_tau"],
             )
             val_loss += loss.item() * bs
             val_samples += bs
@@ -291,10 +298,10 @@ def evaluate_model(
     mu_np = np.concatenate(mu_vals, axis=0)
     logvar_np = np.concatenate(logvar_vals, axis=0)
 
-    # Per-dimension KL; dimensions with KL < 0.05 are considered "dead"
+    # Per-dimension KL; dimensions with KL < dead_dim_threshold are considered "dead"
     kl_per_dim = -0.5 * (1 + logvar_np - mu_np**2 - np.exp(logvar_np))
     kl_per_dim = kl_per_dim.mean(axis=0)
-    dead_dims = int((kl_per_dim < 0.05).sum())
+    dead_dims = int((kl_per_dim < score["dead_dim_threshold"]).sum())
 
     df_latent = pd.DataFrame(mu_np, columns=[f"z{i}" for i in range(mu_np.shape[1])])
     latent_var = df_latent.var(axis=0).mean()
@@ -314,18 +321,18 @@ def evaluate_model(
     latent_var_norm = latent_var / (latent_var + 1.0)
     latent_indep_norm = latent_indep
 
-    # Composite score (lower is better). Fidelity terms (w1_distance,
-    # frobenius_norm_normalized) dominate since they're what the pipeline is
-    # actually evaluated on; the ELBO/latent-diagnostic terms are kept at
-    # reduced weight as guardrails against collapsed/divergent runs.
-    score = (
-        1.0 * w1_distance
-        + 1.0 * frobenius_normalized
-        + 0.3 * val_loss
-        + 0.3 * kld_gap
-        + 0.3 * dead_ratio
-        + 0.15 * (1.0 - latent_var_norm)
-        + 0.15 * (1.0 - latent_indep_norm)
+    # Composite score (lower is better). The weights come from the run config. In the original
+    # setting the fidelity terms (w1_distance, frobenius_norm_normalized) dominate since they are
+    # what the pipeline is actually evaluated on; the ELBO/latent-diagnostic terms have a reduced
+    # weight as guardrails against collapsed/divergent runs.
+    total = (
+        score["marginal_distance_weight"] * w1_distance
+        + score["association_weight"] * frobenius_normalized
+        + score["val_loss_weight"] * val_loss
+        + score["kld_gap_weight"] * kld_gap
+        + score["dead_dims_weight"] * dead_ratio
+        + score["latent_variance_weight"] * (1.0 - latent_var_norm)
+        + score["latent_independence_weight"] * (1.0 - latent_indep_norm)
     )
 
     return {
@@ -336,7 +343,7 @@ def evaluate_model(
         "dead_dims": dead_dims,
         "w1_distance": w1_distance,
         "frobenius_norm_normalized": frobenius_normalized,
-        "score": score,
+        "score": total,
     }
 
 
@@ -354,7 +361,7 @@ def _set_seed(seed):
 
 
 def train_and_eval(
-    cfg, X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalities, device, seed=None
+    cfg, X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalities, device, training, score, seed=None
 ):
     """Train a TabVAE with the given config, then evaluate it.
 
@@ -370,7 +377,7 @@ def train_and_eval(
         dict[str, float]: All keys from evaluate_model(), plus:
             beta_final (float | None) : Last β value logged during training.
             beta_ok (bool)            : True if β converged within bounds
-                                        (0.001, βmax).
+                                        (beta_valid_min, βmax).
     """
     if seed is not None:
         _set_seed(seed)
@@ -404,18 +411,27 @@ def train_and_eval(
             batch_size=cfg.batch_size,
             epochs=cfg.epochs,
             z_dim=cfg.z_dim,
-            val_ratio=0.2,
-            patience=8,
-            beta_init=cfg.beta_init,
-            beta_min=cfg.beta_min,
+            val_ratio=training["val_ratio"],
+            patience=training["patience"],
+            beta_init=training["beta_init"],
+            beta_min=training["beta_min"],
             beta_max=cfg.beta_max,
             target_kld=cfg.target_kld,
             Kp=cfg.Kp,
             Ki=cfg.Ki,
             hidden_dim=cfg.hidden_dim,
-            emb_dim=cfg.emb_dim,
             device=device,
             corr_ssim_weight=cfg.corr_ssim_weight,
+            n_gmm_components=training["gmm_components"],
+            learning_rate=training["learning_rate"],
+            weight_decay=training["weight_decay"],
+            grad_clip=training["grad_clip"],
+            mask_weight=training["mask_weight"],
+            ssim_mask_threshold=training["ssim_mask_threshold"],
+            ssim_alpha=training["ssim_alpha"],
+            ssim_min_batch=training["ssim_min_batch"],
+            mean_anchor_weight=training["mean_anchor_weight"],
+            gumbel_tau=training["gumbel_tau"],
         )
     finally:
         sys.stdout = output_capture.original_stdout
@@ -442,13 +458,14 @@ def train_and_eval(
         cfg.batch_size,
         cfg.target_kld,
         device,
+        training,
+        score,
     )
 
-    # β validity check: a well-converged run should sit strictly between the
-    # lower bound (0.001) and the practical upper bound (0.49 ≈ beta_max)
+    # β validity check: a well-converged run sits strictly between beta_valid_min and beta_max
     beta_ok = True
     if beta_final is not None:
-        if beta_final <= 0.001 or beta_final >= 0.49:
+        if beta_final <= training["beta_valid_min"] or beta_final >= cfg.beta_max:
             beta_ok = False
 
     metrics["beta_final"] = beta_final
@@ -511,12 +528,9 @@ def get_config_key(cfg):
         cfg.beta_max,
         cfg.Kp,
         cfg.Ki,
-        cfg.emb_dim,
         cfg.batch_size,
         cfg.epochs,
         cfg.hidden_dim,
-        cfg.beta_init,
-        cfg.beta_min,
         cfg.corr_ssim_weight,
     ]
     return tuple(key_parts)
@@ -531,7 +545,8 @@ def run_phase(
     cat_cardinalities,
     ord_cardinalities,
     device,
-    n_runs=1,
+    training,
+    score,
 ):
     """Run one search phase: train + evaluate every config, aggregate runs.
 
@@ -552,7 +567,9 @@ def run_phase(
         cat_cardinalities (list[int])  : Classes per categorical column.
         ord_cardinalities (list[int])  : Levels per ordinal column.
         device (str)                   : Torch device string.
-        n_runs (int)                   : Number of seeds per configuration.
+        training (dict)                : Fixed training settings (search_runs = seeds per
+                                         configuration, first_seed = first seed).
+        score (dict)                   : Score settings (see evaluate_model).
 
     Returns:
         list[dict]: One result dict per accepted configuration, containing
@@ -561,6 +578,7 @@ def run_phase(
     """
     global config_cache
     results = []
+    n_runs = training["search_runs"]
 
     for cfg in configs:
         config_key = get_config_key(cfg)
@@ -589,7 +607,9 @@ def run_phase(
                 cat_cardinalities,
                 ord_cardinalities,
                 device,
-                seed=42 + run_idx,
+                training,
+                score,
+                seed=training["first_seed"] + run_idx,
             )
             metrics_runs.append(metrics)
             beta_ok_runs.append(metrics["beta_ok"])
@@ -640,49 +660,12 @@ def run_phase(
 # ---------------------------------------------------------------------------
 
 
-# Settings searched by the four phases: each takes a list of candidate values.
-GRID_KEYS = (
-    "z_dim", "target_kld",                                  # phase 1
-    "beta_max", "Kp", "Ki", "corr_ssim_weight",             # phase 2
-    "emb_dim", "batch_size", "epochs",                      # phase 3
-    "hidden_dim",                                           # phase 4
-)
-
-
-def parse_search_grid(text, parser):
-    """Parse the --search_grid JSON and check it has every key, each a non-empty list."""
-    try:
-        grid = json.loads(text)
-    except json.JSONDecodeError as e:
-        parser.error(f"--search_grid is not valid JSON: {e}")
-    if not isinstance(grid, dict) or set(grid) != set(GRID_KEYS):
-        parser.error(f"--search_grid must have exactly the keys {list(GRID_KEYS)}")
-    for key, values in grid.items():
-        if not isinstance(values, list) or not values:
-            parser.error(f"--search_grid: '{key}' must be a non-empty list")
-    return grid
-
-
-def parse_search_start(text, parser):
-    """Parse the --search_start JSON: every key of GRID_KEYS, each a single number."""
-    try:
-        start = json.loads(text)
-    except json.JSONDecodeError as e:
-        parser.error(f"--search_start is not valid JSON: {e}")
-    if not isinstance(start, dict) or set(start) != set(GRID_KEYS):
-        parser.error(f"--search_start must have exactly the keys {list(GRID_KEYS)}")
-    for key, value in start.items():
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            parser.error(f"--search_start: '{key}' must be a single number")
-    return start
-
-
 def main():
     """Parse CLI arguments, orchestrate the four search phases, and save outputs.
 
     Each phase receives the best hyperparameters found in the previous one as
     fixed values, then searches only its own subset.  When a phase is skipped
-    (via --phases), the values of --search_start stand in for the best result it
+    (via --phases), the values of --search_fallback stand in for the best result it
     would have produced, so later phases can still run.
     """
     parser = argparse.ArgumentParser(description="Phased VAE hyperparameter search")
@@ -719,23 +702,39 @@ def main():
         "One value fixes the setting. Keys: " + ", ".join(GRID_KEYS),
     )
     parser.add_argument(
-        "--search_start",
+        "--search_fallback",
         type=str,
         required=True,
-        help="JSON object: one starting value per setting (same keys as --search_grid), "
-        "used only for the phases that are skipped with --phases.",
+        help="JSON object: one value per setting (same keys as --search_grid), used for the "
+        "phases skipped with --phases.",
+    )
+    parser.add_argument(
+        "--training",
+        type=str,
+        required=True,
+        help="JSON object: the fixed training settings (learning rate, patience, ...), "
+        "see scripts/utils/training_config.py",
+    )
+    parser.add_argument(
+        "--score",
+        type=str,
+        required=True,
+        help="JSON object: the settings of the VAE score (weights, ...), "
+        "see scripts/utils/score_config.py",
     )
     args = parser.parse_args()
-    grid = parse_search_grid(args.search_grid, parser)
-    start = parse_search_start(args.search_start, parser)
+    training = parse_training(args.training, parser, "continuous")
+    score = parse_score(args.score, parser)
+    grid = parse_search_grid(args.search_grid, parser, GRID_KEYS)
+    fallback = parse_search_fallback(args.search_fallback, parser, GRID_KEYS)
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalities = load_dataset(
         args.processed_csv
     )
 
-    # Base config provides default values for params not yet searched
-    base = SearchConfig()
+    # Base config provides the values of the settings not searched yet (--search_fallback)
+    base = SearchConfig(**{k: fallback[k] for k in GRID_KEYS})
     run_phases = {phase.strip() for phase in args.phases.split(",")}
 
     # Accumulators for each phase's results (empty lists when phase is skipped)
@@ -760,11 +759,13 @@ def main():
             cat_cardinalities,
             ord_cardinalities,
             device,
+            training,
+            score,
         )
         best_phase1 = min(phase1_results, key=lambda r: r["score_mean"])
     else:
-        # Starting values so Phase 2 can still run (--search_start)
-        best_phase1 = {k: start[k] for k in ("z_dim", "target_kld")}
+        # Fallback values so Phase 2 can still run (--search_fallback)
+        best_phase1 = {k: fallback[k] for k in ("z_dim", "target_kld")}
 
     # ── Phase 2: β PI-controller parameters ──────────────────────────────
     if "phase2" in run_phases:
@@ -796,13 +797,15 @@ def main():
             cat_cardinalities,
             ord_cardinalities,
             device,
+            training,
+            score,
         )
         best_phase2 = min(phase2_results, key=lambda r: r["score_mean"])
     else:
-        best_phase2 = {k: start[k] for k in (
+        best_phase2 = {k: fallback[k] for k in (
             "z_dim", "target_kld", "beta_max", "Kp", "Ki", "corr_ssim_weight")}
 
-    # ── Phase 3: embeddings, batch size and epoch count ───────────────────
+    # ── Phase 3: batch size and epoch count ───────────────────
     if "phase3" in run_phases:
         if best_phase2 is None:
             raise ValueError("Phase 3 requires phase 2 results.")
@@ -816,12 +819,10 @@ def main():
                     "Kp": best_phase2["Kp"],
                     "Ki": best_phase2["Ki"],
                     "corr_ssim_weight": best_phase2["corr_ssim_weight"],
-                    "emb_dim": emb_dim,
                     "batch_size": batch_size,
                     "epochs": epochs,
                 }
             )
-            for emb_dim in grid["emb_dim"]
             for batch_size in grid["batch_size"]
             for epochs in grid["epochs"]
         ]
@@ -834,12 +835,14 @@ def main():
             cat_cardinalities,
             ord_cardinalities,
             device,
+            training,
+            score,
         )
         best_phase3 = min(phase3_results, key=lambda r: r["score_mean"])
     else:
-        best_phase3 = {k: start[k] for k in (
+        best_phase3 = {k: fallback[k] for k in (
             "z_dim", "target_kld", "beta_max", "Kp", "Ki", "corr_ssim_weight",
-            "emb_dim", "batch_size", "epochs")}
+            "batch_size", "epochs")}
 
     # ── Phase 4: network width ──────────────────────────────────────────
     if "phase4" in run_phases:
@@ -855,7 +858,6 @@ def main():
                     "Kp": best_phase3.get("Kp", base.Kp),
                     "Ki": best_phase3.get("Ki", base.Ki),
                     "corr_ssim_weight": best_phase3.get("corr_ssim_weight", base.corr_ssim_weight),
-                    "emb_dim": best_phase3.get("emb_dim", base.emb_dim),
                     "batch_size": best_phase3.get("batch_size", base.batch_size),
                     "epochs": best_phase3.get("epochs", base.epochs),
                     "hidden_dim": hidden_dim,
@@ -872,10 +874,12 @@ def main():
             cat_cardinalities,
             ord_cardinalities,
             device,
+            training,
+            score,
         )
         best_phase4 = min(phase4_results, key=lambda r: r["score_mean"])
     else:
-        best_phase4 = dict(start)
+        best_phase4 = dict(fallback)
 
     # ── Save all phase results to CSV ─────────────────────────────────────
     results = phase1_results + phase2_results + phase3_results + phase4_results
@@ -888,14 +892,11 @@ def main():
         # Pick the config with the lowest mean composite score across all phases
         best_config = min(results, key=lambda r: r["score_mean"])
         best_params = {
-            "emb_dim": best_config["emb_dim"],
             "z_dim": best_config["z_dim"],
             "batch_size": best_config["batch_size"],
             "epochs": best_config["epochs"],
             "hidden_dim": best_config["hidden_dim"],
             "target_kld": best_config["target_kld"],
-            "beta_init": best_config["beta_init"],
-            "beta_min": best_config["beta_min"],
             "beta_max": best_config["beta_max"],
             "Kp": best_config["Kp"],
             "Ki": best_config["Ki"],

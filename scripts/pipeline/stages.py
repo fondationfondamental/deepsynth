@@ -51,6 +51,26 @@ def _preprocess_args(cfg):
     return args
 
 
+def _numbers(block):
+    """A config block as a dict of numbers (PyYAML reads '1e-3' as text: turn it into a number)."""
+    return {k: float(v) if isinstance(v, str) else v for k, v in vars(block).items()}
+
+
+def _search_args(search, fallback):
+    """--search_grid / --search_fallback (JSON) of a VAE search, from its two config blocks."""
+    return ["--search_grid", json.dumps(vars(search)), "--search_fallback", json.dumps(_numbers(fallback))]
+
+
+def _score_args(score):
+    """--score (JSON): the settings of the VAE score, from its config block."""
+    return ["--score", json.dumps(_numbers(score))]
+
+
+def _training_args(training):
+    """--training (JSON): the fixed training settings of a VAE, from its config block."""
+    return ["--training", json.dumps(_numbers(training))]
+
+
 def build_stages(cfg, exp_dir):
     """Return the ordered list of stages of one run, as Stage(name, purpose, script, [str, ...])."""
     exp = Path(exp_dir)
@@ -88,15 +108,18 @@ def build_stages(cfg, exp_dir):
             "--phases", vae_phases,
             "--results_csv", P("vae_cat", "phased_search_results.csv"),
             "--best_config", P("vae_cat", "best_vae_config.json"),
-            "--z_dim", cfg.vae.z_dim,
-            "--target_kld", cfg.vae.target_kld]),
+            *_search_args(cfg.vae.categorical_search, cfg.vae.categorical_fallback),
+            *_training_args(cfg.vae.categorical_training),
+            *_score_args(cfg.vae.categorical_score)]),
         Stage("vae_cat_train", "train the categorical VAE (several seeds)", "scripts/vae_cat/run_training.py", [
             "--processed_csv", data_csv,
             "--best_config", P("vae_cat", "best_vae_config.json"),
             "--results_csv", cat_metrics,
             "--output_dir", cat_model_dir,
             "--cond_cols", *cond_cols,
-            "--aux_weight", cfg.conditioning.aux_weight]),
+            "--aux_weight", cfg.conditioning.aux_weight,
+            *_training_args(cfg.vae.categorical_training),
+            *_score_args(cfg.vae.categorical_score)]),
         Stage("vae_cat_decode", "check that the categorical VAE can rebuild the data", "scripts/vae_cat/decode_latents_VAE.py", [
             "--metrics_csv", cat_metrics,
             "--processed", data_csv,
@@ -105,19 +128,21 @@ def build_stages(cfg, exp_dir):
             "--train_config", P("vae_cat", "trained_model", "train_config.json")]),
 
         # ---- 2. VAE continue
-        Stage("vae_continue_search", "search the settings of the continuous VAE (grid from the config)", "scripts/vae_continue/phased_search.py", [
+        Stage("vae_continue_search", "search the settings of the continuous VAE", "scripts/vae_continue/phased_search.py", [
             "--processed_csv", data_csv,
             "--phases", vae_phases,
             "--results_csv", P("vae_continue", "phased_search_results.csv"),
             "--best_config", P("vae_continue", "best_vae_config.json"),
-            "--search_grid", json.dumps(vars(cfg.vae.continuous_search)),
-            "--search_start", json.dumps(
-                {k: float(v) if isinstance(v, str) else v for k, v in vars(cfg.vae.continuous_start).items()})]),
+            *_search_args(cfg.vae.continuous_search, cfg.vae.continuous_fallback),
+            *_training_args(cfg.vae.continuous_training),
+            *_score_args(cfg.vae.continuous_score)]),
         Stage("vae_continue_train", "train the continuous VAE (several seeds)", "scripts/vae_continue/run_training.py", [
             "--processed_csv", data_csv,
             "--best_config", P("vae_continue", "best_vae_config.json"),
             "--results_csv", cont_metrics,
-            "--output_dir", cont_model_dir]),
+            "--output_dir", cont_model_dir,
+            *_training_args(cfg.vae.continuous_training),
+            *_score_args(cfg.vae.continuous_score)]),
         Stage("vae_continue_decode", "check that the continuous VAE can rebuild the data", "scripts/vae_continue/decode_latents_VAE.py", [
             "--metrics_csv", cont_metrics,
             "--processed", data_csv,
@@ -149,9 +174,7 @@ def build_stages(cfg, exp_dir):
             "--vae_cont_model_dir", cont_model_dir,
             "--processed_csv", data_csv,
             "--vae_cat_train_config", P("vae_cat", "trained_model", "train_config.json"),
-            "--vae_cont_train_config", P("vae_continue", "trained_model", "train_config.json"),
-            "--vae_cat_best_config", P("vae_cat", "best_vae_config.json"),
-            "--vae_cont_best_config", P("vae_continue", "best_vae_config.json")]),
+            "--vae_cont_train_config", P("vae_continue", "trained_model", "train_config.json")]),
 
         # ---- 3b. No-cross-attention baseline (encode + reconstruct)
         Stage("encode_nocross", "baseline: join the latents without fusion", "scripts/joint_pipeline/encode_joint_latents.py", [

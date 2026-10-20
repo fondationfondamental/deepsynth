@@ -24,7 +24,7 @@ Module structure:
     3. _allowed_values()              – infer valid ordinal values
     4. infer_schema_from_processed()  – infer dataset schema
     5. infer_allowed_ord_values()     – retrieve valid ordinal classes
-    6. load_state_dict_safe()         – safe checkpoint loading
+    6. (strict checkpoint loading and sizes: scripts/utils/vae_rebuild.py)
     7. get_column_names_from_processed()
                                       – recover dataset column names
     8. decode_latents()               – main latent decoding pipeline (MDN)
@@ -42,6 +42,7 @@ import pandas as pd
 import torch
 
 from scripts.vae_continue.vae_tabular import TabVAE
+from scripts.utils.vae_rebuild import check_latent_width, load_state_dict_checked, read_sizes
 
 
 # 1. CLI utilities
@@ -171,35 +172,6 @@ def infer_allowed_ord_values(csv_path: str):
     ord_cols = metadata[metadata == "ord"].index.tolist()
 
     return _allowed_values(data, ord_cols)
-
-
-# 6. Safe checkpoint loading
-
-
-def load_state_dict_safe(model: torch.nn.Module, state: dict) -> None:
-    """Safely load a model checkpoint into a TabVAE instance.
-
-    Args:
-        model (torch.nn.Module): Target model.
-        state (dict): Loaded checkpoint state_dict.
-    """
-    model_state = model.state_dict()
-
-    filtered = {}
-
-    # Keep only compatible tensors
-    for key, value in state.items():
-        if key in model_state and model_state[key].shape == value.shape:
-            filtered[key] = value
-
-    missing, unexpected = model.load_state_dict(filtered, strict=False)
-
-    # Report architecture mismatches
-    if missing or unexpected:
-        print(
-            f"[WARN] Checkpoint mismatch during loading. "
-            f"Missing={missing}, unexpected={unexpected}"
-        )
 
 
 # 7. Recover dataset column names
@@ -595,9 +567,6 @@ def main():
     p.add_argument("--n_num", type=int, default=None)
     p.add_argument("--cat_cardinalities", default="")
     p.add_argument("--ord_cardinalities", default="")
-    p.add_argument("--z_dim", type=int, default=None)
-    p.add_argument("--hidden_dim", type=int, default=128)
-    p.add_argument("--emb_dim", type=int, default=3)
     p.add_argument(
         "--allow_unseen_ord",
         action="store_true",
@@ -636,12 +605,6 @@ def main():
         if not checkpoint:
             raise ValueError("best_vae_json must include 'checkpoint_file'.")
         args.checkpoint = checkpoint
-        if args.z_dim is None and best_vae.get("z_dim") is not None:
-            args.z_dim = int(best_vae["z_dim"])
-        if args.emb_dim == 3 and best_vae.get("emb_dim") is not None:
-            args.emb_dim = int(best_vae["emb_dim"])
-        if args.hidden_dim == 128 and best_vae.get("hidden_dim") is not None:
-            args.hidden_dim = int(best_vae["hidden_dim"])
 
     if args.best_diffusion_json:
         with open(args.best_diffusion_json, "r", encoding="utf-8") as f:
@@ -695,43 +658,24 @@ def main():
             f"[INFO] Using VAE config: n_num={args.n_num}, n_cat={len(cat_cardinalities)}, n_ord={len(ord_cardinalities)}"
         )
 
-    if args.z_dim is None:
-        args.z_dim = int(latents.shape[1])
-
+    # Rebuild the empty network with the sizes stored in the weights file, then fill it.
+    # The sizes (hidden_dim, z_dim, number of mixture components) are NOT taken from the config
+    # or from a JSON file: the config only lists candidates and the search picked one, whereas
+    # every saved matrix keeps the shape it was trained with. See scripts/utils/vae_rebuild.py.
+    # Loading is strict: a mismatch stops the run.
     state = torch.load(args.checkpoint, map_location=args.device)
-    inferred_hidden_dim = args.hidden_dim
-    inferred_emb_dim = args.emb_dim
-    inferred_k = 4  # default MDN components
-    if "enc.0.weight" in state:
-        inferred_hidden_dim = int(state["enc.0.weight"].shape[0])
-    if "embs.0.weight" in state:
-        inferred_emb_dim = int(state["embs.0.weight"].shape[1])
-    elif "cat_token_proj.0.weight" in state:
-        inferred_emb_dim = int(state["cat_token_proj.0.weight"].shape[1] - 1)
-    # Infer K from the GMM pi head output dimension: shape = [n_num * K, hidden]
-    if "dec_gmm_pi.2.weight" in state and args.n_num and args.n_num > 0:
-        inferred_k = int(state["dec_gmm_pi.2.weight"].shape[0]) // args.n_num
-    if inferred_hidden_dim != args.hidden_dim or inferred_emb_dim != args.emb_dim:
-        print(
-            f"[INFO] Inferred architecture from checkpoint: "
-            f"hidden_dim={inferred_hidden_dim} (was {args.hidden_dim}), "
-            f"emb_dim={inferred_emb_dim} (was {args.emb_dim}), "
-            f"n_gmm_components={inferred_k}"
-        )
-    args.hidden_dim = inferred_hidden_dim
-    args.emb_dim = inferred_emb_dim
+    sizes = read_sizes(state, n_num=args.n_num)
+    check_latent_width(latents, sizes["z_dim"], args.checkpoint)
+    print(f"[INFO] VAE sizes read from the checkpoint: {sizes}")
 
     model = TabVAE(
         n_num=args.n_num,
         cat_cardinalities=cat_cardinalities,
         ord_cardinalities=ord_cardinalities,
-        emb_dim=args.emb_dim,
-        hidden_dim=args.hidden_dim,
-        z_dim=args.z_dim,
-        n_gmm_components=inferred_k,
+        **sizes,
     ).to(args.device)
 
-    load_state_dict_safe(model, state)
+    load_state_dict_checked(model, state)
 
     continuous_cols, cat_cols_list, ord_cols_list = get_column_names_from_processed(
         args.processed_csv

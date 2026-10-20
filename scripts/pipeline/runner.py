@@ -33,7 +33,7 @@ def parse_args(argv=None):
     )
     p.add_argument("--config", required=True, help="YAML run config")
     p.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", dest="overrides",
-                   help="override a setting, e.g. --set vae.z_dim=128 (repeatable)")
+                   help="override a setting, e.g. --set fusion.epochs=100 (repeatable)")
     p.add_argument("--dry-run", action="store_true",
                    help="check the config and the input, show what would run, execute nothing")
     p.add_argument("--commands", action="store_true",
@@ -68,7 +68,7 @@ def describe_run(cfg, exp, n_warnings):
         ("Input", f"{source}  (patient id: {inp.patient_id_prefix}*)"),
         ("Check", f"input OK, {n_warnings} warning{'s' if n_warnings != 1 else ''}"),
         ("Conditioning", ", ".join(cfg.conditioning.columns)),
-        ("Settings", f"categorical VAE z_dim {cfg.vae.z_dim}, target_kld {cfg.vae.target_kld} | "
+        ("Settings", f"categorical VAE z_dim {cfg.vae.categorical_search.z_dim}, target_kld {cfg.vae.categorical_search.target_kld} | "
                      "VAE run: best score of each VAE"),
         ("", f"fusion {cfg.fusion.epochs} epochs, lr {cfg.fusion.lr} | "
              f"diffusion {cfg.diffusion.num_samples} samples, cfg_scale {cfg.diffusion.cfg_scale}"),

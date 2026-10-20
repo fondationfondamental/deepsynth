@@ -287,7 +287,7 @@ Calculate `max(encoded values) + 1` for each cat/ord column.
 
 ##### `load_model()`
 Instantiate a `TabVAE` and load the weights:
-- Infer `hidden_dim` and `emb_dim` from the checkpoint
+- Read `hidden_dim`, `z_dim` and `emb_dim` from the shapes of the saved weights (`scripts/utils/vae_rebuild.py`); loading is strict
 - Ensure architecture ↔ weights compatibility
 
 ##### `decode_latents()`

@@ -39,7 +39,7 @@ import torch.nn.functional as F
 import torch.optim as optim
 from pathlib import Path
 from torch.utils.data import DataLoader, TensorDataset
-from cross_attention import LatentFusion
+from cross_attention import LatentFusion, decode_cat_features, decode_cont_features
 
 sys.path.insert(0, ".")
 from scripts.vae_cat.vae_tabular import TabVAE as TabVAE_cat
@@ -127,7 +127,7 @@ def decode_to_features(z_cat_raw, z_cont_raw, cat_vae, cont_vae, device, batch_s
 
     Returns:
         tuple[Tensor, Tensor]:
-            x_cat  (N, n_cat_features): Soft cat/ord feature values.
+            x_cat  (N, n_cat + n_ord) : Soft cat/ord feature values (categorical columns, then ordinal).
             x_cont (N, n_num)         : Continuous feature expected values.
     """
     N = z_cat_raw.shape[0]
@@ -139,29 +139,11 @@ def decode_to_features(z_cat_raw, z_cont_raw, cat_vae, cont_vae, device, batch_s
         zk = z_cat_raw[start:end].to(device)
 
         with torch.no_grad():
-            cont_out = cont_vae.decode_from_latent(zc)
-            x_cont_parts.append(cont_out[0].cpu())  # num_mu [B, n_num]
-
-            cat_out = cat_vae.decode_from_latent(zk)
-            cat_logits = cat_out[2]   # list of [B, c+1]
-            ord_logits = cat_out[3]   # list of [B, c]
-
-            parts = []
-            for l in cat_logits:
-                if l.dim() < 2 or l.shape[1] == 0:
-                    continue
-                idx = torch.arange(l.shape[1], dtype=l.dtype, device=l.device)
-                parts.append((F.softmax(l, dim=1) * idx).sum(1, keepdim=True))
-            for l in ord_logits:
-                if l.dim() < 2 or l.shape[1] == 0:
-                    continue
-                parts.append(torch.sigmoid(l).sum(1, keepdim=True))
-
-            if parts:
-                x_cat_parts.append(torch.cat(parts, dim=1).cpu())
+            x_cont_parts.append(decode_cont_features(cont_vae, zc).cpu())   # [B, n_num]
+            x_cat_parts.append(decode_cat_features(cat_vae, zk).cpu())      # [B, n_cat + n_ord]
 
     x_cont = torch.cat(x_cont_parts, dim=0)  # [N, n_num]
-    x_cat = torch.cat(x_cat_parts, dim=0) if x_cat_parts else torch.zeros(N, 0)
+    x_cat = torch.cat(x_cat_parts, dim=0)
     return x_cat, x_cont
 
 
@@ -313,6 +295,11 @@ def train_fusion(
     n_cat_features  = len(_cfg_cat.get("cat_cols", [])) + len(_cfg_cat.get("ord_cols", []))
     n_cont_features = len(_cfg_cont.get("continuous_cols", []))
     print(f"  Per-feature tokens : n_cat={n_cat_features}, n_cont={n_cont_features}")
+    if tuple(C_real.shape) != (n_cat_features, n_cont_features):
+        raise ValueError(
+            f"C_real is {tuple(C_real.shape)} but the VAEs have {n_cat_features} categorical/ordinal and "
+            f"{n_cont_features} continuous columns."
+        )
 
     fusion = LatentFusion(
         d_cat=d_cat, d_cont=d_cont, hidden_dim=hidden_dim, nhead=nhead, dropout=dropout,

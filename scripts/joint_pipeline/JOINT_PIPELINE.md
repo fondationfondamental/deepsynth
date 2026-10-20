@@ -69,7 +69,12 @@ cat  tokens  attend to  cont tokens  →  delta_cat   →  z_cat  + delta_cat
 MSE(C_batch, C_real)  +  0.05 * MSE(z_enriched, z_original)
 ```
 - `C_real`: true cross-correlation matrix between cat/ord and continuous features,
-  computed once before training by decoding all real latents through the frozen VAEs.
+  computed once before training by decoding all real latents through the frozen VAEs. It has one
+  row per categorical column and per ordinal column (`n_cat + n_ord`), and one column per
+  continuous column. The decoding is done in one shared function (`decode_cat_features` in
+  `cross_attention.py`) used for both `C_real` and the per-batch table, and the run stops if the
+  number of decoded columns is not `n_cat + n_ord`. There is no fallback loss: if a decoder or
+  `C_real` is missing, the run stops.
 - The reconstruction regulariser (weight 0.05) prevents latent collapse.
 
 ---

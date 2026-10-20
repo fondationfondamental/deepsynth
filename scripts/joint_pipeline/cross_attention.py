@@ -24,13 +24,65 @@ Key design parameters:
     hidden_dim: FFN width, independent of d_tok.
 
 Module structure:
-    1. LatentFusion   – bidirectional cross-attention fusion module
-    2. CrossAttentionFusion – alias for backward compatibility
+    1. decode_cat_features / decode_cont_features – the decoded feature values the fusion is
+                        trained against (shared by train_fusion.py and LatentFusion.compute_loss)
+    2. LatentFusion   – bidirectional cross-attention fusion module
+    3. CrossAttentionFusion – alias for backward compatibility
 """
 
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+
+
+def decode_cat_features(cat_model, z):
+    """Decode cat/ord latents into one soft number per categorical and ordinal column.
+
+    The cat/ord VAE returns a tuple from decode_from_latent(); it is unpacked by name here,
+    in the one place both train_fusion.py (C_real) and LatentFusion.compute_loss (the batch
+    correlations) use, so they can never read different outputs:
+        (numeric [empty], categorical logits, ordinal logits, numeric mask [empty], ...)
+
+    Categorical columns give the expected class index (softmax x index); ordinal columns give
+    the sum of sigmoids, as written by the original authors.
+
+    Returns:
+        Tensor (B, n_cat + n_ord): the categorical columns first, then the ordinal ones.
+
+    Raises:
+        ValueError: if the number of decoded columns is not n_cat + n_ord of the model (the
+            correlation target would silently miss columns), or if there is no column at all.
+    """
+    _, cat_logits, ord_logits, *_ = cat_model.decode_from_latent(z)
+    parts = []
+    for l in cat_logits:
+        idx = torch.arange(l.shape[1], dtype=l.dtype, device=l.device)
+        parts.append((F.softmax(l, dim=1) * idx).sum(1, keepdim=True))
+    for l in ord_logits:
+        parts.append(torch.sigmoid(l).sum(1, keepdim=True))
+    expected = cat_model.n_cat + cat_model.n_ord
+    if expected == 0:
+        raise ValueError("The cat/ord VAE has no categorical or ordinal column: nothing to fuse.")
+    if len(parts) != expected:
+        raise ValueError(
+            f"The cat/ord VAE decoded {len(parts)} columns but has {expected} "
+            f"({cat_model.n_cat} categorical + {cat_model.n_ord} ordinal)."
+        )
+    return torch.cat(parts, dim=1)
+
+
+def decode_cont_features(cont_model, z):
+    """Decode continuous latents into the weighted mean of each continuous column (num_mu).
+
+    Raises:
+        ValueError: if the number of decoded columns is not n_num of the model.
+    """
+    num_mu = cont_model.decode_from_latent(z)[0]
+    if num_mu.shape[1] != cont_model.n_num or cont_model.n_num == 0:
+        raise ValueError(
+            f"The continuous VAE decoded {num_mu.shape[1]} columns but has n_num = {cont_model.n_num}."
+        )
+    return num_mu
 
 
 class LatentFusion(nn.Module):
@@ -182,18 +234,19 @@ class LatentFusion(nn.Module):
         z_cont,
         z_cat_e,
         z_cont_e,
-        cat_model=None,
-        cont_model=None,
-        cat_denorm=None,
-        cont_denorm=None,
-        C_real=None,
+        cat_model,
+        cont_model,
+        cat_denorm,
+        cont_denorm,
+        C_real,
     ):
         """Compute the fusion training loss.
 
-        When VAE decoders are available, decodes the enriched latents to feature
-        space and minimises MSE against the real cross-correlation matrix C_real,
-        with a small reconstruction regulariser to prevent latent collapse.
-        Falls back to latent-space MSE only when decoders are absent.
+        Decodes the enriched latents to feature space with the frozen VAE decoders and
+        minimises MSE against the real cross-correlation matrix C_real, with a small
+        reconstruction regulariser to prevent latent collapse. Every input is required:
+        there is no fallback to a latent-space loss, because a fusion trained without the
+        correlation target would be silently useless.
 
         Loss = MSE(C_batch, C_real)  +  0.05 * MSE(z_enriched, z_original)
 
@@ -202,11 +255,11 @@ class LatentFusion(nn.Module):
             z_cont (Tensor)     : Original continuous latents (B, d_cont).
             z_cat_e (Tensor)    : Enriched cat/ord latents output by forward().
             z_cont_e (Tensor)   : Enriched continuous latents output by forward().
-            cat_model           : Frozen cat/ord TabVAE (or None).
-            cont_model          : Frozen continuous TabVAE (or None).
+            cat_model           : Frozen cat/ord TabVAE.
+            cont_model          : Frozen continuous TabVAE.
             cat_denorm (tuple)  : (mean, std) tensors to denormalise cat latents before decoding.
             cont_denorm (tuple) : (mean, std) tensors to denormalise cont latents before decoding.
-            C_real (Tensor)     : Real cross-correlation matrix (n_cat_feat, n_cont_feat).
+            C_real (Tensor)     : Real cross-correlation matrix (n_cat + n_ord, n_cont).
 
         Returns:
             Tensor: Scalar loss value.
@@ -215,39 +268,21 @@ class LatentFusion(nn.Module):
 
         loss_recon = F.mse_loss(z_cat_e, z_cat) + F.mse_loss(z_cont_e, z_cont)
 
-        if cat_model is None or cont_model is None:
-            return 0.05 * loss_recon
+        z_cat_dec = z_cat_e * cat_denorm[1] + cat_denorm[0]
+        z_cont_dec = z_cont_e * cont_denorm[1] + cont_denorm[0]
 
-        z_cat_dec  = z_cat_e  * cat_denorm[1]  + cat_denorm[0]  if cat_denorm  else z_cat_e
-        z_cont_dec = z_cont_e * cont_denorm[1] + cont_denorm[0] if cont_denorm else z_cont_e
-
-        x_cont = cont_model.decode_from_latent(z_cont_dec)[0]
-
-        cat_out    = cat_model.decode_from_latent(z_cat_dec)
-        cat_logits = cat_out[2]
-        ord_logits = cat_out[3]
-
-        parts = []
-        for l in cat_logits:
-            if l.dim() < 2 or l.shape[1] == 0:
-                continue
-            idx = torch.arange(l.shape[1], dtype=l.dtype, device=l.device)
-            parts.append((F.softmax(l, dim=1) * idx).sum(1, keepdim=True))
-        for l in ord_logits:
-            if l.dim() < 2 or l.shape[1] == 0:
-                continue
-            parts.append(torch.sigmoid(l).sum(1, keepdim=True))
-
-        if not parts:
-            return 0.05 * loss_recon
-
-        x_cat = torch.cat(parts, dim=1)
+        x_cont = decode_cont_features(cont_model, z_cont_dec)
+        x_cat = decode_cat_features(cat_model, z_cat_dec)
 
         x_cat_n  = (x_cat  - x_cat.mean(0))  / (x_cat.std(0)  + 1e-8)
         x_cont_n = (x_cont - x_cont.mean(0)) / (x_cont.std(0) + 1e-8)
         C_batch = torch.mm(x_cat_n.T, x_cont_n) / B
+        if C_batch.shape != C_real.shape:
+            raise ValueError(
+                f"The batch correlation table is {tuple(C_batch.shape)} but C_real is {tuple(C_real.shape)}."
+            )
 
-        loss_corr = F.mse_loss(C_batch, C_real) if C_real is not None else -C_batch.abs().mean()
+        loss_corr = F.mse_loss(C_batch, C_real)
 
         return loss_corr + 0.05 * loss_recon
 

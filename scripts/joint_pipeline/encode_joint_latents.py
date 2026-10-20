@@ -190,6 +190,12 @@ def encode_joint_latents(
         print(f"  Loading trained fusion from {fusion_checkpoint}")
         checkpoint = torch.load(fusion_checkpoint, map_location=device)
 
+        if "nhead" not in checkpoint:
+            raise ValueError(
+                f"{fusion_checkpoint} does not record its number of attention heads (nhead): "
+                "it was made by an older train_fusion.py. Train the fusion again."
+            )
+        ckpt_nhead      = checkpoint["nhead"]
         ckpt_hidden_dim = checkpoint.get("hidden_dim", hidden_dim)
         ckpt_d_tok      = checkpoint.get("d_tok",       None)
         ckpt_n_cat      = checkpoint.get("n_cat_features", None)
@@ -199,6 +205,7 @@ def encode_joint_latents(
             d_cat=d_cat,
             d_cont=d_cont,
             hidden_dim=ckpt_hidden_dim,
+            nhead=ckpt_nhead,
             dropout=dropout,
             n_cat_features=ckpt_n_cat,
             n_cont_features=ckpt_n_cont,

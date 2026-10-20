@@ -184,8 +184,7 @@ except FileNotFoundError:
         "Kp": 0.05,  # proportional gain of the β PI controller
         "Ki": 0.001,  # integral gain of the β PI controller
         "emb_dim": 4,  # embedding dimension for categorical inputs
-        "hidden_dim": 128,  # width of the transformer / MLP hidden layers
-        "nhead": 8,  # number of attention heads in the transformer
+        "hidden_dim": 128,  # width of the MLP hidden layers
         "corr_ssim_weight": 0.4,  # weight of the structural (correlation-matrix) loss
     }
 
@@ -245,7 +244,6 @@ for run_idx in range(3):
             Kp=best_cfg["Kp"],
             Ki=best_cfg["Ki"],
             hidden_dim=best_cfg["hidden_dim"],
-            nhead=best_cfg["nhead"],
             corr_ssim_weight=best_cfg.get("corr_ssim_weight", 0.4),
         )
     finally:

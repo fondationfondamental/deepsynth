@@ -153,7 +153,6 @@ def decode_latents(
     output_csv,
     train_config_path,
     hidden_dim=256,
-    nhead=8,
     emb_dim=3,
     device=None,
 ):
@@ -179,7 +178,6 @@ def decode_latents(
         output_csv (str)      : Destination path for the decoded CSV.
         hidden_dim (int)      : Fallback hidden dimension (overridden by
                                 checkpoint introspection when possible).
-        nhead (int)           : Number of transformer attention heads.
         emb_dim (int)         : Fallback embedding dimension (overridden by
                                 checkpoint introspection when possible).
         device (str | None)   : Torch device; auto-detected when None.
@@ -239,7 +237,6 @@ def decode_latents(
         emb_dim=inferred_emb_dim,
         hidden_dim=inferred_hidden_dim,
         z_dim=z_dim,
-        nhead=nhead,
     ).to(device)
 
     print(f"[DEBUG] Model type: {type(model)}")
@@ -359,7 +356,6 @@ def main():
     parser.add_argument("--processed", required=True)
     parser.add_argument("--output", required=True)
     parser.add_argument("--hidden-dim", type=int, default=256)
-    parser.add_argument("--nhead", type=int, default=8)
     parser.add_argument("--emb-dim", type=int, default=3)
     parser.add_argument("--device", default=None)
     parser.add_argument(
@@ -406,7 +402,6 @@ def main():
         output_csv=args.output,
         train_config_path=args.train_config,
         hidden_dim=args.hidden_dim,
-        nhead=args.nhead,
         emb_dim=args.emb_dim,
         device=args.device,
     )

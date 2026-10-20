@@ -68,6 +68,12 @@ def parse_args():
         help="Columns used as auxiliary conditioning heads (same list as the "
         "diffusion conditioning). Only columns typed 'cat' are used.",
     )
+    parser.add_argument(
+        "--aux_weight",
+        type=float,
+        required=True,
+        help="Weight of the conditioning-heads loss in the VAE loss (0 = ignored)",
+    )
     return parser.parse_args()
 
 # ---------------------------------------------------------------------------
@@ -242,7 +248,6 @@ except FileNotFoundError:
         "Ki": 0.001,  # integral gain of the β PI controller
         "emb_dim": 4,  # embedding dimension for categorical inputs
         "hidden_dim": 128,  # width of the transformer / MLP hidden layers
-        "nhead": 8,  # number of attention heads in the transformer
         "corr_ssim_weight": 0.1,  # weight of the structural (correlation-matrix) loss
     }
 
@@ -288,7 +293,7 @@ for run_idx in range(3):
             ord_cardinalities=ord_cardinalities,
             cond_cat_indices=cond_cat_indices,
             cond_cardinalities_aux=cond_cardinalities_aux,
-            aux_weight=2.0,
+            aux_weight=args.aux_weight,
             out_prefix=f"{args.output_dir}/vae_run{run_idx + 1}",
             batch_size=best_cfg["batch_size"],
             epochs=best_cfg["epochs"],
@@ -300,7 +305,6 @@ for run_idx in range(3):
             Kp=best_cfg["Kp"],
             Ki=best_cfg["Ki"],
             hidden_dim=best_cfg["hidden_dim"],
-            nhead=best_cfg["nhead"],
             corr_ssim_weight=best_cfg.get("corr_ssim_weight", 0.1),
         )
     finally:

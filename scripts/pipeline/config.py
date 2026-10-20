@@ -35,7 +35,6 @@ CONTINUOUS_SEARCH = {
     "batch_size": (True, 1, False),
     "epochs": (True, 1, False),
     "hidden_dim": (True, 1, False),
-    "nhead": (True, 1, False),
 }
 
 _MISSING = object()
@@ -246,6 +245,7 @@ def _validate(v):
 
     # ---- conditioning
     v.names("conditioning.columns", "column names: letters, digits and _")
+    v.number("conditioning.aux_weight", minimum=0)
 
     # ---- vae
     v.integer("vae.z_dim", minimum=1)
@@ -261,6 +261,7 @@ def _validate(v):
 
     # ---- fusion
     v.integer("fusion.hidden_dim", minimum=1)
+    v.integer("fusion.nhead", minimum=1)
     v.number("fusion.dropout", minimum=0, maximum=0.999)
     v.integer("fusion.epochs", minimum=1)
     v.integer("fusion.batch_size", minimum=1)

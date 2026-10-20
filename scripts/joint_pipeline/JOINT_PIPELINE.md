@@ -93,6 +93,7 @@ Trains the `LatentFusion` module.
 
 | Parameter | Value | Role |
 |-----------|-------|------|
+| `--nhead` | (required, config `fusion.nhead`) | Attention heads of the cross-attention |
 | `--hidden_dim` | 128 | FFN width in LatentFusion |
 | `--epochs` | 300 | Training length |
 | `--batch_size` | 256 | Mini-batch size |
@@ -109,7 +110,7 @@ PYTHONPATH=. python scripts/joint_pipeline/train_fusion.py \
     --cat_latents  exp/joint_latents/latents_cat.npy \
     --cont_latents exp/joint_latents/latents_cont.npy \
     --output_dir   exp/joint_latents \
-    --hidden_dim 128 --epochs 300 --batch_size 256 --lr 3e-4 \
+    --nhead 4 --hidden_dim 128 --epochs 300 --batch_size 256 --lr 3e-4 \
     --vae_cat_metrics  exp/vae_cat/run_metrics.csv \
     --vae_cont_metrics exp/vae_continue/run_metrics.csv
 ```

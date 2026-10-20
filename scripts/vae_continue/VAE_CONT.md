@@ -56,7 +56,7 @@ Defines the full continuous VAE: model, loss, training loop, and latent encoding
 Encoder
   numeric features  →  concat [value, mask] (B, n_num*2)
                      →  FC(n_num*2 → hidden_dim) + ReLU + FC + ReLU  = h
-                     →  unsqueeze(1)  →  TransformerBlock(d=hidden_dim, heads=nhead, layers=2)
+                     →  unsqueeze(1)  →  TransformerBlock(d=hidden_dim, heads=1, layers=2)   # one item per patient: the head count cannot matter
                      →  squeeze(1)
                      →  fc_mu(hidden_dim, z_dim)    = μ
                      →  fc_logvar(hidden_dim, z_dim) = logvar
@@ -121,7 +121,7 @@ Grid search over TabVAE hyperparameters, structured in four sequential phases.
 | **Phase 1** | `z_dim`, `target_kld` |
 | **Phase 2** | `beta_max`, `Kp`, `Ki`, `corr_ssim_weight` |
 | **Phase 3** | `emb_dim`, `batch_size`, `epochs` |
-| **Phase 4** | `hidden_dim`, `nhead` |
+| **Phase 4** | `hidden_dim` |
 
 The candidate values of every parameter are given with `--search_grid` (a JSON object with
 one list per parameter). In the pipeline they come from `vae.continuous_search` in the run

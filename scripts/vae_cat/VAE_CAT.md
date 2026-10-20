@@ -65,7 +65,7 @@ Decoder
 
 **Auxiliary heads (`aux_heads`):** one linear head per `COND_COL` that predicts that
 column's category from the latent mean `μ`. The cross-entropy loss with weight
-`aux_weight=2.0` creates gradient pressure that structures the latent space around
+`aux_weight` (config: `conditioning.aux_weight`) creates gradient pressure that structures the latent space around
 these social variables.
 
 **β PI controller:** `β` adapts each epoch to keep `KLD ≈ target_kld`:
@@ -96,7 +96,7 @@ own subset.
 | **Phase 1** | `z_dim`, `target_kld` | z_dim=64, target_kld=3.0 |
 | **Phase 2** | `beta_max`, `Kp`, `Ki` | 0.5 / 0.01 / 0.001 |
 | **Phase 3** | `emb_dim`, `batch_size`, `epochs` | 3 / 256 / 60 |
-| **Phase 4** | `hidden_dim`, `nhead` | 256 / 16 |
+| **Phase 4** | `hidden_dim` | 256 |
 
 Each configuration is evaluated 3 times (different seeds) and scored by a
 composite metric that balances reconstruction loss, KLD distance from target,
@@ -125,7 +125,7 @@ Trains the TabVAE 3 times (seeds 42, 43, 44) using the best configuration from
 **Training setup:**
 - `continuous_cols = []` — numeric features are disabled; only `cat_cols` and `ord_cols` are used.
 - `COND_COLS`: 15 social/demographic columns are supervised via auxiliary heads.
-- `aux_weight = 2.0`: strong conditioning pressure on the latent mean.
+- `aux_weight` (config: `conditioning.aux_weight`): conditioning pressure on the latent mean.
 - `corr_ssim_weight = 0.1`: mild SSIM correlation regularisation.
 
 **β validity check:** a run is marked `beta_ok=False` if `β_final ≤ 0.001` or

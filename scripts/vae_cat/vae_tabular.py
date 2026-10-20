@@ -30,7 +30,7 @@ import torch.nn.functional as F
 from torch.utils.data import Dataset, DataLoader, random_split
 
 # ---------------------------------------------------------------------------
-# 1. Transformer encoder
+# 1. Encoder backbone
 # ---------------------------------------------------------------------------
 
 
@@ -218,9 +218,8 @@ class TabVAE(nn.Module):
         cat_cardinalities (list[int]): Number of categories per cat feature.
         ord_cardinalities (list[int] | None): Number of levels per ord feature.
         emb_dim (int): Base embedding size (capped at 50).
-        hidden_dim (int): Width of FC layers and transformer token dimension.
+        hidden_dim (int): Width of the FC layers.
         z_dim (int): Dimensionality of the latent space.
-        nhead (int): Number of attention heads in TransformerBlock.
     """
 
     def __init__(
@@ -230,7 +229,6 @@ class TabVAE(nn.Module):
         emb_dim=3,
         hidden_dim=128,
         z_dim=64,
-        nhead=8,
         aux_cond_indices=None,
         aux_cond_cardinalities=None,
         # n_num kept for backward-compat call sites; always treated as 0
@@ -261,7 +259,6 @@ class TabVAE(nn.Module):
             emb_dim (int): Embedding dimension (capped at 50 for efficiency)
             hidden_dim (int): Hidden dimension for all layers
             z_dim (int): Latent space dimension
-            nhead (int): Number of attention heads in transformer
         """
         super().__init__()
         self.cat_cardinalities = cat_cardinalities
@@ -300,7 +297,7 @@ class TabVAE(nn.Module):
             [nn.Linear(e.embedding_dim + 1, hidden_dim) for e in self.ord_embs]
         )
 
-        # Encoder: flat concat → FC → Transformer → μ / logvar
+        # Encoder: flat concat → ResidualMLP → μ / logvar
 
         enc_in = (
             sum(e.embedding_dim for e in self.embs)  # cat embeddings
@@ -899,7 +896,6 @@ def train_vae(
     Kp=0.01,
     Ki=0.001,
     hidden_dim=64,
-    nhead=8,
     emb_dim=3,
     device="cuda" if torch.cuda.is_available() else "cpu",
     cond_cat_indices=None,
@@ -933,7 +929,6 @@ def train_vae(
         Kp (float): Proportional gain of the β PI controller.
         Ki (float): Integral gain of the β PI controller.
         hidden_dim (int): Hidden layer width.
-        nhead (int): Number of transformer attention heads.
         emb_dim (int): Base embedding dimension for cat/ord features.
         device (str): Torch device string ("cuda" or "cpu").
 
@@ -959,7 +954,6 @@ def train_vae(
         aux_cond_indices=cond_cat_indices,
         aux_cond_cardinalities=cond_cardinalities_aux,
         hidden_dim=hidden_dim,
-        nhead=nhead,
     ).to(device)
 
     opt = torch.optim.Adam(model.parameters(), lr=1e-3, weight_decay=1e-6)

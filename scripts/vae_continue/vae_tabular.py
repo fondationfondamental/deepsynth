@@ -178,7 +178,6 @@ class TabVAE(nn.Module):
         emb_dim=3,
         hidden_dim=128,
         z_dim=64,
-        nhead=8,
         n_gmm_components=4,
     ):
         super().__init__()
@@ -198,8 +197,10 @@ class TabVAE(nn.Module):
             nn.ReLU(),
         )
 
+        # encode() feeds this block ONE item per patient (unsqueeze(1)): an item can only
+        # attend to itself, so the result cannot depend on the number of heads. 1 head.
         self.transformer = TransformerBlock(
-            d_model=hidden_dim, nhead=nhead, num_layers=2
+            d_model=hidden_dim, nhead=1, num_layers=2
         )
 
         self.fc_mu = nn.Linear(hidden_dim, z_dim)
@@ -733,7 +734,6 @@ def train_vae(
     Kp=0.01,
     Ki=0.001,
     hidden_dim=64,
-    nhead=8,
     emb_dim=3,
     device="cuda" if torch.cuda.is_available() else "cpu",
     corr_ssim_weight=0.0,
@@ -762,7 +762,6 @@ def train_vae(
         Kp (float): Proportional gain of the β PI controller.
         Ki (float): Integral gain of the β PI controller.
         hidden_dim (int): Hidden layer width.
-        nhead (int): Number of transformer attention heads.
         emb_dim (int): Ignored.
         device (str): Torch device string ("cuda" or "cpu").
 
@@ -785,7 +784,6 @@ def train_vae(
         n_num=X_num.shape[1] if X_num is not None else 0,
         z_dim=z_dim,
         hidden_dim=hidden_dim,
-        nhead=nhead,
         n_gmm_components=n_gmm_components,
     ).to(device)
 

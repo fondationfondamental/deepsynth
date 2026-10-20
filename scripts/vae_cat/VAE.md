@@ -44,7 +44,7 @@ python scripts/vae/phased_search.py \
 1. **Phase 1** : Explore the latent space size (`z_dim`) and KLD target (`target_kld`)
 2. **Phase 2** : Optimize the PI controller for beta (`Kp`, `Ki`, `beta_max`)
 3. **Phase 3** : Adjust embedding size (`emb_dim`), batch size and number of epochs
-4. **Phase 4** : Optimize the transformer architecture (`hidden_dim`, `nhead`)
+4. **Phase 4** : Optimize the network width (`hidden_dim`)
 
 **Outputs** :
 - `exp/vae/phased_search_results.csv` : Metrics for each tested configuration
@@ -166,7 +166,7 @@ Train the VAE with early stopping and beta control.
 - `target_kld` : Target KLD for the controller
 - `beta_init`, `beta_min`, `beta_max` : Beta bounds
 - `Kp`, `Ki` : PI controller gains
-- `hidden_dim`, `nhead` : Transformer architecture
+- `hidden_dim` : network width
 - `emb_dim` : Categorical embedding dimension
 
 **Returns** : `(model, beta_final)`
@@ -200,7 +200,6 @@ class SearchConfig:
     batch_size: int = 128
     epochs: int = 40
     hidden_dim: int = 256
-    nhead: int = 4
     target_kld: float = 2.0
     beta_init: float = 0.1
     beta_min: float = 0.0

@@ -38,6 +38,8 @@ preprocessing:
 # auxiliary heads. Each must be a typed column of the input (cat, or ord).
 conditioning:
   columns: []                 # e.g. [sex, arm]
+  aux_weight: 2.0             # how much the sex/arm guessing error counts in the categorical VAE's loss
+                              # (0 = ignored). Used by the final VAE training only, not by its search.
 
 # ---- Models -----------------------------------------------------------------
 vae:
@@ -57,7 +59,6 @@ vae:
     batch_size: [128, 256]
     epochs: [60]
     hidden_dim: [128, 256]      # phase 4
-    nhead: [8, 16]
   continuous_start:           # continuous VAE: value assumed for each setting ONLY if the phase that
                               # would choose it is skipped (search_phases). Not used when all phases run.
                               # These are the values that were typed into the original script.
@@ -71,10 +72,11 @@ vae:
     batch_size: 128
     epochs: 60
     hidden_dim: 128
-    nhead: 8
 
 fusion:
   hidden_dim: 128
+  nhead: 4                    # attention heads of the cross-attention (each head looks at the other
+                              # VAE's feature tokens in its own way). hidden_dim must be divisible by it.
   dropout: 0.1
   epochs: 300
   batch_size: 256

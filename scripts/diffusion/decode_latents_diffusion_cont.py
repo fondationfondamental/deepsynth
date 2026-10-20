@@ -597,7 +597,6 @@ def main():
     p.add_argument("--ord_cardinalities", default="")
     p.add_argument("--z_dim", type=int, default=None)
     p.add_argument("--hidden_dim", type=int, default=128)
-    p.add_argument("--nhead", type=int, default=8)
     p.add_argument("--emb_dim", type=int, default=3)
     p.add_argument(
         "--allow_unseen_ord",
@@ -643,8 +642,6 @@ def main():
             args.emb_dim = int(best_vae["emb_dim"])
         if args.hidden_dim == 128 and best_vae.get("hidden_dim") is not None:
             args.hidden_dim = int(best_vae["hidden_dim"])
-        if args.nhead == 8 and best_vae.get("nhead") is not None:
-            args.nhead = int(best_vae["nhead"])
 
     if args.best_diffusion_json:
         with open(args.best_diffusion_json, "r", encoding="utf-8") as f:
@@ -731,7 +728,6 @@ def main():
         emb_dim=args.emb_dim,
         hidden_dim=args.hidden_dim,
         z_dim=args.z_dim,
-        nhead=args.nhead,
         n_gmm_components=inferred_k,
     ).to(args.device)
 

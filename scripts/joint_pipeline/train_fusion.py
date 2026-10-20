@@ -71,7 +71,7 @@ def load_state_dict_checked(model, state_dict):
             "The checkpoint does not match the rebuilt VAE "
             f"({len(unexpected)} unexpected, {len(mismatched)} different shape, {len(absent)} missing layers; "
             f"e.g. {(unexpected + mismatched + absent)[:3]}). The VAE was probably rebuilt with a wrong "
-            "emb_dim, hidden_dim or nhead."
+            "emb_dim or hidden_dim."
         )
     model.load_state_dict({k: v for k, v in state_dict.items() if k in model_dict})
 
@@ -117,10 +117,8 @@ def load_frozen_vae(checkpoint_path, train_config_path, best_config_path, proces
     """Load a TabVAE with frozen weights, rebuilt exactly as it was trained.
 
     Reads the train_config.json to recover column lists and cardinalities,
-    infers z_dim, hidden_dim and emb_dim from the checkpoint weight shapes, takes
-    nhead from the search result (best_vae_config.json) that run_training.py used
-    (nhead is not visible in any weight shape), instantiates the model, loads the
-    weights strictly, and freezes all parameters.
+    infers z_dim, hidden_dim and emb_dim from the checkpoint weight shapes,
+    instantiates the model, loads the weights strictly, and freezes all parameters.
 
     Args:
         checkpoint_path (str)  : Path to the .pth checkpoint.
@@ -154,11 +152,10 @@ def load_frozen_vae(checkpoint_path, train_config_path, best_config_path, proces
     state = torch.load(checkpoint_path, map_location="cpu")
     with open(best_config_path) as f:
         best_cfg = json.load(f)
-    nhead = best_cfg["nhead"]
     # run_training.py does not pass emb_dim to train_vae, so the weights are the truth. The
     # continuous VAE has no embedding layer at all: its emb_dim has no effect.
     emb_dim = state["embs.0.weight"].shape[1] if "embs.0.weight" in state else best_cfg["emb_dim"]
-    print(f"  Rebuilt with: z_dim={z_dim}, hidden_dim={hidden_dim}, emb_dim={emb_dim}, nhead={nhead}")
+    print(f"  Rebuilt with: z_dim={z_dim}, hidden_dim={hidden_dim}, emb_dim={emb_dim}")
 
     model = TabVAEClass(
         n_num=len(continuous_cols),
@@ -167,7 +164,6 @@ def load_frozen_vae(checkpoint_path, train_config_path, best_config_path, proces
         emb_dim=emb_dim,
         hidden_dim=hidden_dim,
         z_dim=z_dim,
-        nhead=nhead,
     )
     load_state_dict_checked(model, state)
     model.eval()
@@ -273,6 +269,7 @@ def train_fusion(
     vae_cont_train_config,
     vae_cat_best_config,
     vae_cont_best_config,
+    nhead,
     hidden_dim=128,
     dropout=0.1,
     epochs=300,
@@ -294,6 +291,7 @@ def train_fusion(
         cat_latents_path (str)       : Path to .npy cat/ord latent array (N, d_cat).
         cont_latents_path (str)      : Path to .npy continuous latent array (N, d_cont).
         output_dir (str)             : Directory for checkpoint and config outputs.
+        nhead (int)                  : Attention heads of the cross-attention (must divide hidden_dim and d_tok).
         hidden_dim (int)             : FFN width in LatentFusion (default 128).
         dropout (float)              : Dropout rate (default 0.1).
         epochs (int)                 : Number of training epochs (default 300).
@@ -303,8 +301,8 @@ def train_fusion(
         processed_csv (str)          : Preprocessed CSV for cardinality inference.
         vae_cat_metrics (str)        : Metrics CSV for cat/ord VAE checkpoint selection.
         vae_cat_model_dir (str)      : Folder with the cat/ord VAE checkpoints.
-        vae_cat_best_config (str)    : best_vae_config.json of the cat/ord VAE (its nhead).
-        vae_cont_best_config (str)   : best_vae_config.json of the continuous VAE (its nhead).
+        vae_cat_best_config (str)    : best_vae_config.json of the cat/ord VAE (its emb_dim).
+        vae_cont_best_config (str)   : best_vae_config.json of the continuous VAE (its emb_dim).
         vae_cont_model_dir (str)     : Folder with the continuous VAE checkpoints.
         vae_cat_train_config (str)   : train_config.json for the cat/ord VAE.
         vae_cont_metrics (str)       : Metrics CSV for continuous VAE checkpoint selection.
@@ -384,7 +382,7 @@ def train_fusion(
     print(f"  Per-feature tokens : n_cat={n_cat_features}, n_cont={n_cont_features}")
 
     fusion = LatentFusion(
-        d_cat=d_cat, d_cont=d_cont, hidden_dim=hidden_dim, dropout=dropout,
+        d_cat=d_cat, d_cont=d_cont, hidden_dim=hidden_dim, nhead=nhead, dropout=dropout,
         n_cat_features=n_cat_features, n_cont_features=n_cont_features,
     ).to(device)
     n_params = sum(p.numel() for p in fusion.parameters() if p.requires_grad)
@@ -452,6 +450,7 @@ def train_fusion(
             "d_cat": d_cat,
             "d_cont": d_cont,
             "hidden_dim": hidden_dim,
+            "nhead": nhead,
             "d_tok": fusion.d_tok,
             "n_tok_cat": fusion.n_tok_cat,
             "n_tok_cont": fusion.n_tok_cont,
@@ -466,6 +465,7 @@ def train_fusion(
         "d_cat": int(d_cat),
         "d_cont": int(d_cont),
         "hidden_dim": hidden_dim,
+        "nhead": nhead,
         "d_tok": int(fusion.d_tok),
         "n_tok_cat": int(fusion.n_tok_cat),
         "n_tok_cont": int(fusion.n_tok_cont),
@@ -496,6 +496,7 @@ def parse_args():
     parser.add_argument("--cat_latents",  required=True)
     parser.add_argument("--cont_latents", required=True)
     parser.add_argument("--output_dir",   required=True)
+    parser.add_argument("--nhead",        type=int,   required=True)
     parser.add_argument("--hidden_dim",   type=int,   default=128)
     parser.add_argument("--dropout",      type=float, default=0.1)
     parser.add_argument("--epochs",       type=int,   default=300)
@@ -521,6 +522,7 @@ if __name__ == "__main__":
         cat_latents_path=args.cat_latents,
         cont_latents_path=args.cont_latents,
         output_dir=args.output_dir,
+        nhead=args.nhead,
         hidden_dim=args.hidden_dim,
         dropout=args.dropout,
         epochs=args.epochs,

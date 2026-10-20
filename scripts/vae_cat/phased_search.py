@@ -8,7 +8,7 @@ configuration found in the previous phase:
     Phase 1 – latent space dimension (z_dim) and KL target
     Phase 2 – β-controller parameters (beta_max, Kp, Ki)
     Phase 3 – embedding size, batch size, number of epochs
-    Phase 4 – transformer architecture (hidden_dim, nhead)
+    Phase 4 – network width (hidden_dim)
 
 Results are cached in memory to avoid re-training identical configurations
 across phases.
@@ -61,7 +61,7 @@ class SearchConfig:
         Phase 1 : z_dim, target_kld
         Phase 2 : beta_max, Kp, Ki  (β PI-controller)
         Phase 3 : emb_dim, batch_size, epochs
-        Phase 4 : hidden_dim, nhead
+        Phase 4 : hidden_dim
     """
 
     # Latent space
@@ -80,9 +80,8 @@ class SearchConfig:
     batch_size: int = 128
     epochs: int = 40
 
-    # Transformer architecture
+    # Network width
     hidden_dim: int = 256
-    nhead: int = 8
 
     # Structural (correlation-matrix SSIM) loss weight
     corr_ssim_weight: float = 0.0
@@ -482,7 +481,6 @@ def train_and_eval(
             Kp=cfg.Kp,
             Ki=cfg.Ki,
             hidden_dim=cfg.hidden_dim,
-            nhead=cfg.nhead,
             emb_dim=cfg.emb_dim,
             device=device,
             corr_ssim_weight=cfg.corr_ssim_weight,
@@ -584,7 +582,6 @@ def get_config_key(cfg):
         cfg.batch_size,
         cfg.epochs,
         cfg.hidden_dim,
-        cfg.nhead,
         cfg.beta_init,
         cfg.beta_min,
         cfg.corr_ssim_weight,
@@ -875,7 +872,7 @@ def main():
             "epochs": 60,
         }
 
-    # ── Phase 4: transformer architecture ────────────────────────────────
+    # ── Phase 4: network width ──────────────────────────────────────────
     if "phase4" in run_phases:
         if best_phase3 is None:
             raise ValueError("Phase 4 requires phase 3 results.")
@@ -893,11 +890,9 @@ def main():
                     "batch_size": best_phase3.get("batch_size", base.batch_size),
                     "epochs": best_phase3.get("epochs", base.epochs),
                     "hidden_dim": hidden_dim,
-                    "nhead": nhead,
                 }
             )
             for hidden_dim in [256]
-            for nhead in [16]
         ]
         phase4_results = run_phase(
             "phase4",
@@ -921,7 +916,6 @@ def main():
             "batch_size": 128,
             "epochs": 60,
             "hidden_dim": 128,
-            "nhead": 8,
         }
 
     # ── Save all phase results to CSV ─────────────────────────────────────
@@ -940,7 +934,6 @@ def main():
             "batch_size": best_config["batch_size"],
             "epochs": best_config["epochs"],
             "hidden_dim": best_config["hidden_dim"],
-            "nhead": best_config["nhead"],
             "target_kld": best_config["target_kld"],
             "beta_init": best_config["beta_init"],
             "beta_min": best_config["beta_min"],

@@ -95,7 +95,8 @@ def build_stages(cfg, exp_dir):
             "--best_config", P("vae_cat", "best_vae_config.json"),
             "--results_csv", cat_metrics,
             "--output_dir", cat_model_dir,
-            "--cond_cols", *cond_cols]),
+            "--cond_cols", *cond_cols,
+            "--aux_weight", cfg.conditioning.aux_weight]),
         Stage("vae_cat_decode", "check that the categorical VAE can rebuild the data", "scripts/vae_cat/decode_latents_VAE.py", [
             "--metrics_csv", cat_metrics,
             "--processed", data_csv,
@@ -137,6 +138,7 @@ def build_stages(cfg, exp_dir):
             "--cont_latents", P("joint_latents", "latents_cont.npy"),
             "--output_dir", P("joint_latents"),
             "--hidden_dim", fus.hidden_dim,
+            "--nhead", fus.nhead,
             "--dropout", fus.dropout,
             "--epochs", fus.epochs,
             "--batch_size", fus.batch_size,

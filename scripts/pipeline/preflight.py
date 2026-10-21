@@ -69,6 +69,20 @@ def _typed(names: list[str], types: list[str]) -> dict[str, str]:
     return {n: t for n, t in zip(names, types) if t in VALID_TYPES}
 
 
+def _check_id_column(cfg: Config, where: str, names: list[str], typed: dict[str, str],
+                     errors: list[str]) -> None:
+    """The patient id is not a variable (no type), and no other column may have input.patient_id_name."""
+    id_col = next((n for n in names if n.startswith(cfg.input.patient_id_prefix)), None)
+    if id_col is None:
+        return
+    if id_col in typed:
+        errors.append(f"{where}: the patient-id column '{id_col}' has the type '{typed[id_col]}'; "
+                      "the patient id is not a variable: leave its cell in the type row empty")
+    if id_col != cfg.input.patient_id_name and cfg.input.patient_id_name in names:
+        errors.append(f"{where}: a column is already named '{cfg.input.patient_id_name}' "
+                      "(input.patient_id_name): choose another name")
+
+
 def _check_conditioning(cfg: Config, typed_columns: dict[str, str],
                         errors: list[str], warnings: list[str]) -> None:
     """Every conditioning column must be present in the input and typed."""
@@ -100,6 +114,7 @@ def _check_single(cfg: Config, errors: list[str], warnings: list[str]) -> None:
     if not any(n.startswith(cfg.input.patient_id_prefix) for n in names):
         errors.append(f"input.csv: no column starting with '{cfg.input.patient_id_prefix}' "
                       "(input.patient_id_prefix) in the names row")
+    _check_id_column(cfg, "input.csv", names, typed, errors)
     _check_conditioning(cfg, typed, errors, warnings)
 
 
@@ -141,6 +156,7 @@ def _check_tables(cfg: Config, errors: list[str], warnings: list[str]) -> None:
             warnings.append(f"{fname}: no column starting with '{visit.key_prefix}': "
                             "all its rows are kept (no visit filter)")
         used_tables += 1
+        _check_id_column(cfg, fname, names, typed, errors)
         for col, kind in typed.items():
             typed_columns.setdefault(col, kind)
     if used_tables == 0:

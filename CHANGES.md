@@ -225,7 +225,7 @@ with every failure stopping the run loudly instead of producing a silently wrong
   the original `SearchConfig` defaults, which phase 1 really used for the settings it does not search. The values of the
   diffusion final-run recipe were already the original ones.
 
-### 2.16 Random seeds for the fusion and every decoding (*uncommitted*)
+### 2.16 Random seeds for the fusion and every decoding
 - **Where:** new `scripts/utils/seeding.py` (`set_seed`: NumPy + PyTorch); config keys `fusion.seed` and `decoding.seed`
   (`config.py`, both YAML files); `stages.py` passes `--seed` to `train_fusion`, `vae_cat_decode`, `vae_continue_decode`,
   `reconstruct_nocross`, `reconstruct_joint_latents`, `decode_joint_latents` and `--decode_seed` to `diffusion_search`;
@@ -240,6 +240,23 @@ with every failure stopping the run loudly instead of producing a silently wrong
   with seed 42 twice gives identical weights, seed 7 gives different ones; the joint decoding (both diffusion decoders),
   the categorical VAE decode and the continuous VAE decode each give identical files with seed 42 twice and different
   files with seed 7. Not tested: the `--decode_seed` path of the diffusion search, a GPU, a full run.
+
+### 2.17 Patient id and visit key names in the config (*uncommitted*)
+- **Where:** `input.patient_id_name` and `input.visit.key_name` (both config files, `config.py`, `stages.py`);
+  `scripts/preprocessing/build_dataset.py`; the id filters removed from `vae_cat/{phased_search,run_training}.py`,
+  `vae_continue/{phased_search,run_training}.py` and `preprocessing/decode_dataset.py`; `preflight.py` (dry run).
+- **Why:** the internal names `usubjid` and `visitnum` were written in the code (6 scripts). They are clinical-trial
+  terms, not settings of the user's data, and a reviewer reading the code would see them as hardcoded.
+- **How:** stage 0 renames the id column to `input.patient_id_name` (the visit key to `input.visit.key_name` while the
+  visits are compared). The VAE filters `c != "usubjid"` were redundant, because the id has no type and the VAEs pick
+  their features by type; they are replaced by a strict rule: `build_dataset.py` and the dry run stop if the id column
+  has a type, or if another input column already has the chosen name. Your `schizo.config.yaml` keeps `usubjid`.
+- **Verified:** on your real input file (single mode) the old and the new script give byte-identical processed CSV,
+  metadata JSON and quantile transformers; on toy tables with a visit filter the result is identical apart from the id
+  column's name; a typed id and a name collision both stop the run with a clear message; the dry run reports a typed id;
+  the 14 pipeline scripts contain no `usubjid`, `visitnum`, `BP_`, `AllSZ`, `gaspard`, `higgs` or `schizo`.
+  Not run: the VAE stages on a processed dataset with a different id name (they select features by type only).
+- **Left:** `scripts/eval/decode_dataset.py` (older copy, not run by the pipeline) still has `BP_` default names.
 
 ---
 
@@ -269,8 +286,8 @@ with every failure stopping the run loudly instead of producing a silently wrong
 ---
 
 ## 5. Open items
-- **Random seeds**: added (section 2.16), but a test that two runs give identical files is still to be done. GPU results
-  may differ across hardware or torch versions even with a seed.
+- **Random seeds**: added and tested (section 2.16). GPU results may differ across hardware or torch versions even with
+  a seed; the `--decode_seed` path of the diffusion search has not been run.
 - **Science questions to settle** (not changed): how ordinal outputs are turned into numbers for the fusion target; class
   codes of nominal columns treated as numbers; 1 vs 3 runs per candidate in the VAE search; how the conditioning columns
   were chosen; the categorical search running without conditioning heads; the evaluation drawing its own random 20 % after
@@ -279,7 +296,6 @@ with every failure stopping the run loudly instead of producing a silently wrong
 - **A full real run** of all stages with the final code.
 - **Not covered by the "nothing typed" rule on purpose**: see `START_HERE.md`. The diffusion scripts still hold a few
   unused or numerical constants (for example an unused `ema_every`, `cuda:1` defaults of `train()` / `sample()`).
-- The internal patient-id column name `usubjid` is fixed by `build_dataset.py` and used by later scripts.
 
 ---
 

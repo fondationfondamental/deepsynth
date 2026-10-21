@@ -23,6 +23,7 @@ from scripts.utils.training_config import TRAINING_KEYS
 
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")    # run name (used in a folder name)
 IDENT_RE = re.compile(r"^[A-Za-z0-9_]+$")    # column-name prefixes, column names, phase names
+LOWER_IDENT_RE = re.compile(r"^[a-z0-9_]+$")  # names given to columns (the input column names are read in lower case)
 
 # Rules of the settings of a VAE grid search, for the candidate lists (vae.<kind>_search)
 # and for the fallback values used when a phase is skipped (vae.<kind>_fallback). Which
@@ -274,6 +275,7 @@ def _validate(v: _Validator) -> None:
     # ---- input
     mode = v.choice("input.mode", ("single", "tables"))
     v.text("input.patient_id_prefix", IDENT_RE, "letters, digits and _")
+    patient_id_name = v.text("input.patient_id_name", LOWER_IDENT_RE, "lower-case letters, digits and _")
     if mode == "single":
         v.text("input.csv")
         v.ignore("input.dir")
@@ -293,6 +295,9 @@ def _validate(v: _Validator) -> None:
                 v.text("input.visit.column")
                 v.scalar("input.visit.value")
                 v.text("input.visit.key_prefix", IDENT_RE, "letters, digits and _")
+                key_name = v.text("input.visit.key_name", LOWER_IDENT_RE, "lower-case letters, digits and _")
+                if key_name is not None and key_name == patient_id_name:
+                    v.problems.append("input.visit.key_name must differ from input.patient_id_name")
     else:
         # mode missing or invalid (already reported): do not flag the mode-specific keys
         for key in ("input.csv", "input.dir", "input.visit"):

@@ -112,7 +112,7 @@ def load_dataset(csv_path):
     df = raw.iloc[2:].copy()
     df.columns = column_names
 
-    cont_cols = [c for c in metadata[metadata == "continue"].index if c != "usubjid"]
+    cont_cols = metadata[metadata == "continue"].index.tolist()
 
     # Convert to numeric
     for col in cont_cols:

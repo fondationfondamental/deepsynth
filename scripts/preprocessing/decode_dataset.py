@@ -115,8 +115,6 @@ def main():
     categorical = meta["categorical"]
 
     columns = {}
-    if "usubjid" in df.columns:
-        columns["usubjid"] = df["usubjid"]
 
     for col in continuous_cols:
         if col not in df.columns:

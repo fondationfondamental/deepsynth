@@ -46,7 +46,7 @@ RUN_SUBDIRS = [
 def _preprocess_args(cfg: Config) -> list[Arg]:
     """Arguments of scripts/preprocessing/build_dataset.py that come from the config."""
     inp, pre, qt = cfg.input, cfg.preprocessing, cfg.preprocessing.quantile_transformer
-    args = ["--mode", inp.mode, "--patient_id_prefix", inp.patient_id_prefix]
+    args = ["--mode", inp.mode, "--patient_id_prefix", inp.patient_id_prefix, "--patient_id_name", inp.patient_id_name]
     if inp.mode == "single":
         args += ["--input_csv", inp.csv]
     else:
@@ -55,7 +55,8 @@ def _preprocess_args(cfg: Config) -> list[Arg]:
             args += ["--no_visit_filter"]
         else:
             args += ["--visit_table", inp.visit.table, "--visit_column", inp.visit.column,
-                     "--visit_value", inp.visit.value, "--visit_key_prefix", inp.visit.key_prefix]
+                     "--visit_value", inp.visit.value, "--visit_key_prefix", inp.visit.key_prefix,
+                     "--visit_key_name", inp.visit.key_name]
     args += ["--max_missing", pre.max_missing, "--max_dominance", pre.max_dominance,
              "--clip_lower", pre.clip_percentiles[0], "--clip_upper", pre.clip_percentiles[1],
              "--qt_n_quantiles", qt.n_quantiles, "--qt_seed", qt.seed]

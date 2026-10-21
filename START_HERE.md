@@ -119,10 +119,10 @@ Each VAE is trained several times (one run per seed). Every later stage uses the
 
 ## Data: the pipeline does its own preprocessing
 
-Two input modes (`input.mode`). In both, every CSV has row 1 = column names, row 2 = types (`cat`, `ord`, `continue`, `heure`), then the patients. Columns without a type are ignored; a patient-id column is required.
+Two input modes (`input.mode`). In both, every CSV has row 1 = column names, row 2 = types (`cat`, `ord`, `continue`, `heure`), then the patients. Columns without a type are ignored. A patient-id column is required (`input.patient_id_prefix` finds it by the start of its name); it must have NO type, because it is not a variable: a typed id stops the run (also reported by the dry run). It is renamed `input.patient_id_name` in `processed/dataset.csv`, so no input column may already have that name.
 
 - `single`: one merged CSV, one row per patient (`input.csv`).
-- `tables`: a folder of per-table CSVs (`input.dir`). One visit is kept per patient using a visit table (`input.visit`: file, column, value, key prefix, e.g. `bp_visites.csv`, `id_visit` = 2), then the tables are inner-joined on the patient id (patients missing from any table are dropped). Tables with no typed column are skipped.
+- `tables`: a folder of per-table CSVs (`input.dir`). One visit is kept per patient using a visit table (`input.visit`: file, column, value, key prefix and key name, e.g. `bp_visites.csv`, `id_visit` = 2; the key name is only the temporary name of the visit column while visits are compared and does not appear in the output), then the tables are inner-joined on the patient id (patients missing from any table are dropped). Tables with no typed column are skipped.
 
 The first stage (`scripts/preprocessing/build_dataset.py`) then:
 - drops columns with more than `max_missing` missing values, and cat/ord columns where one value exceeds `max_dominance`;

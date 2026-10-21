@@ -15,7 +15,9 @@ run:
 # then the patients. Columns without a type are ignored.
 input:
   mode:                       # single = one merged CSV | tables = a folder of per-table CSVs
-  patient_id_prefix:          # name prefix of the patient-id column, e.g. usubjid
+  patient_id_prefix:          # name prefix of the patient-id column in your files, e.g. usubjid
+  patient_id_name: patient_id # name the patient-id column gets in the processed data (lower case); no input
+                              #   column may have it. The id must have NO type in the type row (it is not a variable)
   csv:                        # [single] path of the merged CSV (one row per patient)
   dir:                        # [tables] folder with the per-table CSVs
   visit:                      # [tables] keep one visit per patient (replace this section by
@@ -24,6 +26,8 @@ input:
     column:                   #   its column that identifies the visit to keep, e.g. id_visit
     value:                    #   value of that column to keep, e.g. 2
     key_prefix:               #   name prefix of the visit-key column in the tables, e.g. visitnum
+    key_name: visit_key       #   name given to that column while the visits are compared (lower case; not an
+                              #   input column name, not patient_id_name). It does not appear in the output.
 
 preprocessing:
   max_missing: 0.95           # drop columns with more than this share of missing values

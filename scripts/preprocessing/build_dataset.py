@@ -8,14 +8,18 @@ Input format (every CSV, both modes)
 ------------------------------------
   Row 0 : column names
   Row 1 : variable types  ("cat", "ord", "continue", "heure")
-          Columns with no type (empty cell) are ignored, EXCEPT the patient-id column.
+          Columns with no type (empty cell) are ignored. The patient-id column must
+          have NO type (it is not a variable to model): a typed id stops the run.
   Row 2+: patient data
+
+The patient-id column (name starting with --patient_id_prefix) is renamed --patient_id_name,
+the name it keeps in the processed dataset and in the joins between tables.
 
 --mode single : one CSV, already merged, one row per patient (no visit filter).
 --mode tables : every *.csv of --data_dir is read. In each table the patient-id
-                column (name starting with --patient_id_prefix) is renamed to
-                "usubjid", and a visit-key column (name starting with
-                --visit_key_prefix) is used to keep one visit per patient: the
+                column is renamed --patient_id_name, and a visit-key column
+                (name starting with --visit_key_prefix, renamed --visit_key_name
+                for the comparison) is used to keep one visit per patient: the
                 visit table (--visit_table) gives, for each patient, the visit key
                 of the row where --visit_column == --visit_value. Tables are then
                 inner-joined on the patient id (patients missing from any table
@@ -51,11 +55,14 @@ def parse_args():
     p.add_argument("--input_csv", help="[single] merged CSV")
     p.add_argument("--data_dir", help="[tables] folder with the per-table CSVs")
     p.add_argument("--patient_id_prefix", required=True,
-                   help="column-name prefix of the patient id (e.g. usubjid)")
+                   help="column-name prefix of the patient id in the input files")
+    p.add_argument("--patient_id_name", required=True,
+                   help="name given to the patient-id column (processed dataset, joins); no input column may have it")
     p.add_argument("--visit_table", help="[tables] visit table file name inside --data_dir")
     p.add_argument("--visit_column", help="[tables] column of the visit table to test")
     p.add_argument("--visit_value", help="[tables] value of --visit_column that selects the visit to keep")
     p.add_argument("--visit_key_prefix", help="[tables] column-name prefix of the visit key")
+    p.add_argument("--visit_key_name", help="[tables] name given to the visit-key column while the visits are compared")
     p.add_argument("--no_visit_filter", action="store_true",
                    help="[tables] do not filter visits (tables must have one row per patient)")
     p.add_argument("--max_missing", type=float, required=True,
@@ -76,7 +83,7 @@ def parse_args():
         if not a.data_dir:
             p.error("--mode tables requires --data_dir")
         if not a.no_visit_filter:
-            missing = [n for n in ("visit_table", "visit_column", "visit_value", "visit_key_prefix")
+            missing = [n for n in ("visit_table", "visit_column", "visit_value", "visit_key_prefix", "visit_key_name")
                        if getattr(a, n) is None]
             if missing:
                 p.error("--mode tables needs " + ", ".join("--" + m for m in missing)
@@ -90,8 +97,10 @@ MODE              = args.mode
 INPUT_CSV         = args.input_csv
 DATA_DIR          = args.data_dir
 PATIENT_ID_PREFIX = args.patient_id_prefix
+PATIENT_ID        = args.patient_id_name
 USE_VISIT_FILTER  = args.mode == "tables" and not args.no_visit_filter
 VISIT_KEY_PREFIX  = args.visit_key_prefix if USE_VISIT_FILTER else None
+VISIT_KEY         = args.visit_key_name if USE_VISIT_FILTER else None
 MISSING_THRESHOLD = args.max_missing
 DOMINANCE_THRESH  = args.max_dominance
 OUTPUT_CSV        = args.output_csv
@@ -121,6 +130,21 @@ def _detect_separator(path: str) -> str:
         first_line = fh.readline()
     counts = {"\t": first_line.count("\t"), ";": first_line.count(";"), ",": first_line.count(",")}
     return max(counts, key=counts.get)
+
+
+def check_id_column(path: str, columns: list, type_row: pd.Series, id_col: str) -> None:
+    """The patient id is not a variable: its cell in the type row must be empty, and no other
+    column may already have the name --patient_id_name."""
+    if type_row[id_col] in VALID_TYPES:
+        raise ValueError(
+            f"{path}: the patient-id column '{id_col}' has the type '{type_row[id_col]}'. "
+            "The patient id is not a variable to model: leave its cell in the type row empty."
+        )
+    if id_col != PATIENT_ID and PATIENT_ID in columns:
+        raise ValueError(
+            f"{path}: a column is already named '{PATIENT_ID}' (input.patient_id_name). "
+            "Choose another patient_id_name."
+        )
 
 
 def read_table(path: str) -> tuple[pd.DataFrame, pd.Series] | None:
@@ -157,31 +181,35 @@ def read_table(path: str) -> tuple[pd.DataFrame, pd.Series] | None:
         print(f"  [SKIP] {os.path.basename(path)} — no typed column")
         return None
 
-    # Identify merge keys (usubjid_* and visitnum_*)
-    usubjid_col  = next((c for c in columns if c.startswith(PATIENT_ID_PREFIX)), None)
-    visitnum_col = (next((c for c in columns if c.startswith(VISIT_KEY_PREFIX)), None)
-                    if VISIT_KEY_PREFIX else None)
+    # Identify the merge keys (patient id, visit key)
+    id_col    = next((c for c in columns if c.startswith(PATIENT_ID_PREFIX)), None)
+    visit_col = (next((c for c in columns if c.startswith(VISIT_KEY_PREFIX)), None)
+                 if VISIT_KEY_PREFIX else None)
 
-    if usubjid_col is None:
-        print(f"  [SKIP] {os.path.basename(path)} — no usubjid column")
+    if id_col is None:
+        print(f"  [SKIP] {os.path.basename(path)} — no column starting with '{PATIENT_ID_PREFIX}'")
         return None
+    check_id_column(path, list(columns), type_row, id_col)
+    if visit_col and VISIT_KEY != visit_col and VISIT_KEY in list(columns):
+        raise ValueError(f"{path}: a column is already named '{VISIT_KEY}' (input.visit.key_name). "
+                         "Choose another key_name.")
 
-    # Rename merge keys to generic names
-    rename = {usubjid_col: "usubjid"}
-    if visitnum_col:
-        rename[visitnum_col] = "visitnum"
+    # Rename the merge keys to the common names
+    rename = {id_col: PATIENT_ID}
+    if visit_col:
+        rename[visit_col] = VISIT_KEY
 
     df       = df.rename(columns=rename)
     type_row = type_row.rename(index=rename)
 
     # Keep only merge keys + typed columns
-    merge_keys = [c for c in ["usubjid", "visitnum"] if c in df.columns]
+    merge_keys = [c for c in [PATIENT_ID, VISIT_KEY] if c in df.columns]
     keep = merge_keys + [c for c in typed_cols if c in df.columns]
     df       = df[keep]
     type_row = type_row.reindex(keep)
 
     # Drop columns with too many missing values
-    data_cols = [c for c in df.columns if c not in ("usubjid", "visitnum")]
+    data_cols = [c for c in df.columns if c not in (PATIENT_ID, VISIT_KEY)]
     drop = []
     for col in data_cols:
         s    = df[col]
@@ -192,7 +220,7 @@ def read_table(path: str) -> tuple[pd.DataFrame, pd.Series] | None:
         df       = df.drop(columns=drop)
         type_row = type_row.drop(index=drop, errors="ignore")
 
-    n_kept = len([c for c in df.columns if c not in ("usubjid", "visitnum")])
+    n_kept = len([c for c in df.columns if c not in (PATIENT_ID, VISIT_KEY)])
     print(f"  {os.path.basename(path)}: {n_kept} columns kept "
           f"({len(drop)} dropped for missingness)")
 
@@ -200,7 +228,7 @@ def read_table(path: str) -> tuple[pd.DataFrame, pd.Series] | None:
 
 
 def read_single_table(path: str) -> tuple[pd.DataFrame, pd.Series]:
-    """Read the single merged CSV, keep usubjid + typed columns, drop high-missing cols."""
+    """Read the single merged CSV, keep the patient id + typed columns, drop high-missing cols."""
     enc = _detect_encoding(path)
     sep = _detect_separator(path)
 
@@ -230,21 +258,22 @@ def read_single_table(path: str) -> tuple[pd.DataFrame, pd.Series]:
         raise ValueError(f"{path}: no typed column found — check the header rows.")
 
     # Identify the patient identifier column
-    usubjid_col = next((c for c in columns if c.startswith(PATIENT_ID_PREFIX)), None)
-    if usubjid_col is None:
-        raise ValueError(f"{path}: no usubjid column found.")
+    id_col = next((c for c in columns if c.startswith(PATIENT_ID_PREFIX)), None)
+    if id_col is None:
+        raise ValueError(f"{path}: no column starting with '{PATIENT_ID_PREFIX}' (input.patient_id_prefix).")
+    check_id_column(path, list(columns), type_row, id_col)
 
-    if usubjid_col != "usubjid":
-        df       = df.rename(columns={usubjid_col: "usubjid"})
-        type_row = type_row.rename(index={usubjid_col: "usubjid"})
+    if id_col != PATIENT_ID:
+        df       = df.rename(columns={id_col: PATIENT_ID})
+        type_row = type_row.rename(index={id_col: PATIENT_ID})
 
-    # Keep only usubjid + typed columns
-    keep = ["usubjid"] + [c for c in typed_cols if c in df.columns and c != "usubjid"]
+    # Keep only the patient id + typed columns
+    keep = [PATIENT_ID] + [c for c in typed_cols if c in df.columns and c != PATIENT_ID]
     df       = df[keep]
     type_row = type_row.reindex(keep)
 
     # Drop columns with too many missing values
-    data_cols = [c for c in df.columns if c != "usubjid"]
+    data_cols = [c for c in df.columns if c != PATIENT_ID]
     drop = []
     for col in data_cols:
         s    = df[col]
@@ -255,7 +284,7 @@ def read_single_table(path: str) -> tuple[pd.DataFrame, pd.Series]:
         df       = df.drop(columns=drop)
         type_row = type_row.drop(index=drop, errors="ignore")
 
-    n_kept = len([c for c in df.columns if c != "usubjid"])
+    n_kept = len([c for c in df.columns if c != PATIENT_ID])
     print(f"{len(df)} patients, {n_kept} columns kept ({len(drop)} dropped for missingness)")
 
     return df, type_row
@@ -285,29 +314,29 @@ def load_allowed_visits(visites_path: str) -> dict:
         selected = pd.to_numeric(col, errors="coerce") == float(args.visit_value)
     except ValueError:
         selected = col.astype(str).str.strip() == str(args.visit_value)
-    v0 = vis[selected][[pid, vkey]].rename(columns={pid: "usubjid", vkey: "visitnum"})
-    v0 = v0.drop_duplicates("usubjid")
-    return dict(zip(v0["usubjid"].astype(str), v0["visitnum"].astype(str)))
+    v0 = vis[selected][[pid, vkey]].rename(columns={pid: PATIENT_ID, vkey: VISIT_KEY})
+    v0 = v0.drop_duplicates(PATIENT_ID)
+    return dict(zip(v0[PATIENT_ID].astype(str), v0[VISIT_KEY].astype(str)))
 
 
 def keep_selected_visit(df: pd.DataFrame, allowed: dict) -> pd.DataFrame:
     """Keep only the row whose visit key matches the selected visit of each patient."""
-    if type(df["usubjid"].iloc[0]) == str:
-        df["usubjid"] = df["usubjid"].astype(float).astype(int)
-    if "visitnum" not in df.columns:
+    if type(df[PATIENT_ID].iloc[0]) == str:
+        df[PATIENT_ID] = df[PATIENT_ID].astype(float).astype(int)
+    if VISIT_KEY not in df.columns:
             return df
-    if type(df["visitnum"].iloc[0]) == str:
-        df["visitnum"] = df["visitnum"].astype(float).astype(int)
+    if type(df[VISIT_KEY].iloc[0]) == str:
+        df[VISIT_KEY] = df[VISIT_KEY].astype(float).astype(int)
     
     df = df.copy()
-    df["_allowed_vn"] = df["usubjid"].astype(str).map(allowed)
-    df = df[df["visitnum"].astype(str) == df["_allowed_vn"]]
-    df = df.drop(columns=["visitnum", "_allowed_vn"])
+    df["_allowed_vn"] = df[PATIENT_ID].astype(str).map(allowed)
+    df = df[df[VISIT_KEY].astype(str) == df["_allowed_vn"]]
+    df = df.drop(columns=[VISIT_KEY, "_allowed_vn"])
     return df.reset_index(drop=True)
 
 
 def smart_merge(left: pd.DataFrame, right: pd.DataFrame) -> pd.DataFrame:
-    return pd.merge(left, right, on="usubjid", how="inner")
+    return pd.merge(left, right, on=PATIENT_ID, how="inner")
 
 
 # ---------------------------------------------------------------------------
@@ -403,7 +432,7 @@ print("=" * 60)
 if MODE == "single":
     df_merged, metadata = read_single_table(INPUT_CSV)
     df_merged = df_merged.sort_values(
-        "usubjid", key=lambda x: pd.to_numeric(x, errors="coerce")
+        PATIENT_ID, key=lambda x: pd.to_numeric(x, errors="coerce")
     ).reset_index(drop=True)
     print(f"\n{df_merged.shape[0]} patients, {df_merged.shape[1] - 1} variables")
 else:
@@ -432,14 +461,14 @@ else:
         dfs = [keep_selected_visit(df, allowed_visits) for df in dfs]
     else:
         for df in dfs:
-            if df["usubjid"].duplicated().any():
+            if df[PATIENT_ID].duplicated().any():
                 raise ValueError("--no_visit_filter: a table has several rows per patient; "
                                  "configure the visit filter instead.")
 
     df_merged = reduce(smart_merge, dfs)
     df_merged = df_merged.loc[:, ~df_merged.columns.duplicated()]
     df_merged = df_merged.sort_values(
-        "usubjid", key=lambda x: pd.to_numeric(x, errors="coerce")
+        PATIENT_ID, key=lambda x: pd.to_numeric(x, errors="coerce")
     ).reset_index(drop=True)
 
     print(f"\nAfter inner join: {df_merged.shape[0]} patients, "
@@ -527,7 +556,7 @@ X_ord, ord_cards, ord_legends = encode_ordinal(df_merged, ord_cols_f)
 # ------------------------------------------------------------------
 # Assemble and save
 # ------------------------------------------------------------------
-df_ids = df_merged[["usubjid"]].copy()
+df_ids = df_merged[[PATIENT_ID]].copy()
 df_processed = pd.concat(
     [
         df_ids,

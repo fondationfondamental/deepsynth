@@ -116,8 +116,8 @@ def load_dataset(csv_path):
     df = raw.iloc[2:].copy()
     df.columns = column_names
 
-    cat_cols = [c for c in metadata[metadata == "cat"].index if c != "usubjid"]
-    ord_cols = [c for c in metadata[metadata == "ord"].index if c != "usubjid"]
+    cat_cols = metadata[metadata == "cat"].index.tolist()
+    ord_cols = metadata[metadata == "ord"].index.tolist()
 
     # Convert to numeric (already encoded integers in the CSV)
     for col in cat_cols + ord_cols:

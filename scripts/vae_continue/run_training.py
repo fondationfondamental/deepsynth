@@ -150,12 +150,6 @@ continuous_cols = metadata[metadata == "continue"].index.tolist()
 cat_cols = []
 ord_cols = []
 
-# Remove the patient identifier from every feature group so it is never
-# passed as a training feature
-continuous_cols = [col for col in continuous_cols if col != "usubjid"]
-cat_cols = [col for col in cat_cols if col != "usubjid"]
-ord_cols = [col for col in ord_cols if col != "usubjid"]
-
 # Build numpy arrays for each feature type
 X_num = (
     df_processed[continuous_cols].to_numpy(dtype=np.float32)

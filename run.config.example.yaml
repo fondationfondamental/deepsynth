@@ -215,3 +215,12 @@ decoding:
   cat_temp: 1.5
   ord_temp: 1.5
   seed: 42                    # random seed of every decoding (VAE checks, reconstructions, diffusion search, final table)
+
+# ---- Report -----------------------------------------------------------------
+# Last stage: diffusion/report.html, the distribution of every variable (real vs synthetic) and the
+# correlation matrices, with a scatter plot for the pairs whose correlation is not preserved.
+report:
+  corr_threshold: 0.2         # a pair gets a scatter plot if its correlation differs by at least this
+  threshold_mode: above       # above = pairs whose correlation is NOT preserved | below = pairs that are preserved
+  corr_method: pearson        # pearson | spearman | kendall
+  max_pairs: 40               # at most this many pair scatter plots (worst first)

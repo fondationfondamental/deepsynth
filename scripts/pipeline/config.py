@@ -406,6 +406,12 @@ def _validate(v: _Validator) -> None:
     v.number("decoding.ord_temp", minimum=0, min_open=True)
     v.integer("decoding.seed", minimum=0)
 
+    # ---- report (HTML report of the synthetic data, last stage)
+    v.number("report.corr_threshold", minimum=0, maximum=2)
+    v.choice("report.threshold_mode", ("above", "below"))
+    v.choice("report.corr_method", ("pearson", "spearman", "kendall"))
+    v.integer("report.max_pairs", minimum=1)
+
 
 def _leaves(node: dict, prefix: str = "") -> set[str]:
     """Dotted paths of all the values of a nested dict (an empty section counts as a value)."""

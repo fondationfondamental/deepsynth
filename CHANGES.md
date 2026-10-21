@@ -258,6 +258,28 @@ with every failure stopping the run loudly instead of producing a silently wrong
   Not run: the VAE stages on a processed dataset with a different id name (they select features by type only).
 - **Left:** `scripts/eval/decode_dataset.py` (older copy, not run by the pipeline) still has `BP_` default names.
 
+### 2.18 HTML report as the last pipeline stage (*uncommitted*)
+- **Where:** new stage `report_synthetic` (`stages.py`) running `scripts/analysis/generate_report.py`; new `report` block
+  in the config (`corr_threshold`, `threshold_mode`, `corr_method`, `max_pairs`; `config.py`, both YAML files).
+- **Why:** the paper's report (distribution of every variable and correlation matrices, real vs synthetic) was made by a
+  script with typed paths (`data/BP_processed_lou.csv`, `exp_lou/...`) that was run by hand, outside the pipeline.
+- **How:** the script got a command line (it replaces the typed-path `__main__`); the id column is passed by
+  `--patient_id_name`; the synthetic table must contain every other column of the real dataset. Two silent fallbacks were
+  removed: a column that failed in the univariate section was skipped with a warning, and a failure in the correlation
+  section was written into the HTML instead of stopping the run. Output: `diffusion/report.html`.
+- **Design (own layout):** teal (real) / orange (synthetic) palette; page with a side menu, summary numbers, and a
+  sortable table of every variable with one distance each (Wasserstein distance on the real standard-deviation scale for
+  numeric variables, Jensen-Shannon divergence of the category shares for the others); one card per variable with a
+  search box, a type filter and a sort by distance (histogram + cumulative curve for numeric variables, dot plot for
+  categorical ones); correlation matrices (real, synthetic, absolute difference) with the ten pairs that differ most;
+  scatter plots (real vs synthetic) for the pairs whose correlation is not preserved. The data logic (which variables are
+  numeric, the correlation matrices, the pair selection) is unchanged.
+- **Verified:** on the files of the run `2026-10-20_schizo-engin` (read-only): 121 variables, correlation matrices over
+  27 numeric variables and 17 pair plots, 9 seconds, nothing skipped; the page was opened in a headless browser (layout,
+  table, cards, matrices, scatter plots), its HTML is well formed and its JavaScript parses; the dry run shows 19 stages
+  and 15 scripts, all arguments found. Not run: the stage inside a full pipeline run.
+- **Not changed:** the cosmetic settings (colors, fonts, bin counts, the 8-value rule for "numeric") stay in the code.
+
 ---
 
 ## 3. How the changes were verified

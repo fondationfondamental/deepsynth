@@ -1,10 +1,9 @@
 """
 Publication-quality univariate distribution comparison plots (original vs synthetic).
 
-Mirrors the original/synthetic overlay style used in mostlyai-qa HTML reports
-(KDE for numeric columns, side-by-side bars for categorical columns), but rendered
-with matplotlib so you have full control over colors, fonts, and layout for a
-figure in an academic paper.
+Original/synthetic overlay plots (KDE for numeric columns, side-by-side bars for
+categorical columns), rendered with matplotlib so you have full control over
+colors, fonts, and layout for a figure in an academic paper.
 
 Usage:
     from plot_univariate_comparison import plot_univariate_comparison

@@ -323,5 +323,14 @@ def build_stages(cfg: Config, exp_dir: str | Path) -> list[Stage]:
             "--real", data_csv,
             "--synthetic", P("diffusion", "synthetic_data_full.csv"),
             "--out_dir", P("diffusion")]),
+        Stage("report_synthetic", "HTML report: distributions and correlations, real vs synthetic", "scripts/analysis/generate_report.py", [
+            "--real", data_csv,
+            "--synthetic", P("diffusion", "synthetic_data_full.csv"),
+            "--output", P("diffusion", "report.html"),
+            "--patient_id_name", cfg.input.patient_id_name,
+            "--corr_threshold", cfg.report.corr_threshold,
+            "--threshold_mode", cfg.report.threshold_mode,
+            "--corr_method", cfg.report.corr_method,
+            "--max_pairs", cfg.report.max_pairs]),
     ]
     return [Stage(s.name, s.purpose, s.script, [str(a) for a in s.args]) for s in stages]

@@ -3,13 +3,21 @@ Publication-quality univariate distribution comparison plots (original vs synthe
 plus a standalone HTML report covering:
   1. every shared variable's univariate distribution (original vs synthetic), and
   2. pairwise correlation structure (original vs synthetic correlation matrices,
-     with automatic drill-down bivariate density plots for pairs whose correlation
+     with automatic scatter plots (real vs synthetic) for pairs whose correlation
      falls on the chosen side of a threshold).
 
-Mirrors the original/synthetic overlay style used in mostlyai-qa HTML reports
-(KDE for numeric columns, side-by-side bars for categorical columns), but rendered
-with matplotlib so you have full control over colors, fonts, and layout for a
-figure in an academic paper.
+Original/synthetic overlay plots (KDE for numeric columns, side-by-side bars for
+categorical columns), rendered with matplotlib so you have full control over
+colors, fonts, and layout for a figure in an academic paper.
+
+Command line (this is what the pipeline stage `report_synthetic` runs):
+    python scripts/analysis/generate_report.py \
+        --real <run folder>/processed/dataset.csv \
+        --synthetic <run folder>/diffusion/synthetic_data_full.csv \
+        --output <run folder>/diffusion/report.html \
+        --patient_id_name <name of the patient id column> \
+        --corr_threshold 0.2 --threshold_mode above --corr_method pearson --max_pairs 40
+Any failure stops the script: no column or section is skipped silently.
 
 Usage (single figure, unchanged from before):
     from generate_distribution_report import plot_univariate_comparison
@@ -30,7 +38,7 @@ Usage (new HTML report, all shared variables + correlation evaluation):
         df_real=trn,
         df_synth=syn,
         output_path="synthetic_data_report.html",
-        corr_threshold=0.5,      # pairs matching threshold_mode get a drill-down plot
+        corr_threshold=0.5,      # pairs matching threshold_mode get a scatter plot
         threshold_mode="below",  # "below" -> |corr| < threshold, "above" -> |corr| >= threshold
     )
 """
@@ -38,6 +46,7 @@ Usage (new HTML report, all shared variables + correlation evaluation):
 from __future__ import annotations
 
 import base64
+import html
 import io
 import warnings
 
@@ -46,8 +55,10 @@ import pandas as pd
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
+import matplotlib.ticker
 from matplotlib.lines import Line2D
-from scipy.stats import gaussian_kde
+from scipy.spatial.distance import jensenshannon
+from scipy.stats import gaussian_kde, wasserstein_distance
 from matplotlib.colors import LinearSegmentedColormap
 
 from sklearn.preprocessing import StandardScaler
@@ -483,6 +494,18 @@ def plot_pca_kde(
     return fig, axes
 
 
+# ---------------------------------------------------------------------------
+# Report: palette, per-variable distances, figures and HTML page
+# ---------------------------------------------------------------------------
+
+REAL_COLOR = "#0F766E"        # deep teal
+SYNTH_COLOR = "#EA580C"       # orange
+_INK = "#1F2937"
+_MUTED = "#6B7280"
+_GRID = "#E5E7EB"
+_SCATTER_SEED = 0             # which patients are drawn in the scatter plots (display only)
+
+
 def _fig_to_base64(fig, dpi: int = 130) -> str:
     """Render a matplotlib figure to a base64-encoded PNG string (for inline <img> embedding)."""
     buf = io.BytesIO()
@@ -492,48 +515,100 @@ def _fig_to_base64(fig, dpi: int = 130) -> str:
     return base64.b64encode(buf.read()).decode("ascii")
 
 
-def _univariate_panel_base64(
-    col: str,
-    ori: pd.Series,
-    syn: pd.Series,
-    colors: dict,
-    fill_alpha: float,
-    max_categories: int,
-    font_family: str,
-    min_unique_numeric: int = 8,
-) -> str:
-    """Render a single variable's original-vs-synthetic panel and return it as base64 PNG."""
-    plt.rcParams["font.family"] = font_family
-    fig, ax = plt.subplots(figsize=(3.6, 2.4))
-
-    if _is_numeric(ori, min_unique=min_unique_numeric) and _is_numeric(syn, min_unique=min_unique_numeric):
-        _plot_numeric(ax, ori, syn, colors, fill_alpha)
-    else:
-        _plot_categorical(ax, _categorical_labels(ori), _categorical_labels(syn), colors, max_categories)
-
-    ax.set_title(col, fontsize=10)
-    ax.tick_params(labelsize=7)
-    ax.spines["top"].set_visible(False)
-    ax.spines["right"].set_visible(False)
-    fig.tight_layout()
-    return _fig_to_base64(fig)
+def _style_axes(ax) -> None:
+    """Light, minimal axes shared by every figure of the report."""
+    for side in ("top", "right"):
+        ax.spines[side].set_visible(False)
+    for side in ("left", "bottom"):
+        ax.spines[side].set_color(_GRID)
+    ax.tick_params(labelsize=7, colors=_MUTED, length=2)
+    ax.grid(axis="y", color=_GRID, lw=0.6)
+    ax.set_axisbelow(True)
 
 
-def _variable_summary(ori: pd.Series, syn: pd.Series, min_unique_numeric: int = 8) -> str:
-    """One-line descriptive stat (mean±std, or top category share) to caption each panel."""
+def _describe_variable(col: str, ori: pd.Series, syn: pd.Series, min_unique_numeric: int) -> dict:
+    """Kind, distance between the real and the synthetic distribution, and a short summary of both.
+
+    Numeric variables: Wasserstein distance after dividing by the real standard deviation
+    (0 = identical). Other variables: Jensen-Shannon divergence between the category shares (base 2, 0 to 1).
+    """
     if _is_numeric(ori, min_unique=min_unique_numeric) and _is_numeric(syn, min_unique=min_unique_numeric):
         o = pd.to_numeric(ori, errors="coerce").dropna().astype(float)
         s = pd.to_numeric(syn, errors="coerce").dropna().astype(float)
-        if len(o) == 0 or len(s) == 0:
-            return "insufficient data"
-        return f"mean±sd — original: {o.mean():.2f}±{o.std():.2f} | synthetic: {s.mean():.2f}±{s.std():.2f}"
+        if len(o) < 2 or len(s) < 2:
+            return dict(col=col, kind="numeric", distance=np.nan, real="n/a", synth="n/a")
+        scale = o.std() if o.std() > 0 else 1.0
+        return dict(
+            col=col, kind="numeric",
+            distance=float(wasserstein_distance(o / scale, s / scale)),
+            real=f"{o.mean():.2f} ± {o.std():.2f}",
+            synth=f"{s.mean():.2f} ± {s.std():.2f}",
+        )
     o_pct = _categorical_labels(ori).value_counts(normalize=True, dropna=False)
     s_pct = _categorical_labels(syn).value_counts(normalize=True, dropna=False)
-    if o_pct.empty:
-        return "insufficient data"
-    top_cat = o_pct.index[0]
-    s_share = s_pct.get(top_cat, 0.0)
-    return f"top category '{top_cat}' — original: {o_pct.iloc[0]:.1%} | synthetic: {s_share:.1%}"
+    if o_pct.empty or s_pct.empty:
+        return dict(col=col, kind="categorical", distance=np.nan, real="n/a", synth="n/a")
+    cats = o_pct.index.union(s_pct.index)
+    p = o_pct.reindex(cats, fill_value=0.0).to_numpy()
+    q = s_pct.reindex(cats, fill_value=0.0).to_numpy()
+    top = o_pct.index[0]
+    return dict(
+        col=col, kind="categorical",
+        distance=float(jensenshannon(p, q, base=2) ** 2),
+        real=f"{top}: {o_pct.iloc[0]:.0%}",
+        synth=f"{top}: {s_pct.get(top, 0.0):.0%}",
+    )
+
+
+def _distribution_figure(
+    col: str, ori: pd.Series, syn: pd.Series, kind: str, colors: dict, hist_bins: int, max_categories: int,
+    font_family: str,
+) -> str:
+    """One variable: histogram + cumulative curve (numeric) or dot plot of the category shares (other)."""
+    plt.rcParams["font.family"] = font_family
+    if kind == "numeric":
+        o = pd.to_numeric(ori, errors="coerce").dropna().astype(float).to_numpy()
+        s = pd.to_numeric(syn, errors="coerce").dropna().astype(float).to_numpy()
+        fig, (ax, ax2) = plt.subplots(2, 1, figsize=(4.0, 3.5), sharex=True, gridspec_kw={"height_ratios": [3, 2]})
+        if len(o) < 2 or len(s) < 2:
+            ax.text(0.5, 0.5, "insufficient data", ha="center", va="center", fontsize=8, transform=ax.transAxes)
+            ax2.axis("off")
+        else:
+            lo, hi = min(o.min(), s.min()), max(o.max(), s.max())
+            if lo == hi:
+                lo, hi = lo - 0.5, hi + 0.5
+            edges = np.linspace(lo, hi, hist_bins + 1)
+            for values, color in ((o, colors["original"]), (s, colors["synthetic"])):
+                counts, _ = np.histogram(values, bins=edges, density=True)
+                ax.stairs(counts, edges, fill=True, color=color, alpha=0.22)
+                ax.stairs(counts, edges, color=color, lw=1.3)
+                xs = np.sort(values)
+                ax2.plot(xs, np.arange(1, len(xs) + 1) / len(xs), color=color, lw=1.3)
+            ax.set_yticks([])
+            ax2.set_ylim(0, 1)
+            ax2.set_yticks([0, 0.5, 1])
+            ax2.set_ylabel("cumulative", fontsize=7, color=_MUTED)
+            _style_axes(ax2)
+        _style_axes(ax)
+    else:
+        lab_o, lab_s = _categorical_labels(ori), _categorical_labels(syn)
+        o_pct = lab_o.value_counts(normalize=True, dropna=False)
+        s_pct = lab_s.value_counts(normalize=True, dropna=False)
+        cats = o_pct.sort_values(ascending=False).index[:max_categories]
+        ov, sv = o_pct.reindex(cats, fill_value=0.0).to_numpy(), s_pct.reindex(cats, fill_value=0.0).to_numpy()
+        x = np.arange(len(cats))
+        fig, ax = plt.subplots(figsize=(4.0, 3.0))
+        ax.vlines(x - 0.12, 0, ov, color=colors["original"], lw=1.2, alpha=0.5)
+        ax.vlines(x + 0.12, 0, sv, color=colors["synthetic"], lw=1.2, alpha=0.5)
+        ax.scatter(x - 0.12, ov, s=34, color=colors["original"], zorder=3)
+        ax.scatter(x + 0.12, sv, s=34, color=colors["synthetic"], marker="D", zorder=3)
+        ax.set_xticks(x)
+        ax.set_xticklabels([str(c) for c in cats], rotation=45, ha="right", fontsize=7)
+        ax.set_ylim(bottom=0)
+        ax.yaxis.set_major_formatter(matplotlib.ticker.PercentFormatter(1.0, decimals=0))
+        _style_axes(ax)
+    fig.tight_layout()
+    return _fig_to_base64(fig)
 
 
 def compute_correlation_matrices(
@@ -575,143 +650,151 @@ def compute_correlation_matrices(
     return corr_real, corr_synth, common_vars
 
 
-def _plot_corr_heatmap_base64(
-    corr_real: pd.DataFrame,
-    corr_synth: pd.DataFrame,
-    colors: dict,
-    figsize_per_panel: tuple[float, float] = (5.0, 4.2),
-) -> str:
-    """Renders real / synthetic / |difference| correlation matrices side by side."""
+def _correlation_figure(corr_real: pd.DataFrame, corr_synth: pd.DataFrame, diff_cap: float, font_family: str) -> str:
+    """Real, synthetic and |difference| correlation matrices side by side."""
+    plt.rcParams["font.family"] = font_family
     variables = corr_real.columns.tolist()
     n = len(variables)
-    tick_fontsize = 6 if n <= 25 else max(3, int(150 / n))
-
+    tick_fontsize = 7 if n <= 30 else max(4, int(210 / n))
     diff = (corr_real - corr_synth).abs()
 
-    fig, axes = plt.subplots(1, 3, figsize=(figsize_per_panel[0] * 3, figsize_per_panel[1]))
+    fig, grid = plt.subplots(2, 2, figsize=(12, 11))
+    grid[1][1].axis("off")
+    axes = [grid[0][0], grid[0][1], grid[1][0]]
     panels = [
-        (corr_real, "Original", "RdBu_r", -1, 1),
-        (corr_synth, "Synthetic", "RdBu_r", -1, 1),
-        (diff, "|Original − Synthetic|", "Reds", 0, 1),
+        (corr_real, "Real", "PRGn", -1, 1, "correlation"),
+        (corr_synth, "Synthetic", "PRGn", -1, 1, "correlation"),
+        (diff, "Absolute difference", "magma_r", 0, diff_cap, f"|difference| (capped at {diff_cap:g})"),
     ]
-    for ax, (mat, title, cmap, vmin, vmax) in zip(axes, panels):
+    for ax, (mat, title, cmap, vmin, vmax, label) in zip(axes, panels):
         im = ax.imshow(mat.values, cmap=cmap, vmin=vmin, vmax=vmax)
         ax.set_xticks(range(n))
         ax.set_yticks(range(n))
-        ax.set_xticklabels(variables, rotation=90, fontsize=tick_fontsize)
-        ax.set_yticklabels(variables, fontsize=tick_fontsize)
-        ax.set_title(title, fontsize=10)
-        fig.colorbar(im, ax=ax, shrink=0.75)
-
+        ax.set_xticklabels(variables, rotation=90, fontsize=tick_fontsize, color=_MUTED)
+        ax.set_yticklabels(variables, fontsize=tick_fontsize, color=_MUTED)
+        ax.set_title(title, fontsize=11, color=_INK, loc="left")
+        for side in ax.spines.values():
+            side.set_visible(False)
+        cbar = fig.colorbar(im, ax=ax, shrink=0.7, pad=0.02)
+        cbar.set_label(label, fontsize=8, color=_MUTED)
+        cbar.ax.tick_params(labelsize=7)
     fig.tight_layout()
-    return _fig_to_base64(fig, dpi=150)
+    return _fig_to_base64(fig, dpi=140)
 
 
-def _quantile_edges(series: pd.Series, n_bins: int = 8) -> np.ndarray:
-    """
-    Quantile-based bin edges from one (typically the original) series, with
-    the outer edges opened to ±inf so every value — including future
-    out-of-range synthetic draws — falls into some bin. Duplicate edges
-    (heavy ties / low-cardinality data) collapse naturally via np.unique,
-    so you may get fewer than n_bins effective bins.
-    """
-    values = pd.to_numeric(series, errors="coerce").dropna().to_numpy()
-    edges = np.unique(np.quantile(values, np.linspace(0, 1, n_bins + 1)))
-    edges[0], edges[-1] = -np.inf, np.inf
-    return edges
+def _pair_figure(
+    df_real: pd.DataFrame, df_synth: pd.DataFrame, var_x: str, var_y: str, r: float, s: float,
+    colors: dict, scatter_points: int, font_family: str,
+) -> str:
+    """Two scatter plots (real, synthetic) of a pair of variables on the same axes."""
+    plt.rcParams["font.family"] = font_family
+    rng = np.random.default_rng(_SCATTER_SEED)
+    fig, axes = plt.subplots(1, 2, figsize=(6.6, 3.1), sharex=True, sharey=True)
+    for ax, df, key, label, corr in (
+        (axes[0], df_real, "original", "Real", r),
+        (axes[1], df_synth, "synthetic", "Synthetic", s),
+    ):
+        xy = df[[var_x, var_y]].apply(pd.to_numeric, errors="coerce").dropna()
+        if len(xy) > scatter_points:
+            xy = xy.iloc[rng.choice(len(xy), scatter_points, replace=False)]
+        ax.scatter(xy[var_x], xy[var_y], s=9, alpha=0.45, color=colors[key], edgecolors="none")
+        ax.set_title(f"{label}   r = {corr:.2f}", fontsize=9, color=_INK, loc="left")
+        ax.set_xlabel(var_x, fontsize=8, color=_MUTED)
+        _style_axes(ax)
+    axes[0].set_ylabel(var_y, fontsize=8, color=_MUTED)
+    fig.tight_layout()
+    return _fig_to_base64(fig)
 
 
-def _bin_indices(series: pd.Series, edges: np.ndarray) -> np.ndarray:
-    """Bins values against shared `edges`; missing values get index -1 (their own 'n/a' bin)."""
-    values = pd.to_numeric(series, errors="coerce").to_numpy()
-    idx = np.digitize(values, edges[1:-1], right=False)
-    return np.where(np.isnan(values), -1, idx)
+_CSS = """
+:root { --ink:#1F2937; --muted:#6B7280; --line:#E5E7EB; --bg:#F8FAFC; --card:#FFFFFF;
+        --real:#0F766E; --synth:#EA580C; --accent:#0F766E; }
+* { box-sizing: border-box; }
+body { margin:0; font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; color:var(--ink);
+       background:var(--bg); display:grid; grid-template-columns: 220px 1fr; min-height:100vh; }
+aside { position:sticky; top:0; height:100vh; padding:1.4rem 1.1rem; border-right:1px solid var(--line);
+        background:var(--card); display:flex; flex-direction:column; gap:1.2rem; }
+.brand { font-weight:700; font-size:1rem; line-height:1.3; }
+nav a { display:block; padding:.45rem .6rem; border-radius:6px; color:var(--muted); text-decoration:none; font-size:.92rem; }
+nav a:hover { background:var(--bg); color:var(--ink); }
+.legend { margin-top:auto; font-size:.85rem; color:var(--muted); }
+.legend div { margin:.25rem 0; }
+.dot { display:inline-block; width:10px; height:10px; border-radius:50%; margin-right:.5rem; }
+.dia { display:inline-block; width:9px; height:9px; transform:rotate(45deg); margin-right:.55rem; }
+main { padding:2rem 2.4rem 4rem; max-width:1500px; }
+h1 { margin:0 0 .2rem; font-size:1.7rem; }
+h2 { margin:2.6rem 0 .8rem; font-size:1.2rem; padding-bottom:.4rem; border-bottom:2px solid var(--accent); }
+.sub { color:var(--muted); margin:0 0 1.4rem; }
+.kpis { display:grid; grid-template-columns:repeat(auto-fit, minmax(170px, 1fr)); gap:.8rem; }
+.kpi { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:.9rem 1rem; }
+.kpi .v { font-size:1.55rem; font-weight:700; }
+.kpi .l { color:var(--muted); font-size:.82rem; margin-top:.15rem; }
+.controls { display:flex; flex-wrap:wrap; gap:.6rem; margin:.4rem 0 1rem; align-items:center; }
+.controls input { padding:.45rem .7rem; border:1px solid var(--line); border-radius:6px; min-width:220px; font-size:.9rem; }
+.controls button { padding:.42rem .8rem; border:1px solid var(--line); background:var(--card); border-radius:6px;
+                   cursor:pointer; font-size:.88rem; color:var(--ink); }
+.controls button.on { background:var(--accent); color:#fff; border-color:var(--accent); }
+table { border-collapse:collapse; width:100%; background:var(--card); border:1px solid var(--line); border-radius:8px;
+        overflow:hidden; font-size:.9rem; }
+th, td { text-align:left; padding:.5rem .75rem; border-bottom:1px solid var(--line); }
+th { background:var(--bg); color:var(--muted); font-weight:600; cursor:pointer; user-select:none; white-space:nowrap; }
+td.num { font-variant-numeric: tabular-nums; }
+.bar { display:inline-block; height:8px; border-radius:4px; background:var(--synth); vertical-align:middle; margin-right:.5rem; }
+.tag { font-size:.75rem; padding:.1rem .45rem; border-radius:10px; background:var(--bg); color:var(--muted); }
+.grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(330px, 1fr)); gap:1rem; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:.8rem; }
+.card img { width:100%; height:auto; display:block; }
+.card h3 { margin:0 0 .4rem; font-size:.95rem; }
+.cap { color:var(--muted); font-size:.82rem; margin-top:.4rem; }
+.wide { grid-column:1 / -1; }
+.note { color:var(--muted); font-size:.9rem; }
+@media (max-width: 860px) { body { grid-template-columns:1fr; } aside { position:static; height:auto; } main { padding:1.2rem; } }
+"""
 
-
-def _joint_bin_table(x_idx: np.ndarray, y_idx: np.ndarray, n_x: int, n_y: int) -> np.ndarray:
-    """
-    Joint proportion table (sums to 1 over all cells), with an extra final
-    row/column reserved for 'n/a' (missing) values, so shape is (n_y+1, n_x+1).
-    Row 0 = top = highest y-bin; last row = n/a. Left-to-right = ascending x-bin,
-    last column = n/a.
-    """
-    table = np.zeros((n_y + 1, n_x + 1))
-    xi = np.where(x_idx < 0, n_x, x_idx)
-    yi = np.where(y_idx < 0, n_y, y_idx)
-    for a, b in zip(yi, xi):
-        table[a, b] += 1
-    total = table.sum()
-    return table / total if total else table
-
-
-def _edge_labels(edges: np.ndarray) -> list[str]:
-    return [f"\u2265 {e:.2g}" for e in edges[:-1]]
-
-
-def _pairwise_binheatmap_base64(
-    df_real: pd.DataFrame,
-    df_synth: pd.DataFrame,
-    var_x: str,
-    var_y: str,
-    n_bins: int = 8,
-) -> tuple[str, float] | None:
-    """
-    Binned bivariate heatmap ('mostlyai-qa style'): quantile-bins each variable
-    using edges derived from the ORIGINAL data (so both panels share the same
-    grid), then shows the joint proportion table as a heatmap — grey for
-    original, green for synthetic, on a shared color scale for fair comparison.
-    A row/column for missing values ('n/a') is included whenever either
-    variable has any nulls.
-
-    Returns (base64_png, overlap) where `overlap` is the histogram-intersection
-    between the two joint tables (sum of per-cell minimums, in [0, 1]) — a
-    quick "how similar are these two joint distributions" score, shown as a
-    percentage in the panel title.
-    """
-    x_edges = _quantile_edges(df_real[var_x], n_bins=n_bins)
-    y_edges = _quantile_edges(df_real[var_y], n_bins=n_bins)
-    if len(x_edges) < 2 or len(y_edges) < 2:
-        return None
-
-    x_real_idx = _bin_indices(df_real[var_x], x_edges)
-    y_real_idx = _bin_indices(df_real[var_y], y_edges)
-    x_synth_idx = _bin_indices(df_synth[var_x], x_edges)
-    y_synth_idx = _bin_indices(df_synth[var_y], y_edges)
-
-    n_x, n_y = len(x_edges) - 1, len(y_edges) - 1
-    table_real = _joint_bin_table(x_real_idx, y_real_idx, n_x, n_y)
-    table_synth = _joint_bin_table(x_synth_idx, y_synth_idx, n_x, n_y)
-
-    has_na = (x_real_idx < 0).any() or (y_real_idx < 0).any() or (x_synth_idx < 0).any() or (y_synth_idx < 0).any()
-    if not has_na:
-        table_real, table_synth = table_real[:-1, :-1], table_synth[:-1, :-1]
-        n_x_shown, n_y_shown = n_x, n_y
-    else:
-        n_x_shown, n_y_shown = n_x + 1, n_y + 1
-
-    overlap = float(np.minimum(table_real, table_synth).sum())
-
-    x_labels = _edge_labels(x_edges) + (["(n/a)"] if has_na else [])
-    y_labels = (_edge_labels(y_edges) + (["(n/a)"] if has_na else []))[::-1]  # highest at top
-
-    vmax = max(table_real.max(), table_synth.max()) or 1.0
-
-    fig, axes = plt.subplots(1, 2, figsize=(6.6, 3.2))
-    for ax, table, title, cmap in [
-        (axes[0], table_real[::-1, :], "Original", "Greys"),
-        (axes[1], table_synth[::-1, :], "Synthetic", "Greens"),
-    ]:
-        ax.imshow(table, cmap=cmap, vmin=0, vmax=vmax, aspect="auto")
-        ax.set_xticks(range(n_x_shown))
-        ax.set_yticks(range(n_y_shown))
-        ax.set_xticklabels(x_labels, rotation=90, fontsize=6)
-        ax.set_yticklabels(y_labels, fontsize=6)
-        ax.set_title(title, fontsize=9)
-
-    axes[0].set_ylabel(var_y, fontsize=8)
-    fig.suptitle(f"{var_x} ~ {var_y}   {overlap:.1%} overlap", fontsize=10)
-    fig.tight_layout(rect=(0, 0, 1, 0.94))
-    return _fig_to_base64(fig, dpi=130), overlap
+_JS = """
+(function () {
+  const cards = Array.from(document.querySelectorAll('#cards .card'));
+  const rows = Array.from(document.querySelectorAll('#vartable tbody tr'));
+  const q = document.getElementById('q');
+  let kind = 'all';
+  function apply() {
+    const term = q.value.trim().toLowerCase();
+    [cards, rows].forEach(function (items) {
+      items.forEach(function (el) {
+        const ok = (kind === 'all' || el.dataset.kind === kind) && el.dataset.name.indexOf(term) !== -1;
+        el.style.display = ok ? '' : 'none';
+      });
+    });
+  }
+  q.addEventListener('input', apply);
+  document.querySelectorAll('.controls button[data-kind]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      kind = b.dataset.kind;
+      document.querySelectorAll('.controls button[data-kind]').forEach(function (x) { x.classList.toggle('on', x === b); });
+      apply();
+    });
+  });
+  document.getElementById('bydist').addEventListener('click', function () {
+    cards.sort(function (a, b) { return parseFloat(b.dataset.rel) - parseFloat(a.dataset.rel); });
+    const holder = document.getElementById('cards');
+    cards.forEach(function (c) { holder.appendChild(c); });
+  });
+  document.querySelectorAll('#vartable th').forEach(function (th, i) {
+    let asc = false;
+    th.addEventListener('click', function () {
+      asc = !asc;
+      const body = document.querySelector('#vartable tbody');
+      rows.sort(function (a, b) {
+        const x = a.children[i].dataset.v, y = b.children[i].dataset.v;
+        const nx = parseFloat(x), ny = parseFloat(y);
+        const cmp = (isNaN(nx) || isNaN(ny)) ? x.localeCompare(y) : nx - ny;
+        return asc ? cmp : -cmp;
+      });
+      rows.forEach(function (r) { body.appendChild(r); });
+    });
+  });
+})();
+"""
 
 
 def generate_html_report(
@@ -724,52 +807,38 @@ def generate_html_report(
     threshold_mode: str = "above",
     corr_method: str = "pearson",
     max_pairs_plotted: int = 40,
-    n_bins: int = 8,
+    hist_bins: int = 30,
     max_categories: int = 10,
-    fill_alpha: float = 0.18,
-    font_family: str = "serif",
+    scatter_points: int = 800,
+    font_family: str = "sans-serif",
     output_path: str = "synthetic_data_report.html",
-    title: str = "Original vs Synthetic Data Report",
+    title: str = "Synthetic data report",
     min_unique_numeric: int = 8,
 ) -> str:
     """
-    Builds a self-contained HTML report (all images inlined as base64, no external
-    files needed) covering:
+    Builds a self-contained HTML page (images inlined, a few lines of JavaScript for sorting and
+    filtering, no external file) with:
 
-      1. Univariate distributions for every shared variable (or `columns` if given),
-         original vs synthetic overlaid — KDE for numeric, grouped bars for categorical.
-      2. Correlation evaluation: original / synthetic / |difference| correlation
-         heatmaps over all shared numeric variables.
-      3. Drill-down plots for each pair of numeric variables whose real-vs-synthetic
-         correlation DISCREPANCY, diff = |corr_real(x,y) - corr_synth(x,y)| (signed
-         difference, so a sign flip — e.g. 0.6 in real vs -0.6 in synthetic —
-         correctly counts as a huge discrepancy rather than cancelling out),
-         matches `threshold_mode`:
-           - threshold_mode="above" (the default): pairs with diff >= corr_threshold
-             — i.e. the relationship was NOT well preserved by the synthetic data.
-             This is normally what you want: it flags the pairs most worth checking.
-           - threshold_mode="below": pairs with diff < corr_threshold, i.e. the
-             relationship WAS well preserved (rarely useful, but available).
-         Capped at `max_pairs_plotted` pairs, worst discrepancy first, to keep the
-         report a reasonable size — increase if you want more.
-         Each drill-down is a binned bivariate heatmap (mostlyai-qa style): both
-         variables are quantile-binned into `n_bins` bins (edges from the original
-         data, shared by both panels), and the joint proportion table is shown as
-         a grey (original) vs. green (synthetic) heatmap on the same color scale,
-         with a headline "% overlap" (histogram intersection of the two joint
-         tables — 100% would mean identical joint distributions).
+      1. A summary: sizes, the median distance between the real and the synthetic distributions,
+         and how well the correlations are preserved.
+      2. A table of every variable, with one distance per variable: the Wasserstein distance on
+         the real standard-deviation scale for numeric variables, the Jensen-Shannon divergence
+         of the category shares for the others (0 = identical). Click a header to sort.
+      3. One card per variable: histogram and cumulative curve (numeric) or dot plot of the
+         category shares (others), real vs synthetic. Search, filter by type, or sort by distance.
+      4. The correlation matrices (real, synthetic, absolute difference) over the numeric variables
+         and the pairs whose correlation differs the most.
+      5. A scatter plot of each pair whose discrepancy |corr_real - corr_synth| matches
+         `threshold_mode` ("above" = relationship NOT preserved, "below" = preserved), worst first,
+         at most `max_pairs_plotted`.
 
-    `min_unique_numeric`: a column needs at least this many distinct non-null
-    values (in both df_real and df_synth) to be treated as numeric rather than
-    categorical everywhere in this report — filters out small-integer-coded
-    categorical variables common in processed datasets (e.g. sex, diagnosis
-    codes stored as 0/1/2).
+    `min_unique_numeric`: a column needs at least this many distinct non-null values (in both
+    frames) to be treated as numeric; small-integer codes (sex, arm, ...) are treated as categories.
 
-    Parameters mirror `plot_univariate_comparison` where applicable.
-
+    Any failure stops the function: no variable or section is skipped silently.
     Returns the output_path written.
     """
-    colors = colors or {"original": "#4C4C4C", "synthetic": "#3366CC"}
+    colors = colors or {"original": REAL_COLOR, "synthetic": SYNTH_COLOR}
     if threshold_mode not in ("below", "above"):
         raise ValueError("threshold_mode must be 'below' or 'above'")
 
@@ -779,152 +848,225 @@ def generate_html_report(
     else:
         missing = [c for c in columns if c not in df_real.columns or c not in df_synth.columns]
         if missing:
-            warnings.warn(f"Dropping columns not present in both frames: {missing}")
-        columns = [c for c in columns if c in df_real.columns and c in df_synth.columns]
+            raise ValueError(f"Columns not present in both frames: {missing}")
+    if not columns:
+        raise ValueError("No variable shared by the real and the synthetic data.")
 
-    # ---- 1. Univariate section ----
-    univariate_cards = []
-    for col in columns:
-        try:
-            img_b64 = _univariate_panel_base64(
-                col, df_real[col], df_synth[col], colors, fill_alpha, max_categories, font_family,
-                min_unique_numeric=min_unique_numeric,
-            )
-            caption = _variable_summary(df_real[col], df_synth[col], min_unique_numeric=min_unique_numeric)
-        except Exception as exc:  # keep one bad column from killing the whole report
-            warnings.warn(f"Skipping '{col}' in univariate section: {exc}")
-            continue
-        univariate_cards.append(
-            f'<div class="card"><img src="data:image/png;base64,{img_b64}" alt="{col}">'
-            f'<div class="caption">{caption}</div></div>'
+    # ---- per-variable distance + figure
+    infos = [_describe_variable(c, df_real[c], df_synth[c], min_unique_numeric) for c in columns]
+    max_by_kind = {
+        k: max([i["distance"] for i in infos if i["kind"] == k and not np.isnan(i["distance"])] or [0.0])
+        for k in ("numeric", "categorical")
+    }
+    for i in infos:
+        top = max_by_kind[i["kind"]]
+        i["rel"] = 0.0 if (np.isnan(i["distance"]) or top == 0) else i["distance"] / top
+
+    card_html = []
+    for i in infos:
+        img = _distribution_figure(i["col"], df_real[i["col"]], df_synth[i["col"]], i["kind"], colors,
+                                   hist_bins, max_categories, font_family)
+        name = html.escape(i["col"])
+        dist = "n/a" if np.isnan(i["distance"]) else f"{i['distance']:.3f}"
+        card_html.append(
+            f'<div class="card" id="v-{name}" data-kind="{i["kind"]}" data-name="{name.lower()}" data-rel="{i["rel"]:.4f}">'
+            f'<h3>{name} <span class="tag">{i["kind"]}</span></h3>'
+            f'<img src="data:image/png;base64,{img}" alt="{name}">'
+            f'<div class="cap">distance {dist} &middot; real {html.escape(i["real"])} &middot; '
+            f'synthetic {html.escape(i["synth"])}</div></div>'
         )
 
-    # ---- 2. Correlation evaluation section ----
-    corr_section_html = ""
-    pairs_section_html = ""
-    try:
-        corr_real, corr_synth, corr_vars = compute_correlation_matrices(
-            df_real, df_synth, variables=columns, exclude=exclude, method=corr_method,
-            min_unique_numeric=min_unique_numeric,
+    table_rows = []
+    for i in sorted(infos, key=lambda d: -d["rel"]):
+        name = html.escape(i["col"])
+        dist = "n/a" if np.isnan(i["distance"]) else f"{i['distance']:.3f}"
+        metric = "Wasserstein (SD units)" if i["kind"] == "numeric" else "Jensen-Shannon"
+        table_rows.append(
+            f'<tr data-kind="{i["kind"]}" data-name="{name.lower()}">'
+            f'<td data-v="{name.lower()}"><a href="#v-{name}">{name}</a></td>'
+            f'<td data-v="{i["kind"]}"><span class="tag">{i["kind"]}</span></td>'
+            f'<td class="num" data-v="{i["rel"]:.4f}"><span class="bar" style="width:{i["rel"] * 90:.0f}px"></span>{dist}</td>'
+            f'<td data-v="{metric}">{metric}</td>'
+            f'<td data-v="{html.escape(i["real"])}">{html.escape(i["real"])}</td>'
+            f'<td data-v="{html.escape(i["synth"])}">{html.escape(i["synth"])}</td></tr>'
         )
-        heatmap_b64 = _plot_corr_heatmap_base64(corr_real, corr_synth, colors)
-        corr_section_html = (
-            f'<h2>Correlation evaluation ({corr_method}, {len(corr_vars)} numeric variables)</h2>'
-            f'<div class="card wide"><img src="data:image/png;base64,{heatmap_b64}" '
-            f'alt="correlation heatmaps"></div>'
-        )
 
-        # Rank pairs by discrepancy between real and synthetic correlation, so if we
-        # have to truncate we keep the worst-preserved relationships first.
-        pairs = []
-        for i, vx in enumerate(corr_vars):
-            for vy in corr_vars[i + 1:]:
-                r = corr_real.loc[vx, vy]
-                s = corr_synth.loc[vx, vy]
-                if pd.isna(r) or pd.isna(s):
-                    continue
-                diff = abs(r - s)  # signed diff, so a sign flip counts as a big discrepancy
-                qualifies = (diff >= corr_threshold) if threshold_mode == "above" else (diff < corr_threshold)
-                if qualifies:
-                    pairs.append((diff, vx, vy, r, s))
+    # ---- correlations
+    corr_real, corr_synth, corr_vars = compute_correlation_matrices(
+        df_real, df_synth, variables=columns, exclude=exclude, method=corr_method,
+        min_unique_numeric=min_unique_numeric,
+    )
+    diff_matrix = (corr_real - corr_synth).abs()
+    corr_img = _correlation_figure(corr_real, corr_synth, diff_cap=0.5, font_family=font_family)
 
-        # worst discrepancy first when flagging poorly-preserved pairs; otherwise
-        # closest-to-threshold first (most informative among the "well preserved" set)
-        if threshold_mode == "above":
-            pairs.sort(key=lambda t: t[0], reverse=True)
-        else:
-            pairs.sort(key=lambda t: t[0])
-        n_qualifying = len(pairs)
-        pairs = pairs[:max_pairs_plotted]
-
-        pair_cards = []
-        for _, vx, vy, r, s in pairs:
-            result = _pairwise_binheatmap_base64(df_real, df_synth, vx, vy, n_bins=n_bins)
-            if result is None:
+    pairs = []
+    for a, vx in enumerate(corr_vars):
+        for vy in corr_vars[a + 1:]:
+            r, s = corr_real.loc[vx, vy], corr_synth.loc[vx, vy]
+            if pd.isna(r) or pd.isna(s):
                 continue
-            img_b64, overlap = result
-            pair_cards.append(
-                f'<div class="card wide"><img src="data:image/png;base64,{img_b64}" '
-                f'alt="{vx} vs {vy}">'
-                f'<div class="caption">{vx} vs {vy} — corr original: {r:.2f} | synthetic: {s:.2f} '
-                f'| |diff|: {abs(r - s):.2f} | joint-distribution overlap: {overlap:.1%}</div></div>'
-            )
+            pairs.append((abs(r - s), vx, vy, r, s))
+    if threshold_mode == "above":
+        qualifying = sorted([p for p in pairs if p[0] >= corr_threshold], key=lambda t: -t[0])
+    else:
+        qualifying = sorted([p for p in pairs if p[0] < corr_threshold], key=lambda t: t[0])
+    shown = qualifying[:max_pairs_plotted]
 
-        rel = "at/above" if threshold_mode == "above" else "below"
-        label = "poorly preserved" if threshold_mode == "above" else "well preserved"
-        note = ""
-        if n_qualifying > max_pairs_plotted:
-            note = (
-                f'<p class="note">{n_qualifying} pairs matched (|corr diff| {rel} {corr_threshold}); '
-                f'showing the {max_pairs_plotted} worst. Raise max_pairs_plotted to see more.</p>'
-            )
-        pairs_section_html = (
-            f'<h2>Pairs {label}: |corr_real − corr_synth| {rel} {corr_threshold} ({n_qualifying} found)</h2>'
-            + note
-            + '<div class="grid">' + "".join(pair_cards) + "</div>"
-        )
-    except ValueError as exc:
-        corr_section_html = f'<h2>Correlation evaluation</h2><p class="note">{exc}</p>'
+    worst_rows = "".join(
+        f"<tr><td>{html.escape(vx)}</td><td>{html.escape(vy)}</td><td class='num'>{r:.2f}</td>"
+        f"<td class='num'>{s:.2f}</td><td class='num'>{d:.2f}</td></tr>"
+        for d, vx, vy, r, s in sorted(pairs, key=lambda t: -t[0])[:10]
+    )
+    pair_cards = "".join(
+        f'<div class="card wide"><h3>{html.escape(vx)} &times; {html.escape(vy)}</h3>'
+        f'<img src="data:image/png;base64,'
+        f'{_pair_figure(df_real, df_synth, vx, vy, r, s, colors, scatter_points, font_family)}" alt="{html.escape(vx)} vs {html.escape(vy)}">'
+        f'<div class="cap">real r = {r:.2f} &middot; synthetic r = {s:.2f} &middot; |difference| = {d:.2f}</div></div>'
+        for d, vx, vy, r, s in shown
+    )
 
-    html = f"""<!DOCTYPE html>
+    rel = "at or above" if threshold_mode == "above" else "below"
+    label = "not preserved" if threshold_mode == "above" else "preserved"
+    note = ""
+    if len(qualifying) > max_pairs_plotted:
+        note = (f'<p class="note">{len(qualifying)} pairs match; the {max_pairs_plotted} '
+                f'{"worst" if threshold_mode == "above" else "closest to the threshold"} are shown.</p>')
+
+    # ---- summary numbers
+    def _median(kind: str) -> str:
+        vals = [i["distance"] for i in infos if i["kind"] == kind and not np.isnan(i["distance"])]
+        return f"{np.median(vals):.3f}" if vals else "n/a"
+
+    upper = np.triu_indices(len(corr_vars), k=1)
+    mean_diff = float(np.nanmean(diff_matrix.values[upper]))
+    n_num = sum(i["kind"] == "numeric" for i in infos)
+    kpis = [
+        (f"{len(df_real):,}", "real patients"),
+        (f"{len(df_synth):,}", "synthetic patients"),
+        (f"{len(infos)}", f"variables ({n_num} numeric, {len(infos) - n_num} categorical)"),
+        (_median("numeric"), "median distance, numeric"),
+        (_median("categorical"), "median distance, categorical"),
+        (f"{mean_diff:.3f}", f"mean |correlation difference| ({corr_method})"),
+        (f"{sum(p[0] >= corr_threshold for p in pairs)} / {len(pairs)}", f"pairs with |difference| ≥ {corr_threshold:g}"),
+    ]
+    kpi_html = "".join(f'<div class="kpi"><div class="v">{v}</div><div class="l">{l}</div></div>' for v, l in kpis)
+
+    page = f"""<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>{title}</title>
-<style>
-  body {{ font-family: {font_family}, sans-serif; margin: 2rem; color: #222; background: #fafafa; }}
-  h1 {{ margin-bottom: 0.2rem; }}
-  h2 {{ margin-top: 2.5rem; border-bottom: 1px solid #ddd; padding-bottom: 0.3rem; }}
-  .meta {{ color: #666; font-size: 0.9rem; margin-bottom: 1.5rem; }}
-  .legend {{ display: flex; gap: 1.5rem; align-items: center; margin-bottom: 1rem; font-size: 0.9rem; }}
-  .swatch {{ display: inline-block; width: 12px; height: 12px; border-radius: 2px; margin-right: 6px; vertical-align: middle; }}
-  .grid {{ display: flex; flex-wrap: wrap; gap: 1rem; }}
-  .card {{ background: white; border: 1px solid #e2e2e2; border-radius: 8px; padding: 0.6rem; box-shadow: 0 1px 2px rgba(0,0,0,0.04); }}
-  .card img {{ display: block; max-width: 100%; height: auto; }}
-  .card.wide {{ flex-basis: 100%; }}
-  .caption {{ font-size: 0.78rem; color: #444; margin-top: 0.4rem; text-align: center; }}
-  .note {{ color: #a15c00; font-size: 0.9rem; }}
-</style>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{html.escape(title)}</title>
+<style>{_CSS}</style>
 </head>
 <body>
-  <h1>{title}</h1>
-  <p class="meta">Original: {len(df_real):,} rows &middot; Synthetic: {len(df_synth):,} rows &middot;
-     {len(columns)} shared variable(s) evaluated</p>
+<aside>
+  <div class="brand">{html.escape(title)}</div>
+  <nav>
+    <a href="#summary">Summary</a>
+    <a href="#variables">Variables</a>
+    <a href="#distributions">Distributions</a>
+    <a href="#correlations">Correlations</a>
+    <a href="#pairs">Pairs</a>
+  </nav>
   <div class="legend">
-    <span><span class="swatch" style="background:{colors['original']}"></span>Original</span>
-    <span><span class="swatch" style="background:{colors['synthetic']}"></span>Synthetic</span>
+    <div><span class="dot" style="background:{colors['original']}"></span>Real</div>
+    <div><span class="dia" style="background:{colors['synthetic']}"></span>Synthetic</div>
   </div>
+</aside>
+<main>
+  <section id="summary">
+    <h1>{html.escape(title)}</h1>
+    <p class="sub">Does the synthetic table look like the real one? Distance 0 means identical distributions.</p>
+    <div class="kpis">{kpi_html}</div>
+  </section>
 
-  <h2>Univariate distributions</h2>
-  <div class="grid">
-    {''.join(univariate_cards)}
-  </div>
+  <section id="variables">
+    <h2>Variables, ranked by distance</h2>
+    <p class="note">The two distances are not on the same scale, so each bar is relative to the largest distance of its own metric.</p>
+    <table id="vartable">
+      <thead><tr><th>Variable</th><th>Type</th><th>Distance</th><th>Metric</th><th>Real</th><th>Synthetic</th></tr></thead>
+      <tbody>{''.join(table_rows)}</tbody>
+    </table>
+  </section>
 
-  {corr_section_html}
+  <section id="distributions">
+    <h2>Distributions</h2>
+    <div class="controls">
+      <input id="q" type="search" placeholder="Search a variable">
+      <button class="on" data-kind="all">All</button>
+      <button data-kind="numeric">Numeric</button>
+      <button data-kind="categorical">Categorical</button>
+      <button id="bydist" type="button">Sort by distance</button>
+    </div>
+    <div class="grid" id="cards">{''.join(card_html)}</div>
+  </section>
 
-  {pairs_section_html}
+  <section id="correlations">
+    <h2>Correlations ({corr_method}, {len(corr_vars)} numeric variables)</h2>
+    <div class="card wide"><img src="data:image/png;base64,{corr_img}" alt="correlation matrices"></div>
+    <h3>Ten pairs with the largest difference</h3>
+    <table>
+      <thead><tr><th>Variable</th><th>Variable</th><th>Real</th><th>Synthetic</th><th>|Difference|</th></tr></thead>
+      <tbody>{worst_rows}</tbody>
+    </table>
+  </section>
+
+  <section id="pairs">
+    <h2>Pairs {label}: |difference| {rel} {corr_threshold:g} ({len(qualifying)} found)</h2>
+    {note}
+    <div class="grid">{pair_cards}</div>
+  </section>
+</main>
+<script>{_JS}</script>
 </body>
 </html>
 """
-
     with open(output_path, "w", encoding="utf-8") as f:
-        f.write(html)
+        f.write(page)
 
-    print(f"[generate_html_report] wrote {output_path} "
-          f"({len(univariate_cards)} univariate panel(s))")
+    print(f"[generate_html_report] wrote {output_path} ({len(infos)} variables, {len(shown)} pair plot(s))")
     return output_path
 
 
-if __name__ == "__main__":
-    exp = 'lou'
-    trn = pd.read_csv(f"data/BP_processed_{exp}.csv")
-    trn = trn[1:].astype(np.float64)  # drop first row with type info
-    syn = pd.read_csv(f"exp_{exp}/diffusion/synthetic_data_full.csv")
+def main() -> None:
+    """Command line: real processed dataset + synthetic table -> HTML report."""
+    import argparse
+
+    p = argparse.ArgumentParser(description="HTML report: distributions and correlations, real vs synthetic.")
+    p.add_argument("--real", required=True, help="processed dataset of the run (row 0 = column types)")
+    p.add_argument("--synthetic", required=True, help="synthetic table (plain CSV, same column names)")
+    p.add_argument("--output", required=True, help="HTML file to write")
+    p.add_argument("--patient_id_name", required=True,
+                   help="patient-id column of the real dataset (the synthetic table has none)")
+    p.add_argument("--corr_threshold", type=float, required=True,
+                   help="pairs whose correlation differs by at least this (see --threshold_mode) get a scatter plot")
+    p.add_argument("--threshold_mode", choices=["above", "below"], required=True)
+    p.add_argument("--corr_method", choices=["pearson", "spearman", "kendall"], required=True)
+    p.add_argument("--max_pairs", type=int, required=True, help="most pair plots drawn")
+    args = p.parse_args()
+
+    real = pd.read_csv(args.real, low_memory=False)
+    real = real.iloc[1:].astype(np.float64)       # drop the type row; every column must be numeric
+    syn = pd.read_csv(args.synthetic, low_memory=False)
+
+    if args.patient_id_name not in real.columns:
+        raise ValueError(f"{args.real}: no column named '{args.patient_id_name}' (--patient_id_name)")
+    missing = [c for c in real.columns if c != args.patient_id_name and c not in syn.columns]
+    if missing:
+        raise ValueError(f"{args.synthetic} is missing columns of the real dataset: {missing}")
 
     generate_html_report(
-        df_real=trn,
+        df_real=real,
         df_synth=syn,
-        corr_threshold=0.2,       # flag pairs whose real/synth correlation differs by >= 0.2
-        threshold_mode="above",
-        output_path=f"exp_{exp}/synthetic_data_report_1.5.html",
+        exclude=[args.patient_id_name],
+        corr_threshold=args.corr_threshold,
+        threshold_mode=args.threshold_mode,
+        corr_method=args.corr_method,
+        max_pairs_plotted=args.max_pairs,
+        output_path=args.output,
     )
+
+
+if __name__ == "__main__":
+    main()

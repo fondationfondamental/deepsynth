@@ -278,6 +278,17 @@ with every failure stopping the run loudly instead of producing a silently wrong
   27 numeric variables and 17 pair plots, 9 seconds, nothing skipped; the page was opened in a headless browser (layout,
   table, cards, matrices, scatter plots), its HTML is well formed and its JavaScript parses; the dry run shows 19 stages
   and 15 scripts, all arguments found. Not run: the stage inside a full pipeline run.
+- **Global scores (new module `scripts/analysis/global_scores.py`, six new `report` keys):** accuracy (1 minus the total
+  variation distance of binned distributions: single variables, all pairs, 2,000 sampled triples), similarity
+  (cross-validated discriminator AUC, MMD and Fréchet distance, reusing `fidelity_eval.py`) and distances (identical rows,
+  closest-record distance, nearest-neighbour ratio, synthetic to real against real to other real). Each accuracy and
+  similarity score is computed three times: synthetic vs real, synthetic vs real on half samples, and real vs real on
+  half samples (the fair pair to compare). There is no holdout of patients, so the real data is the reference
+  (`SCIENCE_NOTES.md`, note 1).
+- **Verified scores:** a copy of the real data gives 100 % accuracy, 100 % identical rows and distance 0; shuffling each
+  column independently keeps the single-variable accuracy at 100 % and lowers the pair and triple accuracy; real vs real
+  half samples gives an AUC of 0.502. On your run the report takes 30 seconds. The discriminator AUC of the synthetic
+  table is 1.000, explained by the discrete values of the real continuous columns (`SCIENCE_NOTES.md`, note 2).
 - **Not changed:** the cosmetic settings (colors, fonts, bin counts, the 8-value rule for "numeric") stay in the code.
 
 ---
@@ -310,11 +321,11 @@ with every failure stopping the run loudly instead of producing a silently wrong
 ## 5. Open items
 - **Random seeds**: added and tested (section 2.16). GPU results may differ across hardware or torch versions even with
   a seed; the `--decode_seed` path of the diffusion search has not been run.
-- **Science questions to settle** (not changed): how ordinal outputs are turned into numbers for the fusion target; class
-  codes of nominal columns treated as numbers; 1 vs 3 runs per candidate in the VAE search; how the conditioning columns
-  were chosen; the categorical search running without conditioning heads; the evaluation drawing its own random 20 % after
-  training; the fusion's 32 tokens for 101 features; why 30000 steps / 3000 timesteps and why the diffusion grid was
-  reduced; the diffusion trains on 80 % of the patients (10 % / 10 % held out and never used).
+- **Science questions to settle** (none changed in the code): all in `SCIENCE_NOTES.md`, one numbered note each (no
+  holdout of patients, the diffusion model's unused 20 %, the fusion target and how categories and ordinals become
+  numbers, the 32 tokens, runs per candidate, the search without conditioning heads, the converged-run rule, the choice of
+  conditioning columns, steps and timesteps, the search recipe, the sampling temperatures, synthetic values off the real
+  value grid).
 - **A full real run** of all stages with the final code.
 - **Not covered by the "nothing typed" rule on purpose**: see `START_HERE.md`. The diffusion scripts still hold a few
   unused or numerical constants (for example an unused `ema_every`, `cuda:1` defaults of `train()` / `sample()`).

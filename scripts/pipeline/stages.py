@@ -331,6 +331,12 @@ def build_stages(cfg: Config, exp_dir: str | Path) -> list[Stage]:
             "--corr_threshold", cfg.report.corr_threshold,
             "--threshold_mode", cfg.report.threshold_mode,
             "--corr_method", cfg.report.corr_method,
-            "--max_pairs", cfg.report.max_pairs]),
+            "--max_pairs", cfg.report.max_pairs,
+            "--accuracy_bins", cfg.report.accuracy_bins,
+            "--accuracy_max_pairs", cfg.report.accuracy_max_pairs,
+            "--accuracy_max_triples", cfg.report.accuracy_max_triples,
+            "--discriminator_folds", cfg.report.discriminator_folds,
+            "--match_decimals", cfg.report.match_decimals,
+            "--seed", cfg.report.seed]),
     ]
     return [Stage(s.name, s.purpose, s.script, [str(a) for a in s.args]) for s in stages]

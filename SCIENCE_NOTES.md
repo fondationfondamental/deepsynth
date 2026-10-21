@@ -1,0 +1,166 @@
+# Scientific notes
+
+Open questions about the method, not code bugs: each one changes how the results can be read or defended in the
+article. Nothing here has been decided or changed in the code unless it says so. For each note: the question, what the
+code does now, and what has to be decided.
+
+Contents
+- Study design: 1 holdout of patients, 2 the diffusion model's unused 20 %
+- Fusion: 3 the correlation target, 4 how categories and ordinals become numbers, 5 tokens
+- VAE search and training: 6 runs per candidate, 7 search without conditioning heads, 8 the converged-run rule,
+  9 conditioning columns
+- Diffusion: 10 steps and timesteps, 11 search recipe, 12 sampling temperatures
+- Evaluation: 13 synthetic values off the real value grid
+
+---
+
+## Study design
+
+### 1. There is no holdout of patients
+**Question.** Should some patients be kept out of every training, so that privacy and accuracy can be tested the
+standard way?
+
+**Now.** Every model (both VAEs, the fusion, the diffusion model) trains on all patients of the input file.
+
+**Why it matters, with an example.** The input has 2,311 patients. Suppose a synthetic row is very close to real patient
+number 17. Either the generator memorised patient 17 (a privacy problem), or patients like 17 are simply common. With a
+holdout, say 460 patients never used in training, the two cases can be told apart: if synthetic rows are as close to the
+460 unseen patients as to the 1,851 training patients, nothing was copied; if they are much closer to the training
+patients, something was. Without a holdout only a weaker comparison is possible.
+
+**What the code does instead.** The report (`diffusion/report.html`, section "Global scores") compares the synthetic data
+with two random halves of the real data, and the distance of a synthetic row to its closest real row with the distance
+of a real row to its closest *other* real row. This shows whether synthetic rows are suspiciously close to real ones. It
+is not a proof of privacy, because every real patient was seen in training. `scripts/eval/privacy_eval_v2.py` (not a
+pipeline stage) also draws its own random 20 % of the real data after training and calls it a holdout; it is not one for
+the same reason.
+
+**A holdout would give:** the standard privacy measures (distance to the closest training record against the distance to
+the closest unseen record, the share of synthetic rows closer to training than to unseen patients, membership
+inference), and a reference for the accuracy scores (what a same-size sample of unseen patients would score).
+
+**Cost.** The models train on fewer patients (for example 80 %), which changes every result of the article. A possible
+way: cut the holdout once in the first stage, from the config (a share of patients and a seed); every later stage trains
+without it.
+
+**Decide:** keep training on everyone and make no privacy claim, or cut a holdout.
+
+### 2. The diffusion model sets aside 20 % of the latents and never uses them
+**Now.** The diffusion model trains on 80 % of the latent vectors; 10 % validation and 10 % test are kept aside
+(`diffusion.val_fraction`, `diffusion.test_fraction`) and never used for anything.
+
+**Why it matters.** They are not unseen patients (the VAEs and the fusion saw them), so they are not a holdout (note 1),
+and the model trains on less data than it could.
+
+**Decide:** use them (for example as a real validation of the training), set both shares to 0 and train on everything,
+or keep as is.
+
+---
+
+## Fusion
+
+### 3. What the fusion is trained to preserve
+**Now.** The fusion is trained so that the correlations between the 101 categorical/ordinal columns and the 20
+continuous columns, measured on the decoded data, match the real ones. The original code only covered 9 columns (the
+ordinal ones), which looked like an oversight; the code now covers all 101. This changes the results compared with the
+original code.
+
+**Decide:** is "all 101 columns" the intended target, or only the ordinal ones as before?
+
+### 4. How categories and ordinals are turned into numbers for that correlation
+**Now.** A categorical column becomes the expected class index (softmax probabilities times the class number
+0, 1, 2, ...); an ordinal column becomes the sum of its sigmoid outputs.
+
+**Why it matters.** For a nominal column such as the treatment arm (0, 1, 2) the class number has no order, so a
+correlation with it is not meaningful unless the codes happen to be ordered. For ordinal columns the choice of "sum of
+sigmoids" is the original authors' and has not been checked.
+
+**Decide:** keep, use only the ordinal columns for the correlation, or encode nominal columns differently (for example
+one indicator per class).
+
+### 5. Thirty-two tokens for 101 features
+**Now.** The fusion uses at most 32 tokens per side (`fusion.max_tokens`): with 101 categorical/ordinal features,
+several features share one token.
+
+**Decide:** is this sharing acceptable, or should each feature have its own token (more memory)?
+
+---
+
+## VAE search and training
+
+### 6. One run per candidate in the search, three in the final training
+**Now.** Each candidate of the VAE search is trained once (`search_runs: 1`); the final step trains three runs (three
+seeds) and keeps the best.
+
+**Why it matters.** With one run, the winner of the search can be the luckiest seed and not the best setting.
+
+**Decide:** more runs per candidate (cost: time), or keep and say so.
+
+### 7. The categorical search runs without the conditioning heads
+**Now.** The auxiliary heads that guess sex and arm (weight `conditioning.aux_weight`) are used by the final categorical
+VAE training only, not by its search. The search tunes a slightly different model from the one finally trained.
+
+**Decide:** add the heads to the search, or keep and say so.
+
+### 8. The rule that decides whether a VAE run "converged"
+**Now.** A run counts only if its final beta is above `beta_valid_min` and below `beta_max` (both in the config). The
+original code used a typed 0.49 instead of `beta_max` (0.5), so a run ending between 0.49 and 0.5 is accepted now and
+was not before. The best run among the accepted ones is the one every later stage uses.
+
+**Decide:** is the new bound the right one, and is the beta controller a valid way to select runs?
+
+### 9. How the conditioning columns were chosen
+**Now.** The diffusion model is conditioned on `sex` and `arm`, and the categorical VAE has auxiliary heads for the same
+columns. The reason for this choice is not recorded in the repository.
+
+**Decide:** who chose them and why; write it in the article.
+
+---
+
+## Diffusion
+
+### 10. Why 30,000 steps and 3,000 timesteps
+**Now.** The diffusion search tries 30,000 training steps and 3,000 noise timesteps (one value each in the config), and
+learning rates 5e-5 and 1e-4 with a linear and a cosine schedule. An earlier, larger grid was reduced in May 2026 for a
+reason that is not recorded. For comparison, the search space of the TabDDPM tuning script in the repository is
+steps {5000, 20000, 30000}, timesteps {100, 1000}, learning rate 1e-5 to 3e-3; 3,000 timesteps is not in it.
+
+**Decide:** a justification for these values (a reference, or a search that supports them).
+
+### 11. The search now trains like the final run
+**Now.** In the original code the diffusion search trained with a different recipe than the final run (`eps`
+prediction, no min-SNR weighting, conditioning dropout 0.1, guidance 1.0, scored on latent statistics only). The search
+now uses the final run's recipe (`x0` prediction, min-SNR on, dropout 0.15, guidance 1.5) and scores candidates on the
+decoded synthetic data. Searches made with the old code cannot be compared with new ones.
+
+**Decide:** confirm that this recipe is the one to defend; it is the one the final run always used.
+
+### 12. Sampling temperatures of 1.5
+**Now.** Categorical and ordinal values of the synthetic table are sampled with a temperature of 1.5
+(`decoding.cat_temp`, `decoding.ord_temp`), which flattens the probabilities. The history of the repository shows that
+these temperatures were once searched (a phase 2 over several values between 1.2 and 2.0); the current pipeline skips
+that phase and fixes both at 1.5.
+
+**Why it matters.** A temperature above 1 spreads the sampled categories more than the model's own probabilities, so
+category shares can drift from the real ones (the report's Jensen-Shannon distances show it).
+
+**Decide:** keep 1.5 with a justification, search it again, or use 1.0.
+
+---
+
+## Evaluation
+
+### 13. Synthetic continuous values are not on the real value grid
+**What was seen** (run `2026-10-20_schizo-engin`, report section "Similarity"): a classifier separates real rows from
+synthetic rows with an AUC of 1.000 (0.5 would mean it cannot).
+
+**Why.** The real continuous columns take few distinct values, because they come from measures such as an age in years:
+27 distinct values on average per continuous column (`age`: 38). The synthetic values come from a continuous model and
+take many more: 1,038 distinct values on average (`age`: 2,310), and for `age` none of the synthetic values is a value
+present in the real data. A classifier only has to see that a value is "off the grid".
+
+**What it means.** This is a property of the generated data, not of the score. The accuracy scores (binned
+distributions) are not affected; the discriminator AUC and the MMD are.
+
+**Decide:** snap synthetic continuous values to the real values (for example the nearest real value) before they are
+judged or released, apply the discriminator to binned data, or report the AUC with this explanation.

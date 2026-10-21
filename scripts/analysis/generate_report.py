@@ -16,7 +16,9 @@ Command line (this is what the pipeline stage `report_synthetic` runs):
         --synthetic <run folder>/diffusion/synthetic_data_full.csv \
         --output <run folder>/diffusion/report.html \
         --patient_id_name <name of the patient id column> \
-        --corr_threshold 0.2 --threshold_mode above --corr_method pearson --max_pairs 40
+        --corr_threshold 0.2 --threshold_mode above --corr_method pearson --max_pairs 40 \
+        --accuracy_bins 10 --accuracy_max_pairs 10000 --accuracy_max_triples 2000 \
+        --discriminator_folds 5 --match_decimals 3 --seed 42
 Any failure stops the script: no column or section is skipped silently.
 
 Usage (single figure, unchanged from before):
@@ -64,6 +66,8 @@ from matplotlib.colors import LinearSegmentedColormap
 from sklearn.preprocessing import StandardScaler
 from sklearn.decomposition import PCA
 from scipy.optimize import linear_sum_assignment
+
+from scripts.analysis.global_scores import compute_global_scores
 
 
 def _is_numeric_column(series: pd.Series, coercion_threshold: float = 0.98, min_unique: int = 8) -> bool:
@@ -739,6 +743,9 @@ table { border-collapse:collapse; width:100%; background:var(--card); border:1px
 th, td { text-align:left; padding:.5rem .75rem; border-bottom:1px solid var(--line); }
 th { background:var(--bg); color:var(--muted); font-weight:600; cursor:pointer; user-select:none; white-space:nowrap; }
 td.num { font-variant-numeric: tabular-nums; }
+.hint { color:var(--muted); font-size:.78rem; font-weight:400; margin-top:.1rem; }
+table.scores { margin-bottom:1.2rem; }
+h3 { font-size:1rem; margin:1.4rem 0 .5rem; }
 .bar { display:inline-block; height:8px; border-radius:4px; background:var(--synth); vertical-align:middle; margin-right:.5rem; }
 .tag { font-size:.75rem; padding:.1rem .45rem; border-radius:10px; background:var(--bg); color:var(--muted); }
 .grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(330px, 1fr)); gap:1rem; }
@@ -797,6 +804,72 @@ _JS = """
 """
 
 
+def _pct(x: float) -> str:
+    return f"{100 * x:.1f}%"
+
+
+def _scores_section_html(scores: dict, n_bins: int) -> str:
+    """The 'Global scores' section: accuracy, similarity and distances, each next to its reference."""
+    full, half_s, half_r = scores["full"], scores["half_synth"], scores["half_real"]
+    dist, n = scores["distances"], scores["sizes"]
+
+    def avg(s: dict) -> float:
+        return (s["univariate"] + s["bivariate"] + s["trivariate"]) / 3
+
+    def row3(label: str, hint: str, a: str, b: str, c: str) -> str:
+        return (f"<tr><td>{label}<div class='hint'>{hint}</div></td><td class='num'>{a}</td>"
+                f"<td class='num'>{b}</td><td class='num'>{c}</td></tr>")
+
+    head3 = ("<thead><tr><th>Score</th><th>Synthetic vs real</th><th>Synthetic vs real, half samples</th>"
+             "<th>Real vs real, half samples</th></tr></thead>")
+    acc_rows = "".join([
+        row3("Univariate", "each variable on its own", *(_pct(s["univariate"]) for s in (full, half_s, half_r))),
+        row3("Bivariate", f"{n['pairs']:,} pairs of variables", *(_pct(s["bivariate"]) for s in (full, half_s, half_r))),
+        row3("Trivariate", f"{n['triples']:,} random triples of variables",
+             *(_pct(s["trivariate"]) for s in (full, half_s, half_r))),
+        row3("<b>Average</b>", "of the three", *(f"<b>{_pct(avg(s))}</b>" for s in (full, half_s, half_r))),
+    ])
+    sim_rows = "".join([
+        row3("Discriminator AUC", "0.5 = a classifier cannot tell the two tables apart, 1 = it always can; "
+             "well below 0.5 = rows copied",
+             *(f"{s['discriminator_auc']:.3f}" for s in (full, half_s, half_r))),
+        row3("MMD", "0 = same distribution (RBF kernel, numeric encoding)", *(f"{s['mmd']:.4f}" for s in (full, half_s, half_r))),
+        row3("Fréchet distance", "0 = same distribution (on a PCA of the encoded rows)",
+             *(f"{s['frechet']:.2f}" for s in (full, half_s, half_r))),
+    ])
+    dist_rows = "".join([
+        f"<tr><td>Identical rows<div class='hint'>share of rows that match another table's row exactly</div></td>"
+        f"<td class='num'>{_pct(dist['identical_synth'])}</td><td class='num'>{_pct(dist['identical_real'])}</td></tr>",
+        f"<tr><td>Distance to the closest record, median<div class='hint'>DCR, on the numeric encoding</div></td>"
+        f"<td class='num'>{dist['dcr_median_synth']:.3f}</td><td class='num'>{dist['dcr_median_real']:.3f}</td></tr>",
+        f"<tr><td>Distance to the closest record, 5th percentile<div class='hint'>the closest records</div></td>"
+        f"<td class='num'>{dist['dcr_p5_synth']:.3f}</td><td class='num'>{dist['dcr_p5_real']:.3f}</td></tr>",
+        f"<tr><td>Nearest-neighbour distance ratio, median<div class='hint'>closest / second closest; low = near one record</div></td>"
+        f"<td class='num'>{dist['nndr_median_synth']:.3f}</td><td class='num'>{dist['nndr_median_real']:.3f}</td></tr>",
+    ])
+    return f"""
+  <section id="scores">
+    <h2>Global scores</h2>
+    <h3>Accuracy: how close the binned distributions are (higher is better, 100% = identical)</h3>
+    <table class="scores">{head3}<tbody>{acc_rows}</tbody></table>
+    <h3>Similarity: can the two tables be told apart?</h3>
+    <table class="scores">{head3}<tbody>{sim_rows}</tbody></table>
+    <h3>Distances: are synthetic rows copies of real rows?</h3>
+    <table class="scores">
+      <thead><tr><th>Score</th><th>Synthetic &rarr; real</th><th>Real &rarr; other real</th></tr></thead>
+      <tbody>{dist_rows}</tbody>
+    </table>
+    <p class="note">Accuracy is 100% minus the total variation distance between binned distributions: numeric variables
+    in {n_bins} quantile bins of the real data, other variables by category; missing values form their own bin.
+    Two samples of the same data never match perfectly, and smaller samples differ more by chance: compare the two
+    half-sample columns ({n['half']:,} rows each) with each other, not with the full-sample column. No patient is held
+    out of the training of the generative models, so the real data itself is the reference. For the distances, the
+    synthetic rows should not be much closer to a real row than real rows are to each other; a much smaller distance, or
+    many identical rows, would mean copying.</p>
+  </section>
+"""
+
+
 def generate_html_report(
     df_real: pd.DataFrame,
     df_synth: pd.DataFrame,
@@ -814,6 +887,7 @@ def generate_html_report(
     output_path: str = "synthetic_data_report.html",
     title: str = "Synthetic data report",
     min_unique_numeric: int = 8,
+    score_settings: dict | None = None,
 ) -> str:
     """
     Builds a self-contained HTML page (images inlined, a few lines of JavaScript for sorting and
@@ -834,6 +908,10 @@ def generate_html_report(
 
     `min_unique_numeric`: a column needs at least this many distinct non-null values (in both
     frames) to be treated as numeric; small-integer codes (sex, arm, ...) are treated as categories.
+
+    `score_settings`: dict with n_bins, max_pairs, max_triples, folds, decimals and seed (see
+    scripts/analysis/global_scores.py). If given, a "Global scores" section is added (accuracy, similarity,
+    distances, each next to a real-vs-real reference); if None, that section is left out.
 
     Any failure stops the function: no variable or section is skipped silently.
     Returns the output_path written.
@@ -861,6 +939,12 @@ def generate_html_report(
     for i in infos:
         top = max_by_kind[i["kind"]]
         i["rel"] = 0.0 if (np.isnan(i["distance"]) or top == 0) else i["distance"] / top
+
+    scores = None
+    if score_settings is not None:
+        scores = compute_global_scores(
+            df_real[columns], df_synth[columns], {i["col"]: i["kind"] for i in infos}, **score_settings
+        )
 
     card_html = []
     for i in infos:
@@ -949,6 +1033,15 @@ def generate_html_report(
         (f"{mean_diff:.3f}", f"mean |correlation difference| ({corr_method})"),
         (f"{sum(p[0] >= corr_threshold for p in pairs)} / {len(pairs)}", f"pairs with |difference| ≥ {corr_threshold:g}"),
     ]
+    scores_html, scores_nav = "", ""
+    if scores is not None:
+        full = scores["full"]
+        kpis = [
+            (_pct((full["univariate"] + full["bivariate"] + full["trivariate"]) / 3), "accuracy, average of 1, 2 and 3 variables"),
+            (f"{full['discriminator_auc']:.3f}", "discriminator AUC (0.5 = indistinguishable)"),
+        ] + kpis
+        scores_html = _scores_section_html(scores, score_settings["n_bins"])
+        scores_nav = '<a href="#scores">Global scores</a>'
     kpi_html = "".join(f'<div class="kpi"><div class="v">{v}</div><div class="l">{l}</div></div>' for v, l in kpis)
 
     page = f"""<!DOCTYPE html>
@@ -964,6 +1057,7 @@ def generate_html_report(
   <div class="brand">{html.escape(title)}</div>
   <nav>
     <a href="#summary">Summary</a>
+    {scores_nav}
     <a href="#variables">Variables</a>
     <a href="#distributions">Distributions</a>
     <a href="#correlations">Correlations</a>
@@ -980,7 +1074,7 @@ def generate_html_report(
     <p class="sub">Does the synthetic table look like the real one? Distance 0 means identical distributions.</p>
     <div class="kpis">{kpi_html}</div>
   </section>
-
+{scores_html}
   <section id="variables">
     <h2>Variables, ranked by distance</h2>
     <p class="note">The two distances are not on the same scale, so each bar is relative to the largest distance of its own metric.</p>
@@ -1044,6 +1138,12 @@ def main() -> None:
     p.add_argument("--threshold_mode", choices=["above", "below"], required=True)
     p.add_argument("--corr_method", choices=["pearson", "spearman", "kendall"], required=True)
     p.add_argument("--max_pairs", type=int, required=True, help="most pair plots drawn")
+    p.add_argument("--accuracy_bins", type=int, required=True, help="quantile bins of a numeric variable (accuracy)")
+    p.add_argument("--accuracy_max_pairs", type=int, required=True, help="most pairs of variables used (accuracy)")
+    p.add_argument("--accuracy_max_triples", type=int, required=True, help="triples of variables sampled (accuracy)")
+    p.add_argument("--discriminator_folds", type=int, required=True, help="cross-validation folds of the discriminator")
+    p.add_argument("--match_decimals", type=int, required=True, help="decimals kept when rows are compared for identity")
+    p.add_argument("--seed", type=int, required=True, help="random seed of the scores (samples, half splits, folds)")
     args = p.parse_args()
 
     real = pd.read_csv(args.real, low_memory=False)
@@ -1065,6 +1165,11 @@ def main() -> None:
         corr_method=args.corr_method,
         max_pairs_plotted=args.max_pairs,
         output_path=args.output,
+        score_settings={
+            "n_bins": args.accuracy_bins, "max_pairs": args.accuracy_max_pairs,
+            "max_triples": args.accuracy_max_triples, "folds": args.discriminator_folds,
+            "decimals": args.match_decimals, "seed": args.seed,
+        },
     )
 
 

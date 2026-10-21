@@ -411,6 +411,13 @@ def _validate(v: _Validator) -> None:
     v.choice("report.threshold_mode", ("above", "below"))
     v.choice("report.corr_method", ("pearson", "spearman", "kendall"))
     v.integer("report.max_pairs", minimum=1)
+    # global scores of the report (accuracy, similarity, distances)
+    v.integer("report.accuracy_bins", minimum=2)
+    v.integer("report.accuracy_max_pairs", minimum=1)
+    v.integer("report.accuracy_max_triples", minimum=1)
+    v.integer("report.discriminator_folds", minimum=2)
+    v.integer("report.match_decimals", minimum=0)
+    v.integer("report.seed", minimum=0)
 
 
 def _leaves(node: dict, prefix: str = "") -> set[str]:

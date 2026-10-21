@@ -224,3 +224,10 @@ report:
   threshold_mode: above       # above = pairs whose correlation is NOT preserved | below = pairs that are preserved
   corr_method: pearson        # pearson | spearman | kendall
   max_pairs: 40               # at most this many pair scatter plots (worst first)
+  # Global scores of the report (accuracy, similarity, distances; each next to a real-vs-real reference)
+  accuracy_bins: 10           # numeric variables are cut into this many quantile bins of the real data
+  accuracy_max_pairs: 10000   # accuracy of pairs of variables: all pairs, or a random sample of this many
+  accuracy_max_triples: 2000  # accuracy of triples of variables: a random sample of this many
+  discriminator_folds: 5      # cross-validation folds of the real-vs-synthetic classifier
+  match_decimals: 3           # rows count as identical when equal after rounding to this many decimals
+  seed: 42                    # random seed of the scores (samples of variables, half splits, folds)

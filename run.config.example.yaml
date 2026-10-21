@@ -42,6 +42,8 @@ conditioning:
                               # (0 = ignored). Used by the final VAE training only, not by its search.
 
 # ---- Models -----------------------------------------------------------------
+# Everything you may want to change is here. Network structure and numerical safety numbers stay
+# in the code on purpose: see "What is in the config, and what stays in the code" in START_HERE.md.
 vae:
   search_phases: [phase1, phase2, phase3, phase4]
   # Grid search of each VAE, phase by phase. *_search: candidate values (several = searched,
@@ -147,17 +149,40 @@ vae:
     dead_dim_threshold: 0.05
     elbo_beta: 1.0
 
-fusion:
-  hidden_dim: 128
-  nhead: 4                    # attention heads of the cross-attention (each head looks at the other
-                              # VAE's feature tokens in its own way). hidden_dim must be divisible by it.
+fusion:                       # cross-attention that enriches each VAE's latents with the other's
+  hidden_dim: 128             # width of the feed-forward layers
+  nhead: 4                    # attention heads (each head looks at the other VAE's feature tokens in its
+                              # own way). hidden_dim and token_dim must be divisible by it.
+  token_dim: 32               # width of one feature token (the original setting: hidden_dim // 4)
+  max_tokens: 32              # at most this many tokens per side: with more features, several share a token
   dropout: 0.1
   epochs: 300
   batch_size: 256
   lr: 3e-4
+  lr_final_ratio: 0.05        # learning rate at the end = lr x this (cosine decay)
+  grad_clip: 1.0              # gradients are clipped to this norm
+  loss_recon_weight: 0.05     # weight of the "stay close to the original latent" term in the loss
 
 diffusion:
   search_phases: [phase1, phase3]
+  # Grid search of the diffusion training, phase by phase. search: candidate values (several =
+  # searched, one = fixed). fallback: used for the settings phase 1 does not search (lr, scheduler)
+  # and, if phase 1 is skipped (search_phases), as its result.
+  # Origin of these values: not documented in the repository. For reference, the Optuna search space
+  # of the TabDDPM tuning script (scripts/diffusion/tune_ddpm.py) is: steps {5000, 20000, 30000},
+  # num_timesteps {100, 1000}, lr 1e-5..3e-3 (log scale), batch size {256, 4096}. 30000 is the top of
+  # its steps range; 3000 timesteps is not in it. An earlier version of this grid was larger (steps
+  # {10000, 30000}, timesteps {1000, 3000}, lr also 2e-5) and was reduced in May 2026, reason not recorded.
+  search:
+    steps: [30000]              # phase 1 (each candidate trains this many steps: long)
+    num_timesteps: [3000]       # phase 1
+    lr: [5e-5, 1e-4]            # phase 3
+    scheduler: [linear, cosine] # phase 3 (noise schedule)
+  fallback:
+    steps: 5000
+    num_timesteps: 1000
+    lr: 2e-5
+    scheduler: linear
   num_samples: 1000           # number of synthetic patients
   use_min_snr: true
   snr_gamma: 5.0

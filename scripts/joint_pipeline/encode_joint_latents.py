@@ -51,8 +51,6 @@ def encode_joint_latents(
     out_dir,
     use_cross_attention=True,
     no_normalize=False,
-    hidden_dim=128,
-    dropout=0.1,
     fusion_checkpoint=None,
 ):
     """Combine cat/ord and continuous VAE latents into a joint representation.
@@ -77,8 +75,6 @@ def encode_joint_latents(
         vae_cont_metrics (str)    : Path to VAE continuous metrics CSV.
         out_dir (str)             : Output directory for joint latents.
         use_cross_attention (bool): If True, apply LatentFusion before concatenation.
-        hidden_dim (int)          : Hidden dimension for fusion MLP (default: 128).
-        dropout (float)           : Dropout rate for fusion MLP (default: 0.1).
         fusion_checkpoint (str)   : Path to trained fusion checkpoint. If provided,
                                     loads trained weights instead of random initialization.
 
@@ -190,26 +186,26 @@ def encode_joint_latents(
         print(f"  Loading trained fusion from {fusion_checkpoint}")
         checkpoint = torch.load(fusion_checkpoint, map_location=device)
 
-        if "nhead" not in checkpoint:
+        # The fusion is rebuilt with exactly the sizes it was trained with, read from its checkpoint:
+        # nothing is guessed or taken from a default. A checkpoint that does not record all of them
+        # was made by an older train_fusion.py and must be trained again.
+        needed = ("hidden_dim", "nhead", "d_tok", "dropout", "n_tok_cat", "n_tok_cont")
+        missing = [k for k in needed if k not in checkpoint]
+        if missing:
             raise ValueError(
-                f"{fusion_checkpoint} does not record its number of attention heads (nhead): "
-                "it was made by an older train_fusion.py. Train the fusion again."
+                f"{fusion_checkpoint} does not record {missing}: it was made by an older "
+                "train_fusion.py. Train the fusion again."
             )
-        ckpt_nhead      = checkpoint["nhead"]
-        ckpt_hidden_dim = checkpoint.get("hidden_dim", hidden_dim)
-        ckpt_d_tok      = checkpoint.get("d_tok",       None)
-        ckpt_n_cat      = checkpoint.get("n_cat_features", None)
-        ckpt_n_cont     = checkpoint.get("n_cont_features", None)
 
         fusion = CrossAttentionFusion(
             d_cat=d_cat,
             d_cont=d_cont,
-            hidden_dim=ckpt_hidden_dim,
-            nhead=ckpt_nhead,
-            dropout=dropout,
-            n_cat_features=ckpt_n_cat,
-            n_cont_features=ckpt_n_cont,
-            d_tok=ckpt_d_tok,
+            hidden_dim=checkpoint["hidden_dim"],
+            nhead=checkpoint["nhead"],
+            d_tok=checkpoint["d_tok"],
+            dropout=checkpoint["dropout"],
+            n_tok_cat=checkpoint["n_tok_cat"],
+            n_tok_cont=checkpoint["n_tok_cont"],
         ).to(device)
 
         fusion.load_state_dict(checkpoint["fusion_state_dict"])
@@ -223,7 +219,7 @@ def encode_joint_latents(
         latents_cat_enriched = z_cat_enriched.cpu().numpy()
         latents_cont_enriched = z_cont_enriched.cpu().numpy()
 
-        print(f"  Applied fusion (hidden_dim={ckpt_hidden_dim})")
+        print(f"  Applied fusion (hidden_dim={checkpoint['hidden_dim']})")
         print(f"  Cat enriched  : {latents_cat_enriched.shape}")
         print(f"  Cont enriched : {latents_cont_enriched.shape}")
 
@@ -248,8 +244,8 @@ def encode_joint_latents(
         "cat_latents_file": cat_latents_file,
         "cont_latents_file": cont_latents_file,
         "use_cross_attention": use_cross_attention,
-        "fusion_hidden_dim": ckpt_hidden_dim if use_cross_attention else None,
-        "fusion_dropout": dropout if use_cross_attention else None,
+        "fusion_hidden_dim": checkpoint["hidden_dim"] if use_cross_attention else None,
+        "fusion_dropout": checkpoint["dropout"] if use_cross_attention else None,
         "latent_normalization": {
             "cat_mean": cat_mean.tolist(),
             "cat_std": cat_std.tolist(),
@@ -317,18 +313,6 @@ if __name__ == "__main__":
         help="Skip per-dimension normalization (keep raw VAE latents)",
     )
     parser.add_argument(
-        "--hidden_dim",
-        type=int,
-        default=128,
-        help="Hidden dimension for fusion MLP (default: 128)",
-    )
-    parser.add_argument(
-        "--dropout",
-        type=float,
-        default=0.1,
-        help="Dropout rate for fusion MLP (default: 0.1)",
-    )
-    parser.add_argument(
         "--fusion_checkpoint",
         default=None,
         help="Path to trained fusion checkpoint (.pth)",
@@ -358,7 +342,5 @@ if __name__ == "__main__":
         out_dir=args.out_dir,
         use_cross_attention=args.use_cross_attention,
         no_normalize=args.no_normalize,
-        hidden_dim=args.hidden_dim,
-        dropout=args.dropout,
         fusion_checkpoint=args.fusion_checkpoint,
     )

@@ -72,10 +72,20 @@ PYTHONPATH=. python scripts/diffusion/prepare_conditions.py \
 
 Grid search over diffusion hyperparameters, structured in two phases:
 
-| Phase | What is searched | Grid |
+| Phase | What is searched | Grid in the original setting |
 |-------|-----------------|------|
-| **Phase 1** | `steps`, `num_timesteps` | steps=30000, timesteps=3000 (currently single config) |
+| **Phase 1** | `steps`, `num_timesteps` | steps=30000, timesteps=3000 (a single candidate) |
 | **Phase 3** | `lr`, `scheduler` | lr ∈ {5e-5, 1e-4} × scheduler ∈ {linear, cosine} |
+
+The candidate values come from the run config (`diffusion.search`, passed as `--search_grid`); the starting values
+`diffusion.fallback` (`--search_fallback`) are used for the settings phase 1 does not search (`lr`, `scheduler`) and,
+if phase 1 is skipped, as its result.
+
+**Where the original values come from.** Their origin is not documented in this repository. For reference, the Optuna
+search space of the TabDDPM tuning script (`tune_ddpm.py`, same folder) is: `steps` ∈ {5000, 20000, 30000},
+`num_timesteps` ∈ {100, 1000}, `lr` from 1e-5 to 3e-3 (log scale), `batch_size` ∈ {256, 4096}. 30000 is the top of its
+steps range; 3000 timesteps is not in that space. An earlier version of this grid was larger (steps {10000, 30000},
+timesteps {1000, 3000}, lr also 2e-5) and was reduced in May 2026; the reason is not recorded.
 
 Phase 2 is intentionally skipped (decoding parameters are set at decoding time, not here).
 

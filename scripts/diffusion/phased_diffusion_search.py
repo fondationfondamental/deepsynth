@@ -16,6 +16,17 @@ Score (lower is better) combines:
 Phase 1: grid search over (steps, num_timesteps).
 Phase 3: grid search over (lr, scheduler) using the best Phase 1 config.
 
+Where the candidate values come from
+    They are given by the run config (diffusion.search, passed as --search_grid; the
+    starting values diffusion.fallback as --search_fallback). Nothing is built in here.
+    The values used in the original setting (30000 steps, 3000 timesteps, lr 5e-5 / 1e-4,
+    schedulers linear / cosine) have no documented origin in this repository. For reference,
+    the Optuna search space of the TabDDPM tuning script (scripts/diffusion/tune_ddpm.py)
+    is: steps {5000, 20000, 30000}, num_timesteps {100, 1000}, lr from 1e-5 to 3e-3 (log
+    scale), batch size {256, 4096}. 30000 is the top of its steps range; 3000 timesteps is not
+    in that space. An earlier version of this grid was larger (steps {10000, 30000},
+    timesteps {1000, 3000}, lr also 2e-5) and was reduced in May 2026 without a recorded reason.
+
 Module structure:
     1. DiffusionConfig       – dataclass holding one run's hyperparameters
     2. get_config_key()      – cache key for a DiffusionConfig
@@ -48,6 +59,9 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "eval"))
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "joint_pipeline"))
 from fidelity_eval import load_synthetic, load_typed_real, marginal_fidelity, structural_fidelity
 from decode_joint_latents import decode_joint_latents
+from scripts.utils.search_grid import SEARCH_KEYS, parse_search_fallback, parse_search_grid
+
+GRID_KEYS = SEARCH_KEYS["diffusion"]
 
 
 @dataclass
@@ -56,7 +70,7 @@ class DiffusionConfig:
     steps: int
     lr: float
     num_timesteps: int
-    scheduler: str = "linear"
+    scheduler: str
     sample_batch_size: int = 2000
     clip_low: float = -4.0
     clip_high: float = 4.0
@@ -309,25 +323,31 @@ def _run_config(
     }
 
 
-def _phase1_configs() -> List[DiffusionConfig]:
+def _phase1_configs(grid: dict, fallback: dict) -> List[DiffusionConfig]:
     """Generate Phase 1 candidate configurations.
 
     Performs a grid search over (steps, num_timesteps) to find the best
     combination of training length and diffusion schedule granularity.
+    The settings not searched yet (lr, scheduler) come from the fallback values.
+
+    Args:
+        grid (dict)     : Candidate values per setting (--search_grid).
+        fallback (dict) : One value per setting (--search_fallback).
 
     Returns:
         list[DiffusionConfig]: One config per (steps, num_timesteps) pair.
     """
     configs = []
-    for steps in [30000]:
-        for num_timesteps in [3000]:
+    for steps in grid["steps"]:
+        for num_timesteps in grid["num_timesteps"]:
             name = f"p1_s{steps}_t{num_timesteps}"
             configs.append(
                 DiffusionConfig(
                     name=name,
                     steps=steps,
-                    lr=2e-5,
+                    lr=fallback["lr"],
                     num_timesteps=num_timesteps,
+                    scheduler=fallback["scheduler"],
                     clip_low=-4.0,
                     clip_high=4.0,
                     sample_cats=True,
@@ -339,7 +359,7 @@ def _phase1_configs() -> List[DiffusionConfig]:
     return configs
 
 
-def _phase3_configs(best: DiffusionConfig) -> List[DiffusionConfig]:
+def _phase3_configs(best: DiffusionConfig, grid: dict) -> List[DiffusionConfig]:
     """Generate Phase 3 candidate configurations.
 
     Performs a grid search over (lr, scheduler) while keeping the best
@@ -347,13 +367,14 @@ def _phase3_configs(best: DiffusionConfig) -> List[DiffusionConfig]:
 
     Args:
         best (DiffusionConfig): Best configuration from Phase 1.
+        grid (dict)           : Candidate values per setting (--search_grid).
 
     Returns:
         list[DiffusionConfig]: One config per (lr, scheduler) pair.
     """
     configs = []
-    for lr in [5e-5, 1e-4]:
-        for scheduler in ["linear", "cosine"]:
+    for lr in grid["lr"]:
+        for scheduler in grid["scheduler"]:
             name = f"p3_lr{lr}_{scheduler}"
             configs.append(
                 DiffusionConfig(
@@ -454,12 +475,8 @@ def main() -> None:
     )
     p.add_argument("--latent_npy", required=True)
     p.add_argument("--parent_root", required=True)
-    p.add_argument("--steps", type=int, default=10000)
     p.add_argument("--batch_size", type=int, default=256)
-    p.add_argument("--lr", type=float, default=2e-5)
     p.add_argument("--weight_decay", type=float, default=1e-4)
-    p.add_argument("--num_timesteps", type=int, default=1000)
-    p.add_argument("--scheduler", default="linear")
     p.add_argument("--gaussian_loss_type", default="mse")
     p.add_argument(
         "--use_min_snr",
@@ -473,6 +490,19 @@ def main() -> None:
     p.add_argument("--device", default=("cuda" if torch.cuda.is_available() else "cpu"))
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--phases", default="phase1,phase3")
+    p.add_argument(
+        "--search_grid",
+        required=True,
+        help="JSON object: the candidate values searched for each setting, e.g. "
+        '{"steps": [30000], "num_timesteps": [3000], "lr": [5e-5, 1e-4], "scheduler": ["linear", "cosine"]}. '
+        "One value fixes the setting. Keys: " + ", ".join(GRID_KEYS),
+    )
+    p.add_argument(
+        "--search_fallback",
+        required=True,
+        help="JSON object: one value per setting (same keys as --search_grid), used for the "
+        "settings phase 1 does not search and, if phase 1 is skipped, as its result.",
+    )
     p.add_argument("--num_samples", type=int, default=None)
     p.add_argument(
         "--vae_checkpoint",
@@ -522,6 +552,8 @@ def main() -> None:
         help="Path to JSON with conditioning cardinalities",
     )
     args = p.parse_args()
+    grid = parse_search_grid(args.search_grid, p, GRID_KEYS)
+    fallback = parse_search_fallback(args.search_fallback, p, GRID_KEYS, allow_text=True)
 
     if args.best_vae_json:
         with open(args.best_vae_json, "r", encoding="utf-8") as f:
@@ -580,7 +612,7 @@ def main() -> None:
     results = []
 
     if "phase1" in phases:
-        phase1_results = _run_phase("1", _phase1_configs(), args, model_params, T_dict)
+        phase1_results = _run_phase("1", _phase1_configs(grid, fallback), args, model_params, T_dict)
         results.extend(phase1_results)
         best_p1 = min(phase1_results, key=lambda r: r["score"])
         with open(
@@ -590,10 +622,10 @@ def main() -> None:
     else:
         best_p1 = {
             "name": "p1_default",
-            "steps": 5000,
-            "lr": 2e-5,
-            "num_timesteps": 1000,
-            "scheduler": "linear",
+            "steps": fallback["steps"],
+            "lr": fallback["lr"],
+            "num_timesteps": fallback["num_timesteps"],
+            "scheduler": fallback["scheduler"],
             "sample_batch_size": 2000,
             "clip_low": -4.0,
             "clip_high": 4.0,
@@ -620,7 +652,7 @@ def main() -> None:
             raise ValueError("phase3 requires phase1 (best config).")
 
         phase3_results = _run_phase(
-            "3", _phase3_configs(best_cfg), args, model_params, T_dict
+            "3", _phase3_configs(best_cfg, grid), args, model_params, T_dict
         )
         results.extend(phase3_results)
         best_p3 = min(phase3_results, key=lambda r: r["score"])

@@ -1,8 +1,16 @@
 """scripts/pipeline/runner.py
 
-Runs the pipeline: reads the config, checks the input, creates the experiment
-folder, then runs every stage in order, logging each one. Stops at the first
-failure. Started through run_pipeline.py at the repository root.
+Runs the pipeline. Started through run_pipeline.py at the repository root.
+
+main() does, in order:
+    1. read the command line                    parse_args
+    2. read and validate the config             config.load_config   (exit 2 if invalid)
+    3. check the input files                    preflight.preflight
+    4. build the stages and check their scripts stages.build_stages, preflight.check_stages
+    5. --dry-run: print what was checked and what would run, then stop
+    6. stop if a check failed (nothing is created)
+    7. create experiments/<date>_<run-name>/ and save the config in it
+    8. run every stage in order                 run_stage (stops at the first failure)
 """
 
 import argparse
@@ -18,15 +26,16 @@ from pathlib import Path
 
 import yaml
 
-from scripts.pipeline.config import ConfigError, load_config
-from scripts.pipeline.preflight import check_stages, preflight
-from scripts.pipeline.stages import RUN_SUBDIRS, build_stages
+from scripts.pipeline.config import Config, ConfigError, load_config
+from scripts.pipeline.preflight import StageReport, check_stages, preflight
+from scripts.pipeline.stages import RUN_SUBDIRS, Stage, build_stages
 
-EXPERIMENTS_ROOT = "experiments"
-BAR = "=" * 62
+EXPERIMENTS_ROOT = "experiments"   # every run gets a folder in here
+BAR = "=" * 62                     # separator line in the console output
 
 
-def parse_args(argv=None):
+def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
+    """Read the command line (argv defaults to sys.argv[1:])."""
     p = argparse.ArgumentParser(
         prog="run_pipeline.py",
         description="Run the full DeepSynth pipeline from a YAML config (see run.config.example.yaml).",
@@ -44,7 +53,7 @@ def parse_args(argv=None):
     return args
 
 
-def new_experiment_dir(run_name):
+def new_experiment_dir(run_name: str) -> Path:
     """experiments/<date>_<run-name>, with a _2, _3... suffix if it already exists."""
     base = f"{datetime.date.today().isoformat()}_{run_name}"
     exp, n = Path(EXPERIMENTS_ROOT) / base, 2
@@ -54,7 +63,7 @@ def new_experiment_dir(run_name):
     return exp
 
 
-def describe_run(cfg, exp, n_warnings):
+def describe_run(cfg: Config, exp: Path, n_warnings: int) -> str:
     """The settings of the run in a few readable lines."""
     inp = cfg.input
     if inp.mode == "single":
@@ -76,7 +85,8 @@ def describe_run(cfg, exp, n_warnings):
     return "\n".join(f"{label:<13}: {text}" if label else f"{'':<13}  {text}" for label, text in rows)
 
 
-def describe_verification(cfg, input_errors, input_warnings, plan, stages):
+def describe_verification(cfg: Config, input_errors: list[str], input_warnings: list[str],
+                          plan: StageReport, stages: list[Stage]) -> str:
     """The checks, one line each (OK / WARN / ERROR), with the details under them."""
     lines = ["Verification", "  OK     config      every key is present and valid"]
     if input_errors:
@@ -126,7 +136,7 @@ def describe_verification(cfg, input_errors, input_warnings, plan, stages):
     return "\n".join(lines)
 
 
-def describe_stages(stages):
+def describe_stages(stages: list[Stage]) -> str:
     """One line per stage: number, name, what it does."""
     width = max(len(s.name) for s in stages)
     lines = [f"{'#':>2}  {'Stage':<{width}}  What it does"]
@@ -134,7 +144,8 @@ def describe_stages(stages):
     return "\n".join(lines)
 
 
-def _git(*args):
+def _git(*args: str) -> str | None:
+    """Output of a git command, or None if git is missing or fails."""
     try:
         out = subprocess.run(["git", *args], capture_output=True, text=True, check=True)
         return out.stdout.strip()
@@ -142,7 +153,7 @@ def _git(*args):
         return None
 
 
-def save_config(cfg, exp, argv):
+def save_config(cfg: Config, exp: Path, argv: list[str]) -> None:
     """Write the settings used (after --set overrides) into the experiment folder."""
     commit = _git("rev-parse", "HEAD")
     dirty = bool(_git("status", "--porcelain"))
@@ -158,18 +169,23 @@ def save_config(cfg, exp, argv):
     (exp / "config.yaml").write_text("\n".join(header) + body, encoding="utf-8")
 
 
-def run_stage(stage, exp, env):
-    """Run one stage, showing its output and writing it to logs/<stage>.log."""
+def run_stage(stage: Stage, exp: Path, env: dict[str, str]) -> None:
+    """Run one stage and stop the whole run if it fails.
+
+    The stage's script runs in its own process. Its output goes to the console and
+    to logs/<stage>.log. Exit codes: 1 if the stage fails, 130 if interrupted (Ctrl-C).
+    """
     log_path = exp / "logs" / f"{stage.name}.log"
     print(f"\n{BAR}\n>>> [{time.strftime('%H:%M:%S')}] Starting stage: {stage.name}\n{BAR}", flush=True)
-    cmd = [sys.executable, stage.script, *stage.args]
+    cmd = [sys.executable, stage.script, *stage.args]   # same Python as the runner
     with open(log_path, "wb") as log:
         proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
         try:
+            # copy the output to the console and the log while the stage runs
             while True:
                 chunk = proc.stdout.read1(4096)     # chunks, so progress bars (\r) show live
                 if not chunk:
-                    break
+                    break                           # the stage has closed its output: it is finished
                 sys.stdout.write(chunk.decode("utf-8", errors="replace"))
                 sys.stdout.flush()
                 log.write(chunk)
@@ -178,17 +194,21 @@ def run_stage(stage, exp, env):
             proc.wait()
             print(f"\n!!! Interrupted during stage '{stage.name}'.")
             sys.exit(130)
-        code = proc.wait()
+        code = proc.wait()                          # exit code of the stage
     if code != 0:
         print(f"!!! Stage '{stage.name}' FAILED (exit code {code}). See {log_path} for details.")
         sys.exit(1)
     print(f">>> [{time.strftime('%H:%M:%S')}] Stage '{stage.name}' completed OK.")
 
 
-def main(argv=None):
+def main(argv: list[str] | None = None) -> None:
+    """Run the pipeline (see the module docstring for the steps)."""
     argv = sys.argv[1:] if argv is None else argv
+
+    # 1. command line
     args = parse_args(argv)
 
+    # 2. config: any problem is printed together and stops here
     try:
         cfg = load_config(args.config, args.overrides)
     except ConfigError as e:
@@ -197,11 +217,13 @@ def main(argv=None):
             print(f"  - {problem}", file=sys.stderr)
         sys.exit(2)
 
+    # 3. input files against the config   4. the stages and their scripts
     input_errors, input_warnings = preflight(cfg)
     exp = new_experiment_dir(cfg.run.name)
     stages = build_stages(cfg, exp)
     plan = check_stages(stages)
 
+    # 5. dry run: show everything, execute nothing
     if args.dry_run:
         print(describe_run(cfg, exp, len(input_warnings)))
         print(f"\n{describe_verification(cfg, input_errors, input_warnings, plan, stages)}")
@@ -218,6 +240,7 @@ def main(argv=None):
             sys.exit(2)
         return
 
+    # 6. stop before creating anything if a check failed
     for w in input_warnings:
         print(f"WARNING: {w}")
     if input_errors or plan.errors:
@@ -230,12 +253,14 @@ def main(argv=None):
         print(f"WARNING: {len(plan.fallbacks)} script arguments fall back to a default path "
               "(see: python run_pipeline.py --config ... --dry-run)")
 
+    # 7. the experiment folder, with the settings used
     for sub in RUN_SUBDIRS:
         (exp / sub).mkdir(parents=True, exist_ok=True)
     save_config(cfg, exp, argv)
     print(f"Run name   : {cfg.run.name}\nExperiment : {exp}/")
 
-    env = {**os.environ, "PYTHONPATH": ".", "PYTHONUNBUFFERED": "1"}
+    # 8. the stages, in order (run_stage stops the run at the first failure)
+    env = {**os.environ, "PYTHONPATH": ".", "PYTHONUNBUFFERED": "1"}   # stages import from the repo root
     for stage in stages:
         run_stage(stage, exp, env)
 

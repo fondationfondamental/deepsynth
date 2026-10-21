@@ -1,9 +1,9 @@
 """scripts/utils/search_grid.py
 
-Reads the settings of a VAE hyper-parameter search, as given by the pipeline.
+Reads the settings of a phased hyper-parameter search, as given by the pipeline.
 
-Both phased searches (scripts/vae_cat and scripts/vae_continue) get two JSON
-objects from the run config:
+The three phased searches (scripts/vae_cat, scripts/vae_continue and the diffusion
+search scripts/diffusion/phased_diffusion_search.py) get two JSON objects from the run config:
   --search_grid      candidate values per setting (lists): several = searched,
                      one = fixed
   --search_fallback  one value per setting: used for the phases that are skipped
@@ -29,6 +29,10 @@ SEARCH_KEYS = {
         "batch_size", "epochs",                             # phase 3
         "hidden_dim",                                       # phase 4
     ),
+    "diffusion": (
+        "steps", "num_timesteps",                           # phase 1
+        "lr", "scheduler",                                  # phase 3
+    ),
 }
 
 
@@ -46,8 +50,9 @@ def parse_search_grid(text, parser, keys):
     return grid
 
 
-def parse_search_fallback(text, parser, keys):
-    """Parse the --search_fallback JSON: exactly `keys`, each a single number."""
+def parse_search_fallback(text, parser, keys, allow_text=False):
+    """Parse the --search_fallback JSON: exactly `keys`, each a single number
+    (or a single text such as a scheduler name when allow_text is True)."""
     try:
         fallback = json.loads(text)
     except json.JSONDecodeError as e:
@@ -55,6 +60,7 @@ def parse_search_fallback(text, parser, keys):
     if not isinstance(fallback, dict) or set(fallback) != set(keys):
         parser.error(f"--search_fallback must have exactly the keys {list(keys)}")
     for key, value in fallback.items():
-        if isinstance(value, bool) or not isinstance(value, (int, float)):
-            parser.error(f"--search_fallback: '{key}' must be a single number")
+        ok = isinstance(value, (int, float, str)) if allow_text else isinstance(value, (int, float))
+        if isinstance(value, bool) or not ok:
+            parser.error(f"--search_fallback: '{key}' must be a single {'value' if allow_text else 'number'}")
     return fallback

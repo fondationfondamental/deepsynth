@@ -17,15 +17,19 @@ Two groups of checks, each returning (errors, warnings). Errors stop the run.
 import ast
 import csv
 import os
-from collections import namedtuple
 from pathlib import Path
+from typing import NamedTuple
+
+from scripts.pipeline.config import Config
+from scripts.pipeline.stages import Stage
 
 VALID_TYPES = {"cat", "ord", "continue", "heure"}   # type labels of the input format
 HEADER_SCAN_ROWS = 20                               # rows searched for the names row
 SAMPLE_BYTES = 200_000                              # bytes read to guess the encoding
 
 
-def _encoding(path):
+def _encoding(path: str) -> str:
+    """Guess the text encoding of a CSV from its first bytes."""
     with open(path, "rb") as f:
         head = f.read(SAMPLE_BYTES)
     for enc in ("utf-8-sig", "cp1252", "latin-1"):
@@ -37,7 +41,7 @@ def _encoding(path):
     return "latin-1"
 
 
-def read_header(path):
+def read_header(path: str) -> tuple[list[str], list[str]]:
     """Return (names, types) of a CSV: the names row and the row right under it.
 
     Same rule as the preprocessing script: the names row is the first row with
@@ -60,11 +64,13 @@ def read_header(path):
     return [], []
 
 
-def _typed(names, types):
+def _typed(names: list[str], types: list[str]) -> dict[str, str]:
+    """{column: type} for the columns whose type cell is a valid type."""
     return {n: t for n, t in zip(names, types) if t in VALID_TYPES}
 
 
-def _check_conditioning(cfg, typed_columns, errors, warnings):
+def _check_conditioning(cfg: Config, typed_columns: dict[str, str],
+                        errors: list[str], warnings: list[str]) -> None:
     """Every conditioning column must be present in the input and typed."""
     for col in cfg.conditioning.columns:
         kind = typed_columns.get(col)
@@ -79,7 +85,8 @@ def _check_conditioning(cfg, typed_columns, errors, warnings):
                             "but not the cat VAE's auxiliary heads (those need 'cat')")
 
 
-def _check_single(cfg, errors, warnings):
+def _check_single(cfg: Config, errors: list[str], warnings: list[str]) -> None:
+    """Checks for input.mode 'single': one CSV."""
     path = cfg.input.csv
     if not os.path.isfile(path):
         errors.append(f"input.csv: file not found: {path}")
@@ -96,7 +103,8 @@ def _check_single(cfg, errors, warnings):
     _check_conditioning(cfg, typed, errors, warnings)
 
 
-def _check_tables(cfg, errors, warnings):
+def _check_tables(cfg: Config, errors: list[str], warnings: list[str]) -> None:
+    """Checks for input.mode 'tables': a folder of CSVs and an optional visit table."""
     folder = cfg.input.dir
     if not os.path.isdir(folder):
         errors.append(f"input.dir: folder not found: {folder}")
@@ -141,7 +149,7 @@ def _check_tables(cfg, errors, warnings):
     _check_conditioning(cfg, typed_columns, errors, warnings)
 
 
-def preflight(cfg):
+def preflight(cfg: Config) -> tuple[list[str], list[str]]:
     """Check the input files against the config. Returns (errors, warnings)."""
     errors, warnings = [], []
     if cfg.input.mode == "single":
@@ -159,14 +167,15 @@ PATH_SUFFIXES = (".csv", ".json", ".npy", ".npz", ".pth", ".pt", ".pkl", ".toml"
 _UNREADABLE = object()      # a default that is not a plain literal
 
 
-def _literal(node):
+def _literal(node: ast.AST) -> object:
+    """The Python value of a literal in the code, or _UNREADABLE."""
     try:
         return ast.literal_eval(node)
     except (ValueError, SyntaxError):
         return _UNREADABLE
 
 
-def read_script_arguments(script):
+def read_script_arguments(script: str | Path) -> tuple[dict[str, dict], set[str], bool]:
     """Read how a script defines its command-line arguments, without running it.
 
     Returns (options, used, dynamic):
@@ -202,7 +211,7 @@ def read_script_arguments(script):
     return options, used, dynamic
 
 
-def _resolve(flag, options):
+def _resolve(flag: str, options: dict[str, dict]) -> tuple[str | None, bool]:
     """argparse accepts an unambiguous prefix of a long option: return (option, abbreviated?)."""
     if flag in options:
         return flag, False
@@ -212,10 +221,16 @@ def _resolve(flag, options):
 
 # fallbacks: (stage, option, default path, exists in the repo?, help text of the argument)
 # for every path default a script would use because the pipeline does not give that argument.
-StageReport = namedtuple("StageReport", "n_scripts errors warnings notes fallbacks")
+class StageReport(NamedTuple):
+    """Result of check_stages."""
+    n_scripts: int                 # distinct scripts found
+    errors: list[str]              # problems that stop the run
+    warnings: list[str]
+    notes: list[str]
+    fallbacks: list[tuple]         # (stage, option, default path, exists?, help text)
 
 
-def check_stages(stages, root="."):
+def check_stages(stages: list[Stage], root: str = ".") -> StageReport:
     """Check every stage script against the arguments the pipeline gives it."""
     errors, warnings, notes, fallbacks = [], [], [], []
     scripts_found = set()

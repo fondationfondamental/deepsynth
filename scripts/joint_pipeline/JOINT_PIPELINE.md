@@ -59,9 +59,9 @@ cat  tokens  attend to  cont tokens  →  delta_cat   →  z_cat  + delta_cat
 
 | Parameter | Value | Role |
 |-----------|-------|------|
-| `d_tok` | 32 (= max(16, hidden_dim//4)) | Token dimension, kept small to avoid overparameterising `in_proj` |
-| `max_tok` | 32 | Hard cap on tokens per modality |
-| `n_tok_cat/cont` | min(n_features, 32) | One token per feature, capped |
+| `d_tok` | config `fusion.token_dim` (32 in the original setting, = hidden_dim//4) | Token dimension, kept small to avoid overparameterising `in_proj` |
+| `max_tokens` | config `fusion.max_tokens` (32) | Hard cap on tokens per modality: with more features, several share a token |
+| `n_tok_cat/cont` | min(n_features, max_tokens) | One token per feature, capped; saved in the checkpoint |
 | `out_proj` init | zeros | Identity at the start of training; fusion is learned incrementally |
 
 **Loss (during training):**
@@ -90,7 +90,7 @@ Trains the `LatentFusion` module.
 2. Load both frozen VAE decoders from their best checkpoints (selected automatically).
 3. Decode **all real latents** to feature space to compute `C_real` once.
 4. Train `LatentFusion` with Adam + cosine annealing LR for 300 epochs:
-   - gradient clipping at `max_norm=1.0`
+   - gradient clipping at `fusion.grad_clip`
    - best checkpoint saved across all epochs
 5. Save `fusion_checkpoint.pth` and `fusion_config.json`.
 
@@ -99,11 +99,19 @@ Trains the `LatentFusion` module.
 | Parameter | Value | Role |
 |-----------|-------|------|
 | `--nhead` | (required, config `fusion.nhead`) | Attention heads of the cross-attention |
-| `--hidden_dim` | 128 | FFN width in LatentFusion |
-| `--epochs` | 300 | Training length |
-| `--batch_size` | 256 | Mini-batch size |
-| `--lr` | 3e-4 | Initial LR (decays to 1.5e-5 via cosine) |
-| `--dropout` | 0.1 | Dropout in attention and FFN |
+| `--hidden_dim` | (required, config `fusion.hidden_dim`) | FFN width in LatentFusion |
+| `--token_dim` | (required, config `fusion.token_dim`) | Width of one feature token |
+| `--max_tokens` | (required, config `fusion.max_tokens`) | Cap on tokens per side |
+| `--epochs` | (required, config `fusion.epochs`) | Training length |
+| `--batch_size` | (required, config `fusion.batch_size`) | Mini-batch size |
+| `--lr` | (required, config `fusion.lr`) | Initial LR |
+| `--lr_final_ratio` | (required, config `fusion.lr_final_ratio`) | LR at the end of the cosine decay = lr x this |
+| `--grad_clip` | (required, config `fusion.grad_clip`) | Gradient-norm clipping |
+| `--loss_recon_weight` | (required, config `fusion.loss_recon_weight`) | Weight of the reconstruction regulariser |
+| `--dropout` | (required, config `fusion.dropout`) | Dropout in attention and FFN |
+
+The values used in the original setting are in `run.config.example.yaml`. None is built into the code,
+and the encode step rebuilds the fusion from the sizes stored in its checkpoint (no fallback).
 
 **Outputs:**
 - `exp/joint_latents/fusion_checkpoint.pth` — trained weights + architecture metadata
@@ -115,7 +123,8 @@ PYTHONPATH=. python scripts/joint_pipeline/train_fusion.py \
     --cat_latents  exp/joint_latents/latents_cat.npy \
     --cont_latents exp/joint_latents/latents_cont.npy \
     --output_dir   exp/joint_latents \
-    --nhead 4 --hidden_dim 128 --epochs 300 --batch_size 256 --lr 3e-4 \
+    --nhead 4 --hidden_dim 128 --token_dim 32 --max_tokens 32 --dropout 0.1 \
+    --epochs 300 --batch_size 256 --lr 3e-4 --lr_final_ratio 0.05 --grad_clip 1.0 --loss_recon_weight 0.05 \
     --vae_cat_metrics  exp/vae_cat/run_metrics.csv \
     --vae_cont_metrics exp/vae_continue/run_metrics.csv
 ```

@@ -7,14 +7,14 @@ continuous) with information from the other, by targeting the true
 cross-correlation matrix C_real computed once before training by decoding
 all latents through the frozen VAE decoders.
 
-Loss = MSE(C_batch, C_real)  +  0.05 * MSE(z_enriched, z_original)
+Loss = MSE(C_batch, C_real)  +  loss_recon_weight * MSE(z_enriched, z_original)
 
 Unlike maximising -|C|.mean(), this formulation:
 - reinforces correlations that truly exist in the real data
 - does not create artificial correlations between unrelated variables
 - preserves marginal distributions (univariate scores are unchanged)
 
-Training uses cosine annealing LR and gradient clipping (max_norm=1.0).
+Training uses cosine annealing LR and gradient clipping (settings from the run config, block fusion).
 The best checkpoint (lowest loss across all epochs) is saved.
 
 Module structure:
@@ -187,11 +187,16 @@ def train_fusion(
     vae_cat_train_config,
     vae_cont_train_config,
     nhead,
-    hidden_dim=128,
-    dropout=0.1,
-    epochs=300,
-    batch_size=256,
-    lr=3e-4,
+    hidden_dim,
+    token_dim,
+    max_tokens,
+    dropout,
+    epochs,
+    batch_size,
+    lr,
+    lr_final_ratio,
+    grad_clip,
+    loss_recon_weight,
     device="cuda",
 ):
     """Train the LatentFusion cross-attention module.
@@ -201,19 +206,24 @@ def train_fusion(
         2. Load both frozen VAE decoders from their best checkpoints.
         3. Decode all real latents to compute C_real (cross-correlation target).
         4. Train LatentFusion with Adam + cosine annealing for `epochs` steps.
-           Each batch minimises MSE(C_batch, C_real) + 0.05 * latent reconstruction.
+           Each batch minimises MSE(C_batch, C_real) + loss_recon_weight * latent reconstruction.
         5. Restore and save the best-epoch weights to fusion_checkpoint.pth.
 
     Args:
         cat_latents_path (str)       : Path to .npy cat/ord latent array (N, d_cat).
         cont_latents_path (str)      : Path to .npy continuous latent array (N, d_cont).
         output_dir (str)             : Directory for checkpoint and config outputs.
-        nhead (int)                  : Attention heads of the cross-attention (must divide hidden_dim and d_tok).
-        hidden_dim (int)             : FFN width in LatentFusion (default 128).
-        dropout (float)              : Dropout rate (default 0.1).
-        epochs (int)                 : Number of training epochs (default 300).
-        batch_size (int)             : Mini-batch size (default 256).
-        lr (float)                   : Initial learning rate (default 3e-4).
+        nhead (int)                  : Attention heads of the cross-attention (must divide hidden_dim and token_dim).
+        hidden_dim (int)             : FFN width in LatentFusion.
+        token_dim (int)              : Width of one feature token.
+        max_tokens (int)             : Cap on the number of tokens per side (more features share tokens).
+        dropout (float)              : Dropout rate.
+        epochs (int)                 : Number of training epochs.
+        batch_size (int)             : Mini-batch size.
+        lr (float)                   : Initial learning rate.
+        lr_final_ratio (float)       : Learning rate at the end of the cosine decay = lr x this.
+        grad_clip (float)            : Gradient-norm clipping threshold.
+        loss_recon_weight (float)    : Weight of the "stay close to the original latent" loss term.
         device (str)                 : Torch device, e.g. "cuda" or "cpu".
         processed_csv (str)          : Preprocessed CSV for cardinality inference.
         vae_cat_metrics (str)        : Metrics CSV for cat/ord VAE checkpoint selection.
@@ -301,9 +311,12 @@ def train_fusion(
             f"{n_cont_features} continuous columns."
         )
 
+    # One token per feature, but at most max_tokens per side (more features share tokens)
+    n_tok_cat = min(n_cat_features, max_tokens)
+    n_tok_cont = min(n_cont_features, max_tokens)
     fusion = LatentFusion(
-        d_cat=d_cat, d_cont=d_cont, hidden_dim=hidden_dim, nhead=nhead, dropout=dropout,
-        n_cat_features=n_cat_features, n_cont_features=n_cont_features,
+        d_cat=d_cat, d_cont=d_cont, hidden_dim=hidden_dim, nhead=nhead, d_tok=token_dim,
+        dropout=dropout, n_tok_cat=n_tok_cat, n_tok_cont=n_tok_cont,
     ).to(device)
     n_params = sum(p.numel() for p in fusion.parameters() if p.requires_grad)
     print(f"  Effective tokens   : n_cat={fusion.n_tok_cat}, n_cont={fusion.n_tok_cont}")
@@ -313,9 +326,9 @@ def train_fusion(
     dataset    = TensorDataset(z_cat_full, z_cont_full)
     dataloader = DataLoader(dataset, batch_size=batch_size, shuffle=True)
     optimizer = optim.Adam(fusion.parameters(), lr=lr)
-    scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=lr * 0.05)
+    scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=lr * lr_final_ratio)
 
-    print(f"  Epochs: {epochs}, batch_size: {batch_size}, lr: {lr} (cosine → {lr*0.05:.2e})")
+    print(f"  Epochs: {epochs}, batch_size: {batch_size}, lr: {lr} (cosine → {lr * lr_final_ratio:.2e})")
 
     best_loss = float("inf")
     best_state = None
@@ -338,11 +351,12 @@ def train_fusion(
                 cat_denorm=(cat_mean_t, cat_std_t),
                 cont_denorm=(cont_mean_t, cont_std_t),
                 C_real=C_real,
+                recon_weight=loss_recon_weight,
             )
 
             optimizer.zero_grad()
             loss.backward()
-            torch.nn.utils.clip_grad_norm_(fusion.parameters(), max_norm=1.0)
+            torch.nn.utils.clip_grad_norm_(fusion.parameters(), max_norm=grad_clip)
             optimizer.step()
             total_loss += loss.item()
 
@@ -386,6 +400,7 @@ def train_fusion(
         "d_cont": int(d_cont),
         "hidden_dim": hidden_dim,
         "nhead": nhead,
+        "max_tokens": max_tokens,
         "d_tok": int(fusion.d_tok),
         "n_tok_cat": int(fusion.n_tok_cat),
         "n_tok_cont": int(fusion.n_tok_cont),
@@ -417,11 +432,16 @@ def parse_args():
     parser.add_argument("--cont_latents", required=True)
     parser.add_argument("--output_dir",   required=True)
     parser.add_argument("--nhead",        type=int,   required=True)
-    parser.add_argument("--hidden_dim",   type=int,   default=128)
-    parser.add_argument("--dropout",      type=float, default=0.1)
-    parser.add_argument("--epochs",       type=int,   default=300)
-    parser.add_argument("--batch_size",   type=int,   default=256)
-    parser.add_argument("--lr",           type=float, default=3e-4)
+    parser.add_argument("--hidden_dim",   type=int,   required=True)
+    parser.add_argument("--token_dim",    type=int,   required=True)
+    parser.add_argument("--max_tokens",   type=int,   required=True)
+    parser.add_argument("--dropout",      type=float, required=True)
+    parser.add_argument("--epochs",       type=int,   required=True)
+    parser.add_argument("--batch_size",   type=int,   required=True)
+    parser.add_argument("--lr",           type=float, required=True)
+    parser.add_argument("--lr_final_ratio", type=float, required=True)
+    parser.add_argument("--grad_clip",    type=float, required=True)
+    parser.add_argument("--loss_recon_weight", type=float, required=True)
     parser.add_argument("--device",       default="cuda")
     parser.add_argument("--processed_csv",         required=True)
     # The VAE run is selected from the metrics CSVs (scripts/utils/vae_runs.py)
@@ -442,10 +462,15 @@ if __name__ == "__main__":
         output_dir=args.output_dir,
         nhead=args.nhead,
         hidden_dim=args.hidden_dim,
+        token_dim=args.token_dim,
+        max_tokens=args.max_tokens,
         dropout=args.dropout,
         epochs=args.epochs,
         batch_size=args.batch_size,
         lr=args.lr,
+        lr_final_ratio=args.lr_final_ratio,
+        grad_clip=args.grad_clip,
+        loss_recon_weight=args.loss_recon_weight,
         device=args.device,
         processed_csv=args.processed_csv,
         vae_cat_metrics=args.vae_cat_metrics,

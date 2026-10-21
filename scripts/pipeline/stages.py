@@ -14,10 +14,21 @@ Layout of one experiment folder (everything a run produces lives in it):
 """
 
 import json
-from collections import namedtuple
 from pathlib import Path
+from types import SimpleNamespace
+from typing import NamedTuple
 
-Stage = namedtuple("Stage", "name purpose script args")   # purpose: one line shown in --dry-run
+from scripts.pipeline.config import Config
+
+Arg = str | int | float   # a command-line value (all are turned into text at the end of build_stages)
+
+
+class Stage(NamedTuple):
+    """One step of the pipeline: a script run with its arguments."""
+    name: str          # stage name, also the log file name (logs/<name>.log)
+    purpose: str       # one line shown in --dry-run
+    script: str        # path of the script, from the repository root
+    args: list[str]    # command-line arguments of the script
 
 # Folders created up front in every experiment folder.
 RUN_SUBDIRS = [
@@ -32,7 +43,7 @@ RUN_SUBDIRS = [
 ]
 
 
-def _preprocess_args(cfg):
+def _preprocess_args(cfg: Config) -> list[Arg]:
     """Arguments of scripts/preprocessing/build_dataset.py that come from the config."""
     inp, pre, qt = cfg.input, cfg.preprocessing, cfg.preprocessing.quantile_transformer
     args = ["--mode", inp.mode, "--patient_id_prefix", inp.patient_id_prefix]
@@ -51,31 +62,39 @@ def _preprocess_args(cfg):
     return args
 
 
-def _numbers(block):
+def _numbers(block: SimpleNamespace) -> dict[str, int | float]:
     """A config block as a dict of numbers (PyYAML reads '1e-3' as text: turn it into a number)."""
     return {k: float(v) if isinstance(v, str) else v for k, v in vars(block).items()}
 
 
-def _search_args(search, fallback):
+def _search_args(search: SimpleNamespace, fallback: SimpleNamespace) -> list[str]:
     """--search_grid / --search_fallback (JSON) of a VAE search, from its two config blocks."""
     return ["--search_grid", json.dumps(vars(search)), "--search_fallback", json.dumps(_numbers(fallback))]
 
 
-def _score_args(score):
+def _diffusion_search_args(search: SimpleNamespace, fallback: SimpleNamespace) -> list[str]:
+    """--search_grid / --search_fallback (JSON) of the diffusion search, from its two config blocks."""
+    start = {"steps": int(fallback.steps), "num_timesteps": int(fallback.num_timesteps),
+             "lr": float(fallback.lr), "scheduler": fallback.scheduler}   # lr may be read as text ('2e-5')
+    return ["--search_grid", json.dumps(vars(search)), "--search_fallback", json.dumps(start)]
+
+
+def _score_args(score: SimpleNamespace) -> list[str]:
     """--score (JSON): the settings of the VAE score, from its config block."""
     return ["--score", json.dumps(_numbers(score))]
 
 
-def _training_args(training):
+def _training_args(training: SimpleNamespace) -> list[str]:
     """--training (JSON): the fixed training settings of a VAE, from its config block."""
     return ["--training", json.dumps(_numbers(training))]
 
 
-def build_stages(cfg, exp_dir):
+def build_stages(cfg: Config, exp_dir: str | Path) -> list[Stage]:
     """Return the ordered list of stages of one run, as Stage(name, purpose, script, [str, ...])."""
     exp = Path(exp_dir)
 
-    def P(*parts):
+    def P(*parts: str) -> str:
+        """Path of a file or folder inside the experiment folder."""
         return str(exp.joinpath(*parts))
 
     # processed dataset
@@ -164,10 +183,15 @@ def build_stages(cfg, exp_dir):
             "--output_dir", P("joint_latents"),
             "--hidden_dim", fus.hidden_dim,
             "--nhead", fus.nhead,
+            "--token_dim", fus.token_dim,
+            "--max_tokens", fus.max_tokens,
             "--dropout", fus.dropout,
             "--epochs", fus.epochs,
             "--batch_size", fus.batch_size,
             "--lr", fus.lr,
+            "--lr_final_ratio", fus.lr_final_ratio,
+            "--grad_clip", fus.grad_clip,
+            "--loss_recon_weight", fus.loss_recon_weight,
             "--vae_cat_metrics", cat_metrics,
             "--vae_cont_metrics", cont_metrics,
             "--vae_cat_model_dir", cat_model_dir,
@@ -225,6 +249,7 @@ def build_stages(cfg, exp_dir):
             "--latent_npy", P("joint_latents", "latents_joint.npy"),
             "--parent_root", P("diffusion", "search"),
             "--phases", ",".join(diff.search_phases),
+            *_diffusion_search_args(diff.search, diff.fallback),
             "--processed_csv", data_csv,
             "--cond_npy", cond_npy,
             "--cond_cardinalities_json", cond_card]),

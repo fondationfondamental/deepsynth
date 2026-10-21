@@ -80,13 +80,19 @@ SCORE_SETTINGS = {
     "elbo_beta": (0, True),
 }
 
-_MISSING = object()
+# The validated config: nested attributes, e.g. cfg.fusion.epochs. cfg.raw is the same data as a dict.
+Config = SimpleNamespace
+
+# Noise schedules the diffusion code knows (tab_ddpm/gaussian_multinomial_diffsuion.py).
+DIFFUSION_SCHEDULERS = ("linear", "cosine")
+
+_MISSING = object()   # marks a required value that is absent (None can be a legal value)
 
 
 class ConfigError(Exception):
     """Raised with the full list of problems found in the config."""
 
-    def __init__(self, problems):
+    def __init__(self, problems: list[str]) -> None:
         super().__init__("\n".join(problems))
         self.problems = problems
 
@@ -94,14 +100,14 @@ class ConfigError(Exception):
 class _Validator:
     """Reads values out of the raw dict, records problems and tracks the keys used."""
 
-    def __init__(self, raw):
-        self.raw = raw
-        self.problems = []
-        self.used = set()
+    def __init__(self, raw: dict) -> None:
+        self.raw = raw                  # the config as loaded from the YAML file
+        self.problems: list[str] = []   # every problem found, reported together at the end
+        self.used: set[str] = set()     # keys that were read: the others are unknown keys
 
     # -- access ------------------------------------------------------------
 
-    def peek(self, path):
+    def peek(self, path: str) -> tuple[object, bool]:
         """Return (value, found) for a dotted path and mark the key as used."""
         self.used.add(path)
         node = self.raw
@@ -111,14 +117,15 @@ class _Validator:
             node = node[part]
         return node, True
 
-    def _value(self, path):
+    def _value(self, path: str) -> object:
+        """The value at path, or _MISSING (and a problem recorded) if absent or empty."""
         val, found = self.peek(path)
         if not found or val is None or val == "" or val == []:
             self.problems.append(f"{path}: required (missing or empty)")
             return _MISSING
         return val
 
-    def ignore(self, path):
+    def ignore(self, path: str) -> None:
         """Mark a key (and everything below it) as used without validating it."""
         val, found = self.peek(path)
         if found and isinstance(val, dict):
@@ -127,7 +134,8 @@ class _Validator:
 
     # -- typed getters: return the raw value, or None after recording a problem
 
-    def text(self, path, pattern=None, hint=""):
+    def text(self, path: str, pattern: re.Pattern | None = None, hint: str = "") -> str | None:
+        """A text value, optionally matching a pattern."""
         val = self._value(path)
         if val is _MISSING:
             return None
@@ -136,7 +144,8 @@ class _Validator:
             return None
         return val
 
-    def choice(self, path, options):
+    def choice(self, path: str, options: tuple) -> object | None:
+        """A value that must be one of `options`."""
         val = self._value(path)
         if val is _MISSING:
             return None
@@ -145,7 +154,8 @@ class _Validator:
             return None
         return val
 
-    def integer(self, path, minimum=None):
+    def integer(self, path: str, minimum: int | None = None) -> int | None:
+        """An integer (booleans do not count), at least `minimum`."""
         val = self._value(path)
         if val is _MISSING:
             return None
@@ -154,7 +164,8 @@ class _Validator:
             return None
         return val
 
-    def number(self, path, minimum=None, maximum=None, min_open=False):
+    def number(self, path: str, minimum: float | None = None, maximum: float | None = None,
+               min_open: bool = False) -> float | str | None:
         """A number. PyYAML reads '3e-4' (no dot) as text: numeric text is accepted."""
         val = self._value(path)
         if val is _MISSING:
@@ -176,7 +187,8 @@ class _Validator:
             return None
         return val
 
-    def boolean(self, path):
+    def boolean(self, path: str) -> bool | None:
+        """true or false."""
         val = self._value(path)
         if val is _MISSING:
             return None
@@ -185,7 +197,7 @@ class _Validator:
             return None
         return val
 
-    def names(self, path, hint):
+    def names(self, path: str, hint: str) -> list[str] | None:
         """A non-empty list of identifiers."""
         val = self._value(path)
         if val is _MISSING:
@@ -195,7 +207,8 @@ class _Validator:
             return None
         return val
 
-    def numbers(self, path, integer=False, minimum=None, min_open=False):
+    def numbers(self, path: str, integer: bool = False, minimum: float | None = None,
+                min_open: bool = False) -> list[float] | None:
         """A non-empty list of numbers (the candidate values of a search).
 
         The cleaned list (numeric text such as '1e-3' turned into a number)
@@ -232,7 +245,18 @@ class _Validator:
         node[last] = cleaned
         return cleaned
 
-    def scalar(self, path):
+    def choices(self, path: str, options: tuple) -> list | None:
+        """A non-empty list whose items are each one of `options`."""
+        val = self._value(path)
+        if val is _MISSING:
+            return None
+        if not (isinstance(val, list) and all(x in options for x in val)):
+            self.problems.append(f"{path}: expected a list of values from {list(options)}, got {val!r}")
+            return None
+        return val
+
+    def scalar(self, path: str) -> object | None:
+        """A single value (not a list or a section)."""
         val = self._value(path)
         if val is _MISSING:
             return None
@@ -242,7 +266,8 @@ class _Validator:
         return val
 
 
-def _validate(v):
+def _validate(v: _Validator) -> None:
+    """Check every key of the config, section by section (problems are recorded in v)."""
     # ---- run
     v.text("run.name", NAME_RE, "letters, digits, _ and -")
 
@@ -312,15 +337,35 @@ def _validate(v):
             v.number(f"vae.{kind}_score.{key}", minimum, min_open=min_open)
 
     # ---- fusion
-    v.integer("fusion.hidden_dim", minimum=1)
-    v.integer("fusion.nhead", minimum=1)
+    hidden_dim = v.integer("fusion.hidden_dim", minimum=1)
+    nhead = v.integer("fusion.nhead", minimum=1)
+    token_dim = v.integer("fusion.token_dim", minimum=1)
+    v.integer("fusion.max_tokens", minimum=1)
     v.number("fusion.dropout", minimum=0, maximum=0.999)
     v.integer("fusion.epochs", minimum=1)
     v.integer("fusion.batch_size", minimum=1)
     v.number("fusion.lr", minimum=0, min_open=True)
+    v.number("fusion.lr_final_ratio", minimum=0, maximum=1)
+    v.number("fusion.grad_clip", minimum=0, min_open=True)
+    v.number("fusion.loss_recon_weight", minimum=0)
+    # the attention heads split the token width and the feed-forward width evenly
+    if nhead and token_dim and token_dim % nhead:
+        v.problems.append(f"fusion.token_dim: {token_dim} is not divisible by fusion.nhead ({nhead})")
+    if nhead and hidden_dim and hidden_dim % nhead:
+        v.problems.append(f"fusion.hidden_dim: {hidden_dim} is not divisible by fusion.nhead ({nhead})")
 
     # ---- diffusion
     v.names("diffusion.search_phases", "phase names, e.g. phase1")
+    # candidate values of the diffusion search (several = searched, one = fixed)
+    v.numbers("diffusion.search.steps", integer=True, minimum=1)
+    v.numbers("diffusion.search.num_timesteps", integer=True, minimum=1)
+    v.numbers("diffusion.search.lr", minimum=0, min_open=True)
+    v.choices("diffusion.search.scheduler", DIFFUSION_SCHEDULERS)
+    # values used when a phase is skipped, and in phase 1 for the settings not searched yet
+    v.integer("diffusion.fallback.steps", minimum=1)
+    v.integer("diffusion.fallback.num_timesteps", minimum=1)
+    v.number("diffusion.fallback.lr", minimum=0, min_open=True)
+    v.choice("diffusion.fallback.scheduler", DIFFUSION_SCHEDULERS)
     v.integer("diffusion.num_samples", minimum=1)
     v.boolean("diffusion.use_min_snr")
     v.number("diffusion.snr_gamma", minimum=0, min_open=True)
@@ -335,7 +380,8 @@ def _validate(v):
     v.number("decoding.ord_temp", minimum=0, min_open=True)
 
 
-def _leaves(node, prefix=""):
+def _leaves(node: dict, prefix: str = "") -> set[str]:
+    """Dotted paths of all the values of a nested dict (an empty section counts as a value)."""
     out = set()
     for key, val in node.items():
         path = f"{prefix}{key}"
@@ -346,13 +392,14 @@ def _leaves(node, prefix=""):
     return out
 
 
-def _to_namespace(node):
+def _to_namespace(node: object) -> object:
+    """Nested dicts -> nested attributes (cfg.vae.z_dim)."""
     if isinstance(node, dict):
         return SimpleNamespace(**{k: _to_namespace(v) for k, v in node.items()})
     return node
 
 
-def _apply_override(raw, item):
+def _apply_override(raw: dict, item: str) -> None:
     """--set section.key=value (the value is read as YAML: 128, 2.0, true, [a, b])."""
     if "=" not in item:
         raise ConfigError([f"--set {item!r}: expected key=value"])
@@ -370,12 +417,13 @@ def _apply_override(raw, item):
     node[last] = value
 
 
-def load_config(path, overrides=()):
+def load_config(path: str, overrides: tuple[str, ...] | list[str] = ()) -> Config:
     """Return the validated config as nested attributes (cfg.fusion.epochs, ...).
 
     The raw dictionary, with overrides applied, is available as cfg.raw so that
     it can be saved next to the results.
     """
+    # 1. read the YAML file
     if not os.path.isfile(path):
         raise ConfigError([f"config file not found: {path}"])
     try:
@@ -386,9 +434,11 @@ def load_config(path, overrides=()):
     if not isinstance(raw, dict):
         raise ConfigError([f"{path} must be a YAML file with sections (run:, input:, ...): "
                            "copy run.config.example.yaml and fill it in"])
+    # 2. apply the --set overrides
     for item in overrides:
         _apply_override(raw, item)
 
+    # 3. validate every key; keys never read are unknown (typo protection)
     validator = _Validator(raw)
     _validate(validator)
     problems = validator.problems
@@ -397,6 +447,7 @@ def load_config(path, overrides=()):
     if problems:
         raise ConfigError(problems)
 
+    # 4. nested attributes, plus the raw dict (saved next to the results)
     cfg = _to_namespace(raw)
     cfg.raw = raw
     return cfg

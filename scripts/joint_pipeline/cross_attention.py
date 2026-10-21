@@ -16,11 +16,11 @@ Architecture per modality:
     out_proj  →  delta (B, d)   [initialised to zero → identity at start]
     output = z + delta
 
-Key design parameters:
-    d_tok    : token dimension, kept small (16–32) to avoid overparameterising
-               in_proj when d_latent is small (64–128).
-    n_tok    : number of tokens per modality = min(n_features, max_tok).
-    max_tok  : hard cap on token count (default 32).
+Key design parameters (all given explicitly, from the run config via train_fusion.py):
+    d_tok    : token dimension (config fusion.token_dim), kept small to avoid
+               overparameterising in_proj when d_latent is small.
+    n_tok_*  : number of tokens per modality = min(n_features, fusion.max_tokens),
+               computed by train_fusion.py and saved in the checkpoint.
     hidden_dim: FFN width, independent of d_tok.
 
 Module structure:
@@ -97,44 +97,34 @@ class LatentFusion(nn.Module):
         d_cat (int)            : Dimension of the cat/ord latent vector.
         d_cont (int)           : Dimension of the continuous latent vector.
         hidden_dim (int)       : FFN width inside each cross-attention block.
-        nhead (int)            : Number of attention heads (must divide d_tok).
-        n_tok (int)            : Fallback token count if n_*_features not given.
+        nhead (int)            : Number of attention heads (must divide d_tok and hidden_dim).
+        d_tok (int)            : Token dimension (config fusion.token_dim).
         dropout (float)        : Dropout rate in attention and FFN layers.
-        n_cat_features (int)   : Number of cat/ord features (sets n_tok_cat).
-        n_cont_features (int)  : Number of continuous features (sets n_tok_cont).
-        d_tok (int | None)     : Token dimension; defaults to max(16, hidden_dim//4).
-        max_tok (int)          : Hard cap on n_tok_cat and n_tok_cont (default 32).
+        n_tok_cat (int)        : Number of tokens of the cat/ord side.
+        n_tok_cont (int)       : Number of tokens of the continuous side.
+
+    Every argument is required: nothing is guessed, so a network rebuilt from a checkpoint
+    (encode_joint_latents.py) has exactly the sizes it was trained with.
     """
 
     def __init__(
         self,
         d_cat,
         d_cont,
-        hidden_dim=64,
-        nhead=4,
-        n_tok=8,
-        dropout=0.1,
-        n_cat_features=None,
-        n_cont_features=None,
-        d_tok=None,
-        max_tok=32,
-        **kwargs,
+        *,
+        hidden_dim,
+        nhead,
+        d_tok,
+        dropout,
+        n_tok_cat,
+        n_tok_cont,
     ):
         super().__init__()
         self.d_cat  = d_cat
         self.d_cont = d_cont
-
-        # Dimension des tokens : petite pour éviter la sur-paramétrisation
-        # Règle : d_tok ≈ d_latent / n_tok pour que in_proj reste ~carré
-        if d_tok is None:
-            d_tok = max(16, hidden_dim // 4)
-        # d_tok doit être divisible par nhead
-        d_tok = max(nhead, (d_tok // nhead) * nhead)
         self.d_tok = d_tok
-
-        # Nombre de tokens par modalité (plafonné à max_tok)
-        self.n_tok_cont = min(n_cont_features if n_cont_features is not None else n_tok, max_tok)
-        self.n_tok_cat  = min(n_cat_features  if n_cat_features  is not None else n_tok, max_tok)
+        self.n_tok_cat = n_tok_cat
+        self.n_tok_cont = n_tok_cont
 
         assert hidden_dim % nhead == 0, (
             f"hidden_dim ({hidden_dim}) doit être divisible par nhead ({nhead})"
@@ -239,6 +229,7 @@ class LatentFusion(nn.Module):
         cat_denorm,
         cont_denorm,
         C_real,
+        recon_weight,
     ):
         """Compute the fusion training loss.
 
@@ -248,7 +239,7 @@ class LatentFusion(nn.Module):
         there is no fallback to a latent-space loss, because a fusion trained without the
         correlation target would be silently useless.
 
-        Loss = MSE(C_batch, C_real)  +  0.05 * MSE(z_enriched, z_original)
+        Loss = MSE(C_batch, C_real)  +  recon_weight * MSE(z_enriched, z_original)
 
         Args:
             z_cat (Tensor)      : Original cat/ord latents (B, d_cat).
@@ -260,6 +251,7 @@ class LatentFusion(nn.Module):
             cat_denorm (tuple)  : (mean, std) tensors to denormalise cat latents before decoding.
             cont_denorm (tuple) : (mean, std) tensors to denormalise cont latents before decoding.
             C_real (Tensor)     : Real cross-correlation matrix (n_cat + n_ord, n_cont).
+            recon_weight (float): Weight of the reconstruction regulariser (config fusion.loss_recon_weight).
 
         Returns:
             Tensor: Scalar loss value.
@@ -284,7 +276,7 @@ class LatentFusion(nn.Module):
 
         loss_corr = F.mse_loss(C_batch, C_real)
 
-        return loss_corr + 0.05 * loss_recon
+        return loss_corr + recon_weight * loss_recon
 
 
 CrossAttentionFusion = LatentFusion

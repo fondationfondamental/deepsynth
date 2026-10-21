@@ -18,25 +18,78 @@ export PYTHONPATH=.
 
 `requirements.txt` = direct libraries (edit this). `requirements.lock` = every package pinned (generated, installed by `install.py`, commit both). The lock stops sub-dependencies from drifting and breaking the old pins.
 
+## Configure
+
+Copy `run.config.example.yaml` to `my_run.config.yaml` (git ignores `*.config.yaml`) and fill it in. It is a YAML file with sections (`run`, `input`, `preprocessing`, `conditioning`, `vae`, `fusion`, `diffusion`, `decoding`). **Every key is required** (no defaults), so the config is a complete record of the run. `vae.categorical_search` and `vae.continuous_search` list the candidate values each VAE's grid search tries (several values = searched, one value = fixed). `vae.categorical_fallback` and `vae.continuous_fallback` give one value per setting, used only if its search phase is skipped and, in phase 1, for the settings no phase has chosen yet. `vae.categorical_training` and `vae.continuous_training` hold the fixed training settings of each VAE (learning rate, patience, number of runs, seed, ...), used by its search and its final training. `vae.categorical_score` and `vae.continuous_score` hold the weights of the score that grades a trained VAE: it decides the search winner and which final run the later stages use. `diffusion.search` lists the candidate values of the diffusion search (several = searched, one = fixed) and `diffusion.fallback` gives its starting values; the config comments say where the original values come from.
+
+- Override a value: `--set fusion.epochs=100`
+
+## Dry run: check everything before you run
+```bash
+python run_pipeline.py --config my_run.config.yaml --dry-run
+```
+It executes nothing and creates no folder. It takes seconds, so a mistake does not cost hours of training. It prints:
+
+1. **The run**: name, input, conditioning columns and the main settings.
+2. **Verification**, one line per check, each `OK`, `WARN` or `ERROR`:
+   - `config`: every key is present and valid. A bad config is reported on its own, all problems together.
+   - `input`: the files match the config (names row, type row, patient id column, visit table, conditioning columns).
+   - `stages`: each stage script exists, every argument the pipeline gives it exists, every required argument is given.
+   - `defaults`: `OK` if no script argument falls back to a built-in path. If not, `WARN` and a list explains each one: a script that reads its own default path may silently use an old file.
+3. **The stages**: number, name and what each does.
+
+`ERROR` means a real run would stop before starting. The exit code is then 2, and 0 otherwise. With `--commands` it also prints the exact command of each stage.
+
+Example (shortened):
+```
+Run          : my-run  ->  experiments/2026-10-21_my-run/
+Input        : single CSV  data/my_data.csv  (patient id: id*)
+Conditioning : sex, arm
+
+Verification
+  OK     config      every key is present and valid
+  OK     input       files match the config (0 warning(s))
+  OK     stages      14 scripts found, every argument given exists, every required argument is given
+  OK     defaults    no argument falls back to a default path
+
+ #  Stage              What it does
+ 0  prepare_processed  raw data -> encoded numbers (processed/)
+ 1  vae_cat_search     search the settings of the categorical VAE
+ ...
+18 stages. Dry run: nothing was executed, no folder was created.
+```
+
 ## Run
+
+Once the dry run shows no `ERROR`:
 
 ```bash
 python run_pipeline.py --config my_run.config.yaml
 ```
 
-Copy `run.config.example.yaml` to `my_run.config.yaml` (git ignores `*.config.yaml`) and fill it in. It is a YAML file with sections (`run`, `input`, `preprocessing`, `conditioning`, `vae`, `fusion`, `diffusion`, `decoding`). **Every key is required** (no defaults), so the config is a complete record of the run. `vae.categorical_search` and `vae.continuous_search` list the candidate values each VAE's grid search tries (several values = searched, one value = fixed). `vae.categorical_fallback` and `vae.continuous_fallback` give one value per setting, used only if its search phase is skipped and, in phase 1, for the settings no phase has chosen yet. `vae.categorical_training` and `vae.continuous_training` hold the fixed training settings of each VAE (learning rate, patience, number of runs, seed, ...), used by its search and its final training. `vae.categorical_score` and `vae.continuous_score` hold the weights of the score that grades a trained VAE: it decides the search winner and which final run the later stages use.
-
-- Override a value: `--set fusion.epochs=100`
-- Check without running: `--dry-run` executes nothing and verifies: the config (every key present and valid), the input files (names row, type row, patient id, visit table, conditioning columns), the 14 stage scripts (they exist, every argument the pipeline gives them exists, every required argument is given), and which arguments a script would fill with a default path because the pipeline does not give them (a hidden dependency on files outside the run). It then shows the 18 stages with what each does. Errors stop a real run too; add `--commands` to also print the full command of every stage.
-
 Everything one run produces lives in `experiments/<YYYY-MM-DD>_<run-name>/` (a `_2`, `_3`... suffix is added if it exists): `config.yaml` (the settings used), `logs/`, `processed/`, and one folder per stage.
 
 The runner code is in `scripts/pipeline/` (`config.py`, `preflight.py`, `stages.py`, `runner.py`).
 
+## What is in the config, and what stays in the code
+The config holds everything you may want to change to run or tune an experiment: the input and preprocessing, the conditioning, the VAE searches (`*_search`, `*_fallback`), the VAE training (`*_training`) and score (`*_score`), and the fusion. None of it is built into the scripts, and the config saved in each experiment folder is a complete record of the run.
+
+A few numbers stay in the code on purpose, because they are not experiment settings:
+
+1. **Network structure** (how deep the networks are). Changing it changes the shape of the saved weights, so earlier checkpoints would no longer fit. The sizes that do vary (`hidden_dim`, `z_dim`, `emb_dim`, mixture components, token counts) are config settings, and every later stage reads them back from the saved weights.
+   - Categorical VAE encoder: 2 residual blocks with dropout 0.1, in `scripts/vae_cat/vae_tabular.py` (`ResidualMLP`, built with `n_layers=2`).
+   - Continuous VAE encoder: a transformer block of 2 layers (one head, because each patient is a single item) with a feed-forward layer 4 times wider, in `scripts/vae_continue/vae_tabular.py` (`TransformerBlock`).
+   - Fusion: the layer structure (attention, normalisation, feed-forward, output projections starting at zero), in `scripts/joint_pipeline/cross_attention.py` (`LatentFusion`).
+2. **Numerical safety**: tiny numbers that avoid dividing by zero or overflowing, such as the `1e-8` and `1e-6` in normalisations and ratios (`cross_attention.py`, `train_fusion.py`, both `vae_tabular.py` and `phased_search.py`) and the limits on the width of the Gaussians of the continuous VAE (`scripts/vae_continue/vae_tabular.py`).
+3. **The shape of the correlation loss** of both VAEs, in `ssim_correlation_loss*` of both `vae_tabular.py` files: the Gaussian window (up to 7, width 1.5), and a block term (0.1) that is only used when questionnaire groups are given (the pipeline gives none). Its weight and thresholds are config settings.
+4. **The shape of the VAE score**: how the latent variance is normalised (`latent_var / (latent_var + 1)`) in `evaluate_model` of both `phased_search.py` files. The weights of the score are config settings.
+
+(The diffusion scripts are not covered by this list yet.)
+
 ## Pipeline stages (in order)
 
 1. `prepare_processed`: preprocessing (see below)
-2. `vae_cat_search` / `vae_cat_train` / `vae_cat_decode`: VAE for categorical + ordinal variables (hyperparameter search, 3 training runs, reconstruction check)
+2. `vae_cat_search` / `vae_cat_train` / `vae_cat_decode`: VAE for categorical + ordinal variables (hyperparameter search, several training runs, reconstruction check)
 3. `vae_continue_search` / `_train` / `_decode`: same for continuous variables
 4. `copy_latents`: extract the latents of both VAEs
 5. `train_fusion`: train the cross-attention layer that merges the two latent spaces

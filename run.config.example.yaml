@@ -183,12 +183,26 @@ diffusion:
     num_timesteps: 1000
     lr: 2e-5
     scheduler: linear
-  num_samples: 1000           # number of synthetic patients
-  use_min_snr: true
+  # Training and sampling of the diffusion model. The SAME values are used by the search and by the final run.
+  num_samples: 1000           # synthetic patients to generate: a number, or "real" = as many as real patients
+  hidden_layers: [256, 256]   # widths of the hidden layers of the denoising network
+  dropout: 0.0
+  batch_size: 256             # latent vectors per training step
+  weight_decay: 1e-4
+  seed: 0                     # random seed of the diffusion training and sampling
+  gaussian_loss_type: mse     # mse | kl
+  gaussian_parametrization: x0   # what the network predicts: x0 (the clean latent) | eps (the added noise)
+  use_min_snr: true           # re-weights the loss across noise levels (cap: snr_gamma)
   snr_gamma: 5.0
   correlation_weight: 0.0
-  cfg_scale: 1.5              # classifier-free guidance strength (1.0 = no guidance)
-  gaussian_parametrization: x0   # x0 | eps
+  p_uncond: 0.15              # share of training samples whose conditioning is hidden (classifier-free guidance)
+  cfg_scale: 1.5              # classifier-free guidance strength at generation (1.0 = no guidance)
+  val_fraction: 0.1           # share of patients held out as validation: NOT used to train the diffusion
+  test_fraction: 0.1          # share of patients held out as test: NOT used to train the diffusion
+  sample_batch_size: 2000     # latent vectors generated at once (memory and speed only)
+  clip_low: -4.0              # generated latent values are cut to [clip_low, clip_high]
+  clip_high: 4.0
+  score_latent_weight: 0.2    # search score = fidelity of the decoded data + this x the latent statistics
 
 decoding:
   sample_cats: true

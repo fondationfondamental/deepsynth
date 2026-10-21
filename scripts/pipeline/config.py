@@ -366,12 +366,32 @@ def _validate(v: _Validator) -> None:
     v.integer("diffusion.fallback.num_timesteps", minimum=1)
     v.number("diffusion.fallback.lr", minimum=0, min_open=True)
     v.choice("diffusion.fallback.scheduler", DIFFUSION_SCHEDULERS)
-    v.integer("diffusion.num_samples", minimum=1)
+    # number of synthetic patients: a number, or "real" = as many as real patients
+    num_samples, _ = v.peek("diffusion.num_samples")
+    if not (num_samples == "real" or (isinstance(num_samples, int) and not isinstance(num_samples, bool) and num_samples >= 1)):
+        v.problems.append(f'diffusion.num_samples: expected an integer >= 1 or "real", got {num_samples!r}')
     v.boolean("diffusion.use_min_snr")
     v.number("diffusion.snr_gamma", minimum=0, min_open=True)
     v.number("diffusion.correlation_weight", minimum=0)
     v.number("diffusion.cfg_scale", minimum=1)
     v.choice("diffusion.gaussian_parametrization", ("x0", "eps"))
+    v.choice("diffusion.gaussian_loss_type", ("mse", "kl"))
+    v.numbers("diffusion.hidden_layers", integer=True, minimum=1)
+    v.number("diffusion.dropout", minimum=0, maximum=0.999)
+    v.integer("diffusion.batch_size", minimum=1)
+    v.number("diffusion.weight_decay", minimum=0)
+    v.integer("diffusion.seed", minimum=0)
+    v.number("diffusion.p_uncond", minimum=0, maximum=0.999)
+    v.integer("diffusion.sample_batch_size", minimum=1)
+    clip_low = v.number("diffusion.clip_low")
+    clip_high = v.number("diffusion.clip_high")
+    if clip_low is not None and clip_high is not None and float(clip_low) >= float(clip_high):
+        v.problems.append(f"diffusion.clip_low ({clip_low}) must be lower than diffusion.clip_high ({clip_high})")
+    val_fraction = v.number("diffusion.val_fraction", minimum=0, maximum=0.99)
+    test_fraction = v.number("diffusion.test_fraction", minimum=0, maximum=0.99)
+    if val_fraction is not None and test_fraction is not None and float(val_fraction) + float(test_fraction) >= 1:
+        v.problems.append("diffusion.val_fraction + diffusion.test_fraction must be below 1 (the rest trains the model)")
+    v.number("diffusion.score_latent_weight", minimum=0)
 
     # ---- decoding
     v.boolean("decoding.sample_cats")

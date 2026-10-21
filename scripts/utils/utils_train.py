@@ -15,6 +15,28 @@ import lib
 from tab_ddpm.modules import MLPDiffusion, MLPDiffusionMultiCond, ResNetDiffusion
 
 
+def denoiser_params(hidden_layers: list[int], dropout: float) -> dict:
+    """Parameters of the MLP denoiser: one definition for the diffusion search and the final run."""
+    return {
+        "num_classes": 0,
+        "is_y_cond": True,
+        "rtdl_params": {"d_layers": list(hidden_layers), "dropout": dropout},
+    }
+
+
+def latent_transform_config(seed: int) -> dict:
+    """The (no-op) transformations of the latent dataset: one definition for the search and the final run."""
+    return {
+        "seed": seed,
+        "normalization": None,
+        "num_nan_policy": None,
+        "cat_nan_policy": None,
+        "cat_min_frequency": None,
+        "cat_encoding": None,
+        "y_policy": "default",
+    }
+
+
 # crée le modèle de diffusion qui va prédire les paramètres du bruit
 # reçoit xt et t et renvoie x0 ou bruit
 def get_model(

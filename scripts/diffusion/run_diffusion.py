@@ -27,6 +27,7 @@ import torch
 
 from scripts.diffusion.sample import sample as sample_diffusion
 from scripts.diffusion.train import train
+from scripts.utils.utils_train import denoiser_params, latent_transform_config
 
 
 def main():
@@ -39,8 +40,9 @@ def main():
       - Samples num_samples new latent vectors from the trained model using
         Classifier-Free Guidance when conditioning is provided.
 
-    The number of samples defaults to the size of the real latent dataset so
-    the synthetic dataset matches the real one in size.
+    --num_samples is a number, or "real" for as many synthetic patients as real ones.
+    Every training and sampling setting is required (no built-in default): in the
+    pipeline they come from the run config, the same values as in the diffusion search.
 
     Inputs (CLI args):
         --latent_npy              : Joint latent vectors to train on (.npy).
@@ -70,41 +72,46 @@ def main():
         help="Path to continuous variables .npy to concatenate with latents",
     )
     p.add_argument("--parent_dir", required=True)
-    p.add_argument("--steps", type=int, default=20000)
-    p.add_argument("--batch_size", type=int, default=256)
-    p.add_argument("--lr", type=float, default=1e-5)
-    p.add_argument("--weight_decay", type=float, default=1e-4)
-    p.add_argument("--num_timesteps", type=int, default=2000)
-    p.add_argument("--scheduler", default="linear")
-    p.add_argument("--gaussian_loss_type", default="mse")
-    p.add_argument("--gaussian_parametrization", default="eps", choices=["eps", "x0"])
+    # The four searched settings come from --best_diffusion_json (the search result), or are given by hand
+    p.add_argument("--steps", type=int, default=None)
+    p.add_argument("--lr", type=float, default=None)
+    p.add_argument("--num_timesteps", type=int, default=None)
+    p.add_argument("--scheduler", default=None, choices=["linear", "cosine"])
+    # Every other training/sampling setting is required: in the pipeline it comes from the run config,
+    # the same values as in the diffusion search
+    p.add_argument("--batch_size", type=int, required=True)
+    p.add_argument("--weight_decay", type=float, required=True)
+    p.add_argument("--gaussian_loss_type", required=True, choices=["mse", "kl"])
+    p.add_argument("--gaussian_parametrization", required=True, choices=["eps", "x0"])
     p.add_argument(
         "--use_min_snr",
         action="store_true",
     )
-    p.add_argument(
-        "--snr_gamma",
-        type=float,
-        default=5.0,
-    )
+    p.add_argument("--snr_gamma", type=float, required=True)
+    p.add_argument("--hidden_layers", type=int, nargs="+", required=True,
+                   help="Widths of the hidden layers of the denoising network")
+    p.add_argument("--dropout", type=float, required=True)
     p.add_argument("--device", default=("cuda" if torch.cuda.is_available() else "cpu"))
-    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--seed", type=int, required=True)
+    p.add_argument("--val_fraction", type=float, required=True,
+                   help="Share of the latents held out as validation (not used to train)")
+    p.add_argument("--test_fraction", type=float, required=True,
+                   help="Share of the latents held out as test (not used to train)")
     p.add_argument("--real_data_path", default=None, help="Prepared dataset folder (only needed without --latent_npy)")
     p.add_argument("--sample", action="store_true", default=True)
     p.add_argument("--no-sample", action="store_false", dest="sample")
     p.add_argument("--skip_train", action="store_true", default=False,
                    help="Skip training and only run sampling (model_ema.pt must already exist)")
-    p.add_argument("--num_samples", type=int, default=None)
-    p.add_argument("--match_real_size", action="store_true", default=True)
-    p.add_argument("--no-match_real_size", action="store_false", dest="match_real_size")
-    p.add_argument("--sample_batch_size", type=int, default=2000)
+    p.add_argument("--num_samples", required=True,
+                   help='Number of synthetic patients to generate, or "real" for as many as real patients')
+    p.add_argument("--sample_batch_size", type=int, required=True)
     p.add_argument("--model_path", default=None)
-    p.add_argument("--clip_low", type=float, default=-4.0)
-    p.add_argument("--clip_high", type=float, default=4.0)
+    p.add_argument("--clip_low", type=float, required=True)
+    p.add_argument("--clip_high", type=float, required=True)
     p.add_argument(
         "--correlation_weight",
         type=float,
-        default=0.0,
+        required=True,
         help="Weight for correlation regularization during diffusion training",
     )
     p.add_argument(
@@ -125,16 +132,18 @@ def main():
     p.add_argument(
         "--cfg_scale",
         type=float,
-        default=3.0,
+        required=True,
         help="Classifier-Free Guidance scale at sampling. 1.0 = no guidance.",
     )
     p.add_argument(
         "--p_uncond",
         type=float,
-        default=0.15,
+        required=True,
         help="Probability of dropping conditioning during training (CFG dropout).",
     )
     args = p.parse_args()
+    if args.num_samples != "real" and not (args.num_samples.isdigit() and int(args.num_samples) >= 1):
+        p.error('--num_samples must be an integer >= 1 or "real"')
 
     if args.best_vae_json:
         with open(args.best_vae_json, "r", encoding="utf-8") as f:
@@ -153,20 +162,13 @@ def main():
     if args.best_diffusion_json:
         with open(args.best_diffusion_json, "r", encoding="utf-8") as f:
             best_diff = json.load(f)
-        if "steps" in best_diff:
-            args.steps = int(best_diff["steps"])
-        if "lr" in best_diff:
-            args.lr = float(best_diff["lr"])
-        if "num_timesteps" in best_diff:
-            args.num_timesteps = int(best_diff["num_timesteps"])
-        if "scheduler" in best_diff:
-            args.scheduler = str(best_diff["scheduler"])
-        if "clip_low" in best_diff:
-            args.clip_low = float(best_diff["clip_low"])
-        if "clip_high" in best_diff:
-            args.clip_high = float(best_diff["clip_high"])
-        if "sample_batch_size" in best_diff:
-            args.sample_batch_size = int(best_diff["sample_batch_size"])
+        # only the searched settings are read from the search result
+        for key, cast in (("steps", int), ("lr", float), ("num_timesteps", int), ("scheduler", str)):
+            if key in best_diff:
+                setattr(args, key, cast(best_diff[key]))
+    missing = [k for k in ("steps", "lr", "num_timesteps", "scheduler") if getattr(args, k) is None]
+    if missing:
+        p.error(f"{missing} are required: give them, or give --best_diffusion_json")
 
     os.makedirs(args.parent_dir, exist_ok=True)
 
@@ -200,26 +202,11 @@ def main():
             f"{cond_cfg.get('columns')} (cardinalities={cond_cardinalities})"
         )
 
-    model_params = {
-        "num_classes": 0,
-        "is_y_cond": True,
-        "rtdl_params": {
-            "d_layers": [256, 256],
-            "dropout": 0.0,
-        },
-    }
+    model_params = denoiser_params(args.hidden_layers, args.dropout)
     if model_type == "mlp_multicond":
         model_params["p_uncond"] = args.p_uncond
 
-    T_dict = {
-        "seed": args.seed,
-        "normalization": None,
-        "num_nan_policy": None,
-        "cat_nan_policy": None,
-        "cat_min_frequency": None,
-        "cat_encoding": None,
-        "y_policy": "default",
-    }
+    T_dict = latent_transform_config(args.seed)
 
     if args.skip_train:
         print("[INFO] --skip_train: skipping training, using existing model_ema.pt")
@@ -246,6 +233,8 @@ def main():
             device=torch.device(args.device),
             seed=args.seed,
             correlation_weight=args.correlation_weight,
+            latent_val_frac=args.val_fraction,
+            latent_test_frac=args.test_fraction,
         )
 
     if args.sample:
@@ -257,8 +246,9 @@ def main():
                 raise ValueError("--real_data_path is required when --latent_npy is not given")
             real_data_path = args.real_data_path
 
-        num_samples = args.num_samples
-        if args.match_real_size or num_samples is None:
+        # --num_samples: a number, or "real" = as many synthetic patients as real ones
+        num_samples = None if args.num_samples == "real" else int(args.num_samples)
+        if num_samples is None:
             if args.latent_npy is not None and os.path.exists(args.latent_npy):
                 num_samples = int(np.load(args.latent_npy, mmap_mode="r").shape[0])
             else:

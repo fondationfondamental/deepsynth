@@ -89,8 +89,20 @@ timesteps {1000, 3000}, lr also 2e-5) and was reduced in May 2026; the reason is
 
 Phase 2 is intentionally skipped (decoding parameters are set at decoding time, not here).
 
-Each configuration is scored by a composite metric written to `best_phase.json`.
-Phase 3 starts from the best Phase 1 config.
+Each candidate is trained with **the same recipe as the final run**: all the training and sampling settings
+(`gaussian_parametrization`, min-SNR, `p_uncond`, `cfg_scale`, denoiser layers, batch size, held-out shares, ...)
+come from the `diffusion:` block of the run config, and the pipeline gives the same values to this search and to
+`run_diffusion.py`. Only `steps`, `num_timesteps`, `lr` and `scheduler` are searched.
+
+Each candidate is scored (lower is better) on the **decoded synthetic data**: its generated latents are decoded with the
+VAEs, exactly as the final decoding does (settings from the `decoding:` block), and compared with the real data:
+
+    score = mean_jsd + mean_wasserstein + frobenius_norm_normalized + score_latent_weight x latent_stats
+
+where `latent_stats` = mean |mean| + mean |std - 1| of the generated latents (a guardrail), and `score_latent_weight`
+is `diffusion.score_latent_weight` (0.2 in the original setting). If the decoding arguments (`--joint_config_path`
+and the four VAE arguments) are not given, only the latent statistics are used. The result is written to
+`best_phase.json`. Phase 3 starts from the best Phase 1 config.
 
 **Outputs:** `exp/diffusion/search/` (includes `best_phase.json`, `best_phase1.json`, `best_phase3.json`)
 
@@ -119,8 +131,12 @@ Main entry point. Calls `train.py` then `sample.py` in sequence.
 | `--use_min_snr --snr_gamma 5.0` | — | Min-SNR loss weighting: balances gradient contributions across timesteps so high-noise steps don't dominate. |
 | `--cfg_scale 1.5` | — | Classifier-free guidance strength at sampling. `1.0` = no guidance, higher = stronger conditioning. |
 | `--correlation_weight 0.0` | — | Correlation regularization during training (currently disabled). |
-| `--num_samples 1000` | — | Number of synthetic patients to generate. |
-| `--best_diffusion_json` | `exp/diffusion/search/best_phase.json` | Overrides `steps`, `lr`, `num_timesteps`, `scheduler` from the search results. |
+| `--num_samples` | config `diffusion.num_samples` | Number of synthetic patients to generate: a number, or `real` for as many as real patients. |
+| `--best_diffusion_json` | `exp/diffusion/search/best_phase.json` | Gives `steps`, `lr`, `num_timesteps`, `scheduler` from the search results (the only settings read from it). |
+| all other settings | config `diffusion:` block | `batch_size`, `weight_decay`, `seed`, `hidden_layers`, `dropout`, `p_uncond`, `val_fraction`, `test_fraction`, `sample_batch_size`, `clip_low`, `clip_high`, ... All required: none has a built-in default. |
+
+`val_fraction` and `test_fraction` are the shares of the latents held out and **not used to train** the diffusion model
+(10 % each in the original setting; set them to 0 to train on every patient).
 
 If `--cond_npy` is provided, the model switches automatically to the `mlp_multicond`
 backbone, which supports classifier-free guidance.

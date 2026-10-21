@@ -79,6 +79,23 @@ def _diffusion_search_args(search: SimpleNamespace, fallback: SimpleNamespace) -
     return ["--search_grid", json.dumps(vars(search)), "--search_fallback", json.dumps(start)]
 
 
+def _diffusion_recipe_args(diff: SimpleNamespace) -> list[Arg]:
+    """The diffusion training and sampling settings. The search and the final run get the same ones."""
+    return [
+        "--batch_size", diff.batch_size, "--weight_decay", diff.weight_decay,
+        "--gaussian_loss_type", diff.gaussian_loss_type,
+        "--gaussian_parametrization", diff.gaussian_parametrization,
+        *(["--use_min_snr"] if diff.use_min_snr else []), "--snr_gamma", diff.snr_gamma,
+        "--correlation_weight", diff.correlation_weight,
+        "--cfg_scale", diff.cfg_scale, "--p_uncond", diff.p_uncond,
+        "--hidden_layers", *diff.hidden_layers, "--dropout", diff.dropout,
+        "--seed", diff.seed,
+        "--sample_batch_size", diff.sample_batch_size,
+        "--clip_low", diff.clip_low, "--clip_high", diff.clip_high,
+        "--val_fraction", diff.val_fraction, "--test_fraction", diff.test_fraction,
+    ]
+
+
 def _score_args(score: SimpleNamespace) -> list[str]:
     """--score (JSON): the settings of the VAE score, from its config block."""
     return ["--score", json.dumps(_numbers(score))]
@@ -252,19 +269,30 @@ def build_stages(cfg: Config, exp_dir: str | Path) -> list[Stage]:
             *_diffusion_search_args(diff.search, diff.fallback),
             "--processed_csv", data_csv,
             "--cond_npy", cond_npy,
-            "--cond_cardinalities_json", cond_card]),
-        Stage("diffusion_run", f"train the diffusion model, generate {diff.num_samples} synthetic patients", "scripts/diffusion/run_diffusion.py", [
+            "--cond_cardinalities_json", cond_card,
+            *_diffusion_recipe_args(diff),
+            # candidates are scored on the decoded synthetic data, decoded like the final run decodes it
+            "--joint_config_path", P("joint_latents", "joint_config.json"),
+            "--vae_cat_metrics", cat_metrics,
+            "--vae_cont_metrics", cont_metrics,
+            "--vae_cat_model_dir", cat_model_dir,
+            "--vae_cont_model_dir", cont_model_dir,
+            *(["--sample_cats"] if dec.sample_cats else []),
+            *(["--sample_ords"] if dec.sample_ords else []),
+            "--cat_temp", dec.cat_temp,
+            "--ord_temp", dec.ord_temp,
+            "--score_latent_weight", diff.score_latent_weight,
+            *(["--num_samples", diff.num_samples] if diff.num_samples != "real" else [])]),
+        Stage("diffusion_run", "train the diffusion model, generate "
+              + ("as many synthetic patients as real ones" if diff.num_samples == "real"
+                 else f"{diff.num_samples} synthetic patients"), "scripts/diffusion/run_diffusion.py", [
             "--latent_npy", P("joint_latents", "latents_joint.npy"),
             "--best_diffusion_json", P("diffusion", "search", "best_phase.json"),
             "--parent_dir", P("diffusion", "run"),
             "--num_samples", diff.num_samples,
-            *(["--use_min_snr"] if diff.use_min_snr else []),
-            "--snr_gamma", diff.snr_gamma,
-            "--correlation_weight", diff.correlation_weight,
+            *_diffusion_recipe_args(diff),
             "--cond_npy", cond_npy,
-            "--cond_cardinalities_json", cond_card,
-            "--cfg_scale", diff.cfg_scale,
-            "--gaussian_parametrization", diff.gaussian_parametrization]),
+            "--cond_cardinalities_json", cond_card]),
         Stage("decode_joint_latents", "generated latents -> synthetic table", "scripts/joint_pipeline/decode_joint_latents.py", [
             "--processed_csv", data_csv,
             "--latents_joint_path", P("diffusion", "run", "X_num_train.npy"),

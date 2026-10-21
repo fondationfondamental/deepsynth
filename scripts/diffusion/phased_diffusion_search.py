@@ -60,6 +60,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "joint_pipeline
 from fidelity_eval import load_synthetic, load_typed_real, marginal_fidelity, structural_fidelity
 from decode_joint_latents import decode_joint_latents
 from scripts.utils.search_grid import SEARCH_KEYS, parse_search_fallback, parse_search_grid
+from scripts.utils.utils_train import denoiser_params, latent_transform_config
 
 GRID_KEYS = SEARCH_KEYS["diffusion"]
 
@@ -71,13 +72,13 @@ class DiffusionConfig:
     lr: float
     num_timesteps: int
     scheduler: str
-    sample_batch_size: int = 2000
-    clip_low: float = -4.0
-    clip_high: float = 4.0
-    sample_cats: bool = False
-    sample_ords: bool = False
-    cat_temp: float = 1.2
-    ord_temp: float = 1.2
+    sample_batch_size: int
+    clip_low: float
+    clip_high: float
+    sample_cats: bool
+    sample_ords: bool
+    cat_temp: float
+    ord_temp: float
 
 
 config_cache = {}
@@ -160,7 +161,7 @@ def _fidelity_stats(decoded_csv: str, processed_csv: str) -> dict:
     }
 
 
-def _score(stats: dict) -> float:
+def _score(stats: dict, latent_weight: float) -> float:
     """
     Compute overall score for a diffusion configuration.
 
@@ -177,7 +178,7 @@ def _score(stats: dict) -> float:
         fidelity_score = (
             stats["mean_jsd"] + stats["mean_wasserstein"] + stats["frobenius_norm_normalized"]
         )
-        return fidelity_score + 0.2 * stat_score
+        return fidelity_score + latent_weight * stat_score
 
     return stat_score
 
@@ -212,7 +213,7 @@ def _run_config(
     model_type = "mlp_multicond" if cond_cardinalities else "mlp"
     run_model_params = dict(model_params)
     if model_type == "mlp_multicond":
-        run_model_params["p_uncond"] = 0.1
+        run_model_params["p_uncond"] = args.p_uncond
 
     # Check if model already exists (skip training if it does)
     model_path = os.path.join(run_dir, "model_ema.pt")
@@ -239,6 +240,10 @@ def _run_config(
             T_dict=T_dict,
             device=torch.device(args.device),
             seed=args.seed,
+            gaussian_parametrization=args.gaussian_parametrization,
+            correlation_weight=args.correlation_weight,
+            latent_val_frac=args.val_fraction,
+            latent_test_frac=args.test_fraction,
         )
 
     # Check if samples already exist (skip sampling if they do)
@@ -289,6 +294,8 @@ def _run_config(
             clip_high=cfg.clip_high,
             device=torch.device(args.device),
             seed=args.seed,
+            gaussian_parametrization=args.gaussian_parametrization,
+            cfg_scale=args.cfg_scale if model_type == "mlp_multicond" else 1.0,
         )
     stats = _latent_stats(latents_path)
 
@@ -312,6 +319,10 @@ def _run_config(
                 vae_cont_model_dir=args.vae_cont_model_dir,
                 out_csv=decoded_csv,
                 processed_csv=args.processed_csv,
+                sample_cats=cfg.sample_cats,
+                sample_ords=cfg.sample_ords,
+                cat_temp=cfg.cat_temp,
+                ord_temp=cfg.ord_temp,
             )
         stats.update(_fidelity_stats(decoded_csv, args.processed_csv))
 
@@ -319,11 +330,11 @@ def _run_config(
         **asdict(cfg),
         "run_dir": run_dir,
         **stats,
-        "score": _score(stats),
+        "score": _score(stats, args.score_latent_weight),
     }
 
 
-def _phase1_configs(grid: dict, fallback: dict) -> List[DiffusionConfig]:
+def _phase1_configs(grid: dict, fallback: dict, sampling: dict) -> List[DiffusionConfig]:
     """Generate Phase 1 candidate configurations.
 
     Performs a grid search over (steps, num_timesteps) to find the best
@@ -333,6 +344,7 @@ def _phase1_configs(grid: dict, fallback: dict) -> List[DiffusionConfig]:
     Args:
         grid (dict)     : Candidate values per setting (--search_grid).
         fallback (dict) : One value per setting (--search_fallback).
+        sampling (dict) : Sampling and decoding settings of the run config (same for every candidate).
 
     Returns:
         list[DiffusionConfig]: One config per (steps, num_timesteps) pair.
@@ -348,12 +360,7 @@ def _phase1_configs(grid: dict, fallback: dict) -> List[DiffusionConfig]:
                     lr=fallback["lr"],
                     num_timesteps=num_timesteps,
                     scheduler=fallback["scheduler"],
-                    clip_low=-4.0,
-                    clip_high=4.0,
-                    sample_cats=True,
-                    sample_ords=True,
-                    cat_temp=1.2,
-                    ord_temp=1.5,
+                    **sampling,
                 )
             )
     return configs
@@ -383,8 +390,9 @@ def _phase3_configs(best: DiffusionConfig, grid: dict) -> List[DiffusionConfig]:
                     lr=lr,
                     num_timesteps=best.num_timesteps,
                     scheduler=scheduler,
-                    clip_low=-4.0,
-                    clip_high=4.0,
+                    sample_batch_size=best.sample_batch_size,
+                    clip_low=best.clip_low,
+                    clip_high=best.clip_high,
                     sample_cats=best.sample_cats,
                     sample_ords=best.sample_ords,
                     cat_temp=best.cat_temp,
@@ -475,20 +483,35 @@ def main() -> None:
     )
     p.add_argument("--latent_npy", required=True)
     p.add_argument("--parent_root", required=True)
-    p.add_argument("--batch_size", type=int, default=256)
-    p.add_argument("--weight_decay", type=float, default=1e-4)
-    p.add_argument("--gaussian_loss_type", default="mse")
+    # Training and sampling settings: all required. In the pipeline they come from the run config, the
+    # same values as in the final run (run_diffusion.py), so the search judges the recipe that is used.
+    p.add_argument("--batch_size", type=int, required=True)
+    p.add_argument("--weight_decay", type=float, required=True)
+    p.add_argument("--gaussian_loss_type", required=True, choices=["mse", "kl"])
+    p.add_argument("--gaussian_parametrization", required=True, choices=["eps", "x0"])
     p.add_argument(
         "--use_min_snr",
         action="store_true",
     )
-    p.add_argument(
-        "--snr_gamma",
-        type=float,
-        default=5.0,
-    )
+    p.add_argument("--snr_gamma", type=float, required=True)
+    p.add_argument("--correlation_weight", type=float, required=True)
+    p.add_argument("--cfg_scale", type=float, required=True)
+    p.add_argument("--p_uncond", type=float, required=True)
+    p.add_argument("--hidden_layers", type=int, nargs="+", required=True)
+    p.add_argument("--dropout", type=float, required=True)
     p.add_argument("--device", default=("cuda" if torch.cuda.is_available() else "cpu"))
-    p.add_argument("--seed", type=int, default=0)
+    p.add_argument("--seed", type=int, required=True)
+    p.add_argument("--val_fraction", type=float, required=True)
+    p.add_argument("--test_fraction", type=float, required=True)
+    p.add_argument("--sample_batch_size", type=int, required=True)
+    p.add_argument("--clip_low", type=float, required=True)
+    p.add_argument("--clip_high", type=float, required=True)
+    p.add_argument("--sample_cats", action="store_true", help="Decoding: sample categories (else argmax)")
+    p.add_argument("--sample_ords", action="store_true", help="Decoding: sample ordinal levels (else argmax)")
+    p.add_argument("--cat_temp", type=float, required=True, help="Decoding: temperature of categorical sampling")
+    p.add_argument("--ord_temp", type=float, required=True, help="Decoding: temperature of ordinal sampling")
+    p.add_argument("--score_latent_weight", type=float, required=True,
+                   help="Weight of the latent statistics in the score (the decoded fidelity has weight 1)")
     p.add_argument("--phases", default="phase1,phase3")
     p.add_argument(
         "--search_grid",
@@ -587,23 +610,18 @@ def main() -> None:
     else:
         args.cond_cardinalities = None
 
-    model_params = {
-        "num_classes": 0,
-        "is_y_cond": True,
-        "rtdl_params": {
-            "d_layers": [256, 256],
-            "dropout": 0.0,
-        },
-    }
+    model_params = denoiser_params(args.hidden_layers, args.dropout)
+    T_dict = latent_transform_config(args.seed)
 
-    T_dict = {
-        "seed": args.seed,
-        "normalization": None,
-        "num_nan_policy": None,
-        "cat_nan_policy": None,
-        "cat_min_frequency": None,
-        "cat_encoding": None,
-        "y_policy": "default",
+    # sampling and decoding settings: the same for every candidate
+    sampling = {
+        "sample_batch_size": args.sample_batch_size,
+        "clip_low": args.clip_low,
+        "clip_high": args.clip_high,
+        "sample_cats": args.sample_cats,
+        "sample_ords": args.sample_ords,
+        "cat_temp": args.cat_temp,
+        "ord_temp": args.ord_temp,
     }
 
     phases = {p.strip() for p in args.phases.split(",") if p.strip()}
@@ -612,7 +630,7 @@ def main() -> None:
     results = []
 
     if "phase1" in phases:
-        phase1_results = _run_phase("1", _phase1_configs(grid, fallback), args, model_params, T_dict)
+        phase1_results = _run_phase("1", _phase1_configs(grid, fallback, sampling), args, model_params, T_dict)
         results.extend(phase1_results)
         best_p1 = min(phase1_results, key=lambda r: r["score"])
         with open(
@@ -626,9 +644,7 @@ def main() -> None:
             "lr": fallback["lr"],
             "num_timesteps": fallback["num_timesteps"],
             "scheduler": fallback["scheduler"],
-            "sample_batch_size": 2000,
-            "clip_low": -4.0,
-            "clip_high": 4.0,
+            **sampling,
         }
 
     if "phase2" in phases:
@@ -645,8 +661,12 @@ def main() -> None:
                 num_timesteps=int(best_p1["num_timesteps"]),
                 scheduler=best_p1["scheduler"],
                 sample_batch_size=int(best_p1["sample_batch_size"]),
-                clip_low=float(best_p1.get("clip_low", -4.0)),
-                clip_high=float(best_p1.get("clip_high", 4.0)),
+                clip_low=float(best_p1["clip_low"]),
+                clip_high=float(best_p1["clip_high"]),
+                sample_cats=bool(best_p1["sample_cats"]),
+                sample_ords=bool(best_p1["sample_ords"]),
+                cat_temp=float(best_p1["cat_temp"]),
+                ord_temp=float(best_p1["ord_temp"]),
             )
         else:
             raise ValueError("phase3 requires phase1 (best config).")

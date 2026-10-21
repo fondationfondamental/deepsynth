@@ -30,6 +30,7 @@ import pandas as pd
 import torch
 
 from scripts.vae_cat.vae_tabular import TabVAE
+from scripts.utils.seeding import set_seed
 from scripts.utils.vae_rebuild import check_latent_width, load_state_dict_checked, read_sizes
 
 # ---------------------------------------------------------------------------
@@ -320,12 +321,14 @@ def main():
     parser.add_argument("--sample_ords", action="store_true", default=False)
     parser.add_argument("--cat_temp", type=float, default=1.0)
     parser.add_argument("--ord_temp", type=float, default=1.0)
+    parser.add_argument("--seed", type=int, required=True, help="Random seed of the sampling")
     parser.add_argument(
         "--train_config",
         required=True,
         help="Path to train_config.json written by run_training.py's --output_dir",
     )
     args = parser.parse_args()
+    set_seed(args.seed)
 
     for path in (args.checkpoint, args.latents, args.processed):
         if not os.path.exists(path):

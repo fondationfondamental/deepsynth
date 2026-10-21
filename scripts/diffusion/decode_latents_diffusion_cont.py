@@ -42,6 +42,7 @@ import pandas as pd
 import torch
 
 from scripts.vae_continue.vae_tabular import TabVAE
+from scripts.utils.seeding import set_seed
 from scripts.utils.vae_rebuild import check_latent_width, load_state_dict_checked, read_sizes
 
 
@@ -595,8 +596,10 @@ def main():
         default=None,
         help="Softmax temperature for ordinal sampling (overrides best_diffusion_json)",
     )
+    p.add_argument("--seed", type=int, required=True, help="Random seed of the sampling")
     p.add_argument("--device", default=("cuda" if torch.cuda.is_available() else "cpu"))
     args = p.parse_args()
+    set_seed(args.seed)
 
     if args.best_vae_json:
         with open(args.best_vae_json, "r", encoding="utf-8") as f:

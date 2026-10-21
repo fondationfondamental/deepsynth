@@ -161,7 +161,8 @@ def build_stages(cfg: Config, exp_dir: str | Path) -> list[Stage]:
             "--processed", data_csv,
             "--output", P("vae_cat", "reconstructed_cat.csv"),
             "--model_dir", cat_model_dir,
-            "--train_config", P("vae_cat", "trained_model", "train_config.json")]),
+            "--train_config", P("vae_cat", "trained_model", "train_config.json"),
+            "--seed", dec.seed]),
 
         # ---- 2. VAE continue
         Stage("vae_continue_search", "search the settings of the continuous VAE", "scripts/vae_continue/phased_search.py", [
@@ -183,7 +184,8 @@ def build_stages(cfg: Config, exp_dir: str | Path) -> list[Stage]:
             "--metrics_csv", cont_metrics,
             "--processed", data_csv,
             "--output", P("vae_continue", "reconstructed_cont.csv"),
-            "--model_dir", cont_model_dir]),
+            "--model_dir", cont_model_dir,
+            "--seed", dec.seed]),
 
         # ---- 3. Joint latents / fusion
         Stage("copy_latents", "extract both latent spaces", "scripts/joint_pipeline/encode_joint_latents.py", [
@@ -209,6 +211,7 @@ def build_stages(cfg: Config, exp_dir: str | Path) -> list[Stage]:
             "--lr_final_ratio", fus.lr_final_ratio,
             "--grad_clip", fus.grad_clip,
             "--loss_recon_weight", fus.loss_recon_weight,
+            "--seed", fus.seed,
             "--vae_cat_metrics", cat_metrics,
             "--vae_cont_metrics", cont_metrics,
             "--vae_cat_model_dir", cat_model_dir,
@@ -235,7 +238,8 @@ def build_stages(cfg: Config, exp_dir: str | Path) -> list[Stage]:
             "--processed_csv", data_csv,
             "--quantile_transformers_pkl", data_qt,
             "--cat_model_dir", cat_model_dir,
-            "--cont_model_dir", cont_model_dir]),
+            "--cont_model_dir", cont_model_dir,
+            "--seed", dec.seed]),
 
         # ---- 3c. With fusion (cross-attention)
         Stage("encode_joint_latents", "join the latents with the trained fusion", "scripts/joint_pipeline/encode_joint_latents.py", [
@@ -255,7 +259,8 @@ def build_stages(cfg: Config, exp_dir: str | Path) -> list[Stage]:
             "--out_csv", P("joint_latents", "reconstructed_joint.csv"),
             "--processed_csv", data_csv,
             "--cat_model_dir", cat_model_dir,
-            "--cont_model_dir", cont_model_dir]),
+            "--cont_model_dir", cont_model_dir,
+            "--seed", dec.seed]),
 
         # ---- 4. Diffusion
         Stage("prepare_conditions", "extract the conditioning columns", "scripts/diffusion/prepare_conditions_fixed.py", [
@@ -281,6 +286,7 @@ def build_stages(cfg: Config, exp_dir: str | Path) -> list[Stage]:
             *(["--sample_ords"] if dec.sample_ords else []),
             "--cat_temp", dec.cat_temp,
             "--ord_temp", dec.ord_temp,
+            "--decode_seed", dec.seed,
             "--score_latent_weight", diff.score_latent_weight,
             *(["--num_samples", diff.num_samples] if diff.num_samples != "real" else [])]),
         Stage("diffusion_run", "train the diffusion model, generate "
@@ -308,7 +314,8 @@ def build_stages(cfg: Config, exp_dir: str | Path) -> list[Stage]:
             "--cat_model_dir", cat_model_dir,
             "--cont_model_dir", cont_model_dir,
             "--quantile_transformers_pkl", data_qt,
-            "--metadata", data_meta]),
+            "--metadata", data_meta,
+            "--seed", dec.seed]),
 
         # ---- 5. Evaluation
         Stage("evaluate_synthetic", "compare the synthetic data with the real data", "scripts/eval/fidelity_eval.py", [

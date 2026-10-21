@@ -46,6 +46,7 @@ def decode_joint_latents(
     vae_cont_model_dir,
     out_csv,
     processed_csv,
+    seed,
     sample_cats=False,
     sample_ords=False,
     cat_temp=1.0,
@@ -81,6 +82,7 @@ def decode_joint_latents(
         out_csv (str)            : Destination path for the merged synthetic CSV.
         processed_csv (str)      : Preprocessed data CSV (passed to the decoding
                                    sub-scripts for column metadata).
+        seed (int)               : Random seed given to both decoding sub-scripts.
         decoded_out_csv (str)    : If set, also run scripts/preprocessing/decode_dataset.py
                                    on out_csv to recover human-readable values
                                    (original units/labels) at this path.
@@ -227,6 +229,7 @@ def decode_joint_latents(
         f"{vae_cat_model_dir}/train_config.json",
         "--cat_temp", str(cat_temp),
         "--ord_temp", str(ord_temp),
+        "--seed", str(seed),
     ]
     if sample_cats:
         cmd_cat.append("--sample_cats")
@@ -253,6 +256,7 @@ def decode_joint_latents(
         temp_cont_csv,
         "--cat_temp", str(cat_temp),
         "--ord_temp", str(ord_temp),
+        "--seed", str(seed),
     ]
     if sample_cats:
         cmd_cont.append("--sample_cats")
@@ -369,6 +373,10 @@ if __name__ == "__main__":
         help="Temperature for ordinal softmax (>1 = flatter distribution)",
     )
     parser.add_argument(
+        "--seed", type=int, required=True,
+        help="Random seed, given to both decoding sub-scripts",
+    )
+    parser.add_argument(
         "--decoded_out_csv", default=None,
         help="If set, also decode out_csv into human-readable values (original "
              "units/labels) at this path via scripts/preprocessing/decode_dataset.py",
@@ -408,6 +416,7 @@ if __name__ == "__main__":
         vae_cont_model_dir=args.cont_model_dir,
         out_csv=args.out_csv,
         processed_csv=args.processed_csv,
+        seed=args.seed,
         sample_cats=args.sample_cats,
         sample_ords=args.sample_ords,
         cat_temp=args.cat_temp,

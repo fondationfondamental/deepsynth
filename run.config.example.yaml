@@ -162,6 +162,7 @@ fusion:                       # cross-attention that enriches each VAE's latents
   lr_final_ratio: 0.05        # learning rate at the end = lr x this (cosine decay)
   grad_clip: 1.0              # gradients are clipped to this norm
   loss_recon_weight: 0.05     # weight of the "stay close to the original latent" term in the loss
+  seed: 42                    # random seed of the fusion training (starting weights, patient order, dropout)
 
 diffusion:
   search_phases: [phase1, phase3]
@@ -209,3 +210,4 @@ decoding:
   sample_ords: true
   cat_temp: 1.5
   ord_temp: 1.5
+  seed: 42                    # random seed of every decoding (VAE checks, reconstructions, diffusion search, final table)

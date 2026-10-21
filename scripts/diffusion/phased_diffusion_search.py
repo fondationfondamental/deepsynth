@@ -319,6 +319,7 @@ def _run_config(
                 vae_cont_model_dir=args.vae_cont_model_dir,
                 out_csv=decoded_csv,
                 processed_csv=args.processed_csv,
+                seed=args.decode_seed,
                 sample_cats=cfg.sample_cats,
                 sample_ords=cfg.sample_ords,
                 cat_temp=cfg.cat_temp,
@@ -510,6 +511,7 @@ def main() -> None:
     p.add_argument("--sample_ords", action="store_true", help="Decoding: sample ordinal levels (else argmax)")
     p.add_argument("--cat_temp", type=float, required=True, help="Decoding: temperature of categorical sampling")
     p.add_argument("--ord_temp", type=float, required=True, help="Decoding: temperature of ordinal sampling")
+    p.add_argument("--decode_seed", type=int, required=True, help="Decoding: random seed of the sampling")
     p.add_argument("--score_latent_weight", type=float, required=True,
                    help="Weight of the latent statistics in the score (the decoded fidelity has weight 1)")
     p.add_argument("--phases", default="phase1,phase3")

@@ -44,6 +44,7 @@ from cross_attention import LatentFusion, decode_cat_features, decode_cont_featu
 sys.path.insert(0, ".")
 from scripts.vae_cat.vae_tabular import TabVAE as TabVAE_cat
 from scripts.vae_continue.vae_tabular import TabVAE as TabVAE_cont
+from scripts.utils.seeding import set_seed
 from scripts.utils.vae_runs import checkpoint_of, select_best_run
 from scripts.utils.vae_rebuild import load_state_dict_checked, read_sizes
 
@@ -197,6 +198,7 @@ def train_fusion(
     lr_final_ratio,
     grad_clip,
     loss_recon_weight,
+    seed,
     device="cuda",
 ):
     """Train the LatentFusion cross-attention module.
@@ -224,7 +226,8 @@ def train_fusion(
         lr_final_ratio (float)       : Learning rate at the end of the cosine decay = lr x this.
         grad_clip (float)            : Gradient-norm clipping threshold.
         loss_recon_weight (float)    : Weight of the "stay close to the original latent" loss term.
-        device (str)                 : Torch device, e.g. "cuda" or "cpu".
+        seed (int)                   : Random seed (starting weights, patient order, dropout).
+        device (str)                : Torch device, e.g. "cuda" or "cpu".
         processed_csv (str)          : Preprocessed CSV for cardinality inference.
         vae_cat_metrics (str)        : Metrics CSV for cat/ord VAE checkpoint selection.
         vae_cat_model_dir (str)      : Folder with the cat/ord VAE checkpoints.
@@ -236,6 +239,7 @@ def train_fusion(
     Returns:
         None. Writes fusion_checkpoint.pth and fusion_config.json to output_dir.
     """
+    set_seed(seed)
     device = torch.device(device if torch.cuda.is_available() else "cpu")
     print(f"Using device: {device}")
 
@@ -442,6 +446,7 @@ def parse_args():
     parser.add_argument("--lr_final_ratio", type=float, required=True)
     parser.add_argument("--grad_clip",    type=float, required=True)
     parser.add_argument("--loss_recon_weight", type=float, required=True)
+    parser.add_argument("--seed",         type=int,   required=True)
     parser.add_argument("--device",       default="cuda")
     parser.add_argument("--processed_csv",         required=True)
     # The VAE run is selected from the metrics CSVs (scripts/utils/vae_runs.py)
@@ -471,6 +476,7 @@ if __name__ == "__main__":
         lr_final_ratio=args.lr_final_ratio,
         grad_clip=args.grad_clip,
         loss_recon_weight=args.loss_recon_weight,
+        seed=args.seed,
         device=args.device,
         processed_csv=args.processed_csv,
         vae_cat_metrics=args.vae_cat_metrics,

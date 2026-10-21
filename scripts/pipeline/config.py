@@ -348,6 +348,7 @@ def _validate(v: _Validator) -> None:
     v.number("fusion.lr_final_ratio", minimum=0, maximum=1)
     v.number("fusion.grad_clip", minimum=0, min_open=True)
     v.number("fusion.loss_recon_weight", minimum=0)
+    v.integer("fusion.seed", minimum=0)
     # the attention heads split the token width and the feed-forward width evenly
     if nhead and token_dim and token_dim % nhead:
         v.problems.append(f"fusion.token_dim: {token_dim} is not divisible by fusion.nhead ({nhead})")
@@ -398,6 +399,7 @@ def _validate(v: _Validator) -> None:
     v.boolean("decoding.sample_ords")
     v.number("decoding.cat_temp", minimum=0, min_open=True)
     v.number("decoding.ord_temp", minimum=0, min_open=True)
+    v.integer("decoding.seed", minimum=0)
 
 
 def _leaves(node: dict, prefix: str = "") -> set[str]:

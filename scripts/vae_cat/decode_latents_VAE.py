@@ -34,6 +34,7 @@ from vae_tabular import TabVAE
 # ---------------------------------------------------------------------------
 
 
+from scripts.utils.seeding import set_seed
 from scripts.utils.vae_runs import checkpoint_of, select_best_run
 from scripts.utils.vae_rebuild import check_latent_width, load_state_dict_checked, read_sizes
 
@@ -337,7 +338,9 @@ def main():
         default=None,
         help="Path to train_config.json (defaults to <model_dir>/train_config.json)",
     )
+    parser.add_argument("--seed", type=int, required=True, help="Random seed of the sampling")
     args = parser.parse_args()
+    set_seed(args.seed)
 
     if args.train_config is None:
         args.train_config = f"{args.model_dir}/train_config.json"

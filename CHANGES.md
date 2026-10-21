@@ -225,6 +225,22 @@ with every failure stopping the run loudly instead of producing a silently wrong
   the original `SearchConfig` defaults, which phase 1 really used for the settings it does not search. The values of the
   diffusion final-run recipe were already the original ones.
 
+### 2.16 Random seeds for the fusion and every decoding (*uncommitted*)
+- **Where:** new `scripts/utils/seeding.py` (`set_seed`: NumPy + PyTorch); config keys `fusion.seed` and `decoding.seed`
+  (`config.py`, both YAML files); `stages.py` passes `--seed` to `train_fusion`, `vae_cat_decode`, `vae_continue_decode`,
+  `reconstruct_nocross`, `reconstruct_joint_latents`, `decode_joint_latents` and `--decode_seed` to `diffusion_search`;
+  `train_fusion.py`, both `decode_latents_VAE.py`, both `decode_latents_diffusion_*.py`, `decode_joint_latents.py`
+  (forwards the seed to its two sub-scripts) and `phased_diffusion_search.py`.
+- **Why:** these scripts drew random numbers (fusion starting weights, patient order, dropout; mixture, category and
+  ordinal draws, missing-value masks) without a seed, so two runs of the same config gave different results.
+- **How:** every script takes a required `--seed` and calls `set_seed` before its first random draw. One `decoding.seed`
+  serves all decodings.
+- **Verified:** dry run (0 errors, every `--seed` is given); a config without the two keys is rejected. Run on the
+  finished run `2026-10-20_schizo-engin` (read-only inputs, outputs in a scratch folder, CPU): fusion training (3 epochs)
+  with seed 42 twice gives identical weights, seed 7 gives different ones; the joint decoding (both diffusion decoders),
+  the categorical VAE decode and the continuous VAE decode each give identical files with seed 42 twice and different
+  files with seed 7. Not tested: the `--decode_seed` path of the diffusion search, a GPU, a full run.
+
 ---
 
 ## 3. How the changes were verified
@@ -253,8 +269,8 @@ with every failure stopping the run loudly instead of producing a silently wrong
 ---
 
 ## 5. Open items
-- **Random seeds**: the fusion training and the decoders (both VAE decode scripts and both diffusion decoders) set no
-  seed, so their results are not reproducible between runs.
+- **Random seeds**: added (section 2.16), but a test that two runs give identical files is still to be done. GPU results
+  may differ across hardware or torch versions even with a seed.
 - **Science questions to settle** (not changed): how ordinal outputs are turned into numbers for the fusion target; class
   codes of nominal columns treated as numbers; 1 vs 3 runs per candidate in the VAE search; how the conditioning columns
   were chosen; the categorical search running without conditioning heads; the evaluation drawing its own random 20 % after

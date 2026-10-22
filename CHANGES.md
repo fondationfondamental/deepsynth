@@ -289,7 +289,19 @@ with every failure stopping the run loudly instead of producing a silently wrong
   column independently keeps the single-variable accuracy at 100 % and lowers the pair and triple accuracy; real vs real
   half samples gives an AUC of 0.502. On your run the report takes 30 seconds. The discriminator AUC of the synthetic
   table is 1.000, explained by the discrete values of the real continuous columns (`SCIENCE_NOTES.md`, note 2).
-- **Not changed:** the cosmetic settings (colors, fonts, bin counts, the 8-value rule for "numeric") stay in the code.
+- **Bug found on the bipolar run (the report stage was killed by the system, exit code -9, empty log):** the report
+  guessed which columns are numeric from the number of distinct values (at least 8). Three continuous columns
+  (`ctq40`, `fast30`, `fast28`) have only 4 to 7 distinct real values, so they were treated as categories; their
+  synthetic values have about 5,800 distinct values each, so the one-hot encoding of the rows reached 17,803 columns and
+  the bandwidth step of the MMD tried to build a table of about 140 GB (macOS reported a footprint of 95 GB before
+  killing the process). *Fix:* the report now reads the type of every column from row 0 of the processed dataset
+  (`continue` = numeric; `cat` and `ord` = categorical); correlations use the `continue` and `ord` columns; the scores
+  round category values before encoding, refuse an encoding wider than 5,000 columns with a clear message, and compute
+  the MMD bandwidth without the large table. *Verified:* the same bipolar run now finishes in 42 seconds with a peak of
+  1.6 GB (resident); the schizo report still works (its numeric variables are now the 20 typed `continue` columns,
+  and the correlations cover 29 variables instead of 27). The 8-value guess is only used when types are not given
+  (Python use of `generate_html_report`).
+- **Not changed:** the cosmetic settings (colors, fonts, bin counts) stay in the code.
 
 ---
 

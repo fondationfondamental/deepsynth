@@ -27,11 +27,13 @@ import numpy as np
 import pandas as pd
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.model_selection import StratifiedKFold, cross_val_score
+from sklearn.metrics.pairwise import euclidean_distances
 from sklearn.neighbors import NearestNeighbors
 
 from scripts.eval.fidelity_eval import _encode_numeric, frechet_distance, mmd_rbf
 
 _DIRECT_COUNT_LIMIT = 2_000_000     # up to this many joint cells, counts are taken directly (no sorting)
+_MAX_ENCODED_WIDTH = 5_000          # most columns of the numeric encoding of the rows (memory guard)
 
 
 # ---------------------------------------------------------------------------
@@ -112,14 +114,52 @@ def accuracy_scores(codes_a: np.ndarray, codes_b: np.ndarray, sizes: np.ndarray,
 
 
 # ---------------------------------------------------------------------------
+# Numeric encoding of the rows (similarity and distances)
+# ---------------------------------------------------------------------------
+
+def _encode(a: pd.DataFrame, b: pd.DataFrame, kinds: dict[str, str]) -> tuple[np.ndarray, np.ndarray]:
+    """Numeric encoding of two tables: numeric columns standardised, other columns one-hot.
+
+    Category values are rounded first, so a column that holds codes cannot spread into thousands of
+    one-hot columns because of tiny differences. The encoding must stay below _MAX_ENCODED_WIDTH columns.
+    """
+    continuous = [c for c in a.columns if kinds[c] == "numeric"]
+    categorical = [c for c in a.columns if kinds[c] != "numeric"]
+    a, b = a.copy(), b.copy()
+    for c in categorical:
+        a[c] = pd.to_numeric(a[c], errors="coerce").round()
+        b[c] = pd.to_numeric(b[c], errors="coerce").round()
+    widths = {c: len(set(a[c].dropna().unique()) | set(b[c].dropna().unique())) + 1 for c in categorical}
+    width = len(continuous) + sum(widths.values())
+    if width > _MAX_ENCODED_WIDTH:
+        worst = sorted(widths, key=widths.get, reverse=True)[:5]
+        raise ValueError(
+            f"The numeric encoding of the rows would have {width} columns (limit {_MAX_ENCODED_WIDTH}): "
+            f"too many distinct values in the non-numeric columns {[(c, widths[c]) for c in worst]}. "
+            "Check the column types in row 0 of the processed dataset."
+        )
+    return _encode_numeric(a, b, continuous, categorical)
+
+
+def _median_gamma(xa: np.ndarray, xb: np.ndarray) -> float:
+    """RBF bandwidth from the median squared distance of up to 1000 pooled rows (as in fidelity_eval.py, but
+    without building a rows x rows x columns array)."""
+    z = np.vstack([xa, xb])
+    idx = np.random.RandomState(0).choice(len(z), size=min(len(z), 1000), replace=False)
+    sq = euclidean_distances(z[idx], squared=True)
+    np.fill_diagonal(sq, 0.0)
+    positive = sq[sq > 0]
+    median = float(np.median(positive)) if positive.size else 1.0
+    return 1.0 / median if median > 0 else 1.0
+
+
+# ---------------------------------------------------------------------------
 # Similarity
 # ---------------------------------------------------------------------------
 
 def similarity_scores(a: pd.DataFrame, b: pd.DataFrame, kinds: dict[str, str], folds: int, seed: int) -> dict[str, float]:
     """Discriminator AUC (cross-validated), MMD (RBF) and Frechet distance between two tables."""
-    continuous = [c for c in a.columns if kinds[c] == "numeric"]
-    categorical = [c for c in a.columns if kinds[c] != "numeric"]
-    xa, xb = _encode_numeric(a, b, continuous, categorical)
+    xa, xb = _encode(a, b, kinds)
 
     z = np.vstack([xa, xb])
     y = np.r_[np.zeros(len(xa)), np.ones(len(xb))]
@@ -128,7 +168,7 @@ def similarity_scores(a: pd.DataFrame, b: pd.DataFrame, kinds: dict[str, str], f
         cv=StratifiedKFold(folds, shuffle=True, random_state=seed), scoring="roc_auc",
     ).mean()
     fid, _ = frechet_distance(xa, xb)
-    return {"discriminator_auc": float(auc), "mmd": float(mmd_rbf(xa, xb)), "frechet": float(fid)}
+    return {"discriminator_auc": float(auc), "mmd": float(mmd_rbf(xa, xb, gamma=_median_gamma(xa, xb))), "frechet": float(fid)}
 
 
 # ---------------------------------------------------------------------------
@@ -142,9 +182,7 @@ def _row_hashes(df: pd.DataFrame, decimals: int) -> np.ndarray:
 
 def distance_scores(real: pd.DataFrame, synth: pd.DataFrame, kinds: dict[str, str], decimals: int) -> dict[str, float]:
     """Synthetic -> real against real -> other real: identical rows, closest-record distance, NNDR."""
-    continuous = [c for c in real.columns if kinds[c] == "numeric"]
-    categorical = [c for c in real.columns if kinds[c] != "numeric"]
-    xr, xs = _encode_numeric(real, synth, continuous, categorical)
+    xr, xs = _encode(real, synth, kinds)
 
     nn = NearestNeighbors(n_neighbors=3).fit(xr)
     d_syn, _ = nn.kneighbors(xs, n_neighbors=2)

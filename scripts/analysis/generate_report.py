@@ -530,13 +530,19 @@ def _style_axes(ax) -> None:
     ax.set_axisbelow(True)
 
 
-def _describe_variable(col: str, ori: pd.Series, syn: pd.Series, min_unique_numeric: int) -> dict:
+def _describe_variable(col: str, ori: pd.Series, syn: pd.Series, min_unique_numeric: int,
+                       kind: str | None = None) -> dict:
     """Kind, distance between the real and the synthetic distribution, and a short summary of both.
 
     Numeric variables: Wasserstein distance after dividing by the real standard deviation
     (0 = identical). Other variables: Jensen-Shannon divergence between the category shares (base 2, 0 to 1).
+    `kind` ("numeric" or "categorical") is given when the type of the column is known; otherwise it is guessed
+    from the number of distinct values (`min_unique_numeric`).
     """
-    if _is_numeric(ori, min_unique=min_unique_numeric) and _is_numeric(syn, min_unique=min_unique_numeric):
+    if kind is None:
+        kind = "numeric" if (_is_numeric(ori, min_unique=min_unique_numeric)
+                             and _is_numeric(syn, min_unique=min_unique_numeric)) else "categorical"
+    if kind == "numeric":
         o = pd.to_numeric(ori, errors="coerce").dropna().astype(float)
         s = pd.to_numeric(syn, errors="coerce").dropna().astype(float)
         if len(o) < 2 or len(s) < 2:
@@ -622,16 +628,23 @@ def compute_correlation_matrices(
     exclude: list[str] | None = None,
     method: str = "pearson",
     min_unique_numeric: int = 8,
+    check_numeric: bool = True,
 ) -> tuple[pd.DataFrame, pd.DataFrame, list[str]]:
     """
     Computes the pairwise correlation matrix (pandas `.corr`, pairwise-complete)
     for `variables` independently on df_real and df_synth, restricted to columns
     that are numeric (by content and cardinality) in BOTH frames.
 
-    If `variables` is None, auto-detects via get_common_numeric_vars.
+    If `variables` is None, auto-detects via get_common_numeric_vars. With `check_numeric=False` the given
+    `variables` are used as they are (the caller knows their type).
     """
     if variables is None:
         common_vars = get_common_numeric_vars(df_real, df_synth, exclude=exclude, min_unique=min_unique_numeric)
+    elif not check_numeric:
+        missing = [v for v in variables if v not in df_real.columns or v not in df_synth.columns]
+        if missing:
+            raise ValueError(f"Columns not present in both frames: {missing}")
+        common_vars = list(variables)
     else:
         common_vars = [
             v for v in variables
@@ -888,6 +901,7 @@ def generate_html_report(
     title: str = "Synthetic data report",
     min_unique_numeric: int = 8,
     score_settings: dict | None = None,
+    column_types: dict | None = None,
 ) -> str:
     """
     Builds a self-contained HTML page (images inlined, a few lines of JavaScript for sorting and
@@ -931,7 +945,14 @@ def generate_html_report(
         raise ValueError("No variable shared by the real and the synthetic data.")
 
     # ---- per-variable distance + figure
-    infos = [_describe_variable(c, df_real[c], df_synth[c], min_unique_numeric) for c in columns]
+    if column_types is not None:
+        untyped = [c for c in columns if column_types.get(c) not in ("continue", "ord", "cat")]
+        if untyped:
+            raise ValueError(f"column_types must give 'continue', 'ord' or 'cat' for every column; missing: {untyped}")
+        kinds = {c: ("numeric" if column_types[c] == "continue" else "categorical") for c in columns}
+    else:
+        kinds = {c: None for c in columns}
+    infos = [_describe_variable(c, df_real[c], df_synth[c], min_unique_numeric, kinds[c]) for c in columns]
     max_by_kind = {
         k: max([i["distance"] for i in infos if i["kind"] == k and not np.isnan(i["distance"])] or [0.0])
         for k in ("numeric", "categorical")
@@ -976,9 +997,13 @@ def generate_html_report(
         )
 
     # ---- correlations
+    if column_types is not None:      # continuous and ordinal columns; nominal categories have no order to correlate
+        corr_candidates = [c for c in columns if column_types[c] in ("continue", "ord")]
+    else:
+        corr_candidates = columns
     corr_real, corr_synth, corr_vars = compute_correlation_matrices(
-        df_real, df_synth, variables=columns, exclude=exclude, method=corr_method,
-        min_unique_numeric=min_unique_numeric,
+        df_real, df_synth, variables=corr_candidates, exclude=exclude, method=corr_method,
+        min_unique_numeric=min_unique_numeric, check_numeric=column_types is None,
     )
     diff_matrix = (corr_real - corr_synth).abs()
     corr_img = _correlation_figure(corr_real, corr_synth, diff_cap=0.5, font_family=font_family)
@@ -1147,11 +1172,16 @@ def main() -> None:
     args = p.parse_args()
 
     real = pd.read_csv(args.real, low_memory=False)
-    real = real.iloc[1:].astype(np.float64)       # drop the type row; every column must be numeric
+    type_row = real.iloc[0]                       # row 0 of the processed dataset: the type of each column
+    real = real.iloc[1:].astype(np.float64)       # every column must be numeric
     syn = pd.read_csv(args.synthetic, low_memory=False)
 
     if args.patient_id_name not in real.columns:
         raise ValueError(f"{args.real}: no column named '{args.patient_id_name}' (--patient_id_name)")
+    column_types = {c: str(type_row[c]) for c in real.columns if c != args.patient_id_name}
+    bad = {c: t for c, t in column_types.items() if t not in ("continue", "ord", "cat")}
+    if bad:
+        raise ValueError(f"{args.real}: unknown column types in row 0: {dict(list(bad.items())[:5])}")
     missing = [c for c in real.columns if c != args.patient_id_name and c not in syn.columns]
     if missing:
         raise ValueError(f"{args.synthetic} is missing columns of the real dataset: {missing}")
@@ -1165,6 +1195,7 @@ def main() -> None:
         corr_method=args.corr_method,
         max_pairs_plotted=args.max_pairs,
         output_path=args.output,
+        column_types=column_types,
         score_settings={
             "n_bins": args.accuracy_bins, "max_pairs": args.accuracy_max_pairs,
             "max_triples": args.accuracy_max_triples, "folds": args.discriminator_folds,

@@ -145,4 +145,3 @@ The data is not in the repo: point `input.csv` or `input.dir` to yours. `--dry-r
 
 - `SCIENCE_NOTES.md`: open scientific questions (for example, there is no holdout of patients, so privacy cannot be tested the standard way).
 - Per-stage docs: `scripts/diffusion/DIFFUSION.md`, `scripts/vae_cat/VAE_CAT.md`, `scripts/vae_continue/VAE_CONT.md`, `scripts/joint_pipeline/JOINT_PIPELINE.md`, `scripts/preprocessing/PREPROCESSING.md` (older multi-file flow), `scripts/diagnostic/DIAGNOSTIC.md`.
-- `CONFIG_DESCRIPTION.md` documents the old TabDDPM `.toml` configs (legacy flow).

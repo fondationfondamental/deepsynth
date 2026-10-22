@@ -15,8 +15,6 @@ install_log.txt
 experiments/
 logs/
 tstr_trtr_log.txt
-exp/vae*/latents/
-exp/patient_similarity/
 latent_quality_analysis/*.txt
 
 # Data and generated / binary files
@@ -35,7 +33,6 @@ _data/
 *.tar
 *.code-workspace
 *.ipynb
-!agg_results.ipynb
 
 # Test data is committed: a fake config and frozen command lines, no patient data
 !tests/fixtures/*.yaml

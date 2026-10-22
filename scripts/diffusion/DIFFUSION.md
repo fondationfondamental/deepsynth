@@ -16,7 +16,7 @@ entirely in the joint latent space. It is conditioned on social variables via
 
 ```
 scripts/diffusion/
-├── prepare_conditions.py          # Extract conditioning variables from the processed CSV
+├── prepare_conditions_fixed.py    # Extract conditioning variables from the processed CSV
 ├── phased_diffusion_search.py     # Hyperparameter search (phase 1 + phase 3)
 ├── run_diffusion.py               # Train + sample (main entry point)
 ├── train.py                       # Training loop
@@ -24,8 +24,7 @@ scripts/diffusion/
 ├── decode_latents_diffusion_cat.py   # Decode cat/ord latents → tabular columns
 ├── decode_latents_diffusion_cont.py  # Decode continuous latents → tabular columns
 ├── diagnose_variance.py           # Diagnostic: track variance drift along the reverse chain
-├── sample_from_prior.py           # Baseline: generate from N(0,I) prior (no diffusion)
-└── select_best_vae_run.py         # Utility: pick best VAE checkpoint from a metrics CSV
+└── sample_from_prior.py           # Baseline: generate from N(0,I) prior (no diffusion)
 ```
 
 ---
@@ -44,7 +43,7 @@ prepare_conditions
 
 ## Script descriptions
 
-### `prepare_conditions.py`
+### `prepare_conditions_fixed.py`
 
 Extracts a set of social categorical variables from the preprocessed CSV and
 encodes them as integer indices for use as conditioning signals during diffusion.
@@ -56,14 +55,15 @@ encodes them as integer indices for use as conditioning signals during diffusion
 **Conditioning variables:** given with `--cond_cols` (no default). In the pipeline they come from `conditioning.columns` in the run config, which also feeds the cat VAE's auxiliary heads.
 
 **Outputs:**
-- `exp/diffusion/cond.npy` — `(N, n_cond)` int64 array
-- `exp/diffusion/cond_cardinalities.json` — vocabulary size per conditioning variable
+- `<run folder>/diffusion/cond.npy` — `(N, n_cond)` int64 array
+- `<run folder>/diffusion/cond_cardinalities.json` — vocabulary size per conditioning variable
 
 **Usage:**
 ```bash
-PYTHONPATH=. python scripts/diffusion/prepare_conditions.py \
-    --processed_csv data/AllSZ_processed_test3.csv \
-    --out_npy exp/diffusion/cond.npy
+PYTHONPATH=. python scripts/diffusion/prepare_conditions_fixed.py \
+    --processed_csv <run folder>/processed/dataset.csv \
+    --out_npy <run folder>/diffusion/cond.npy \
+    --cond_cols sex arm
 ```
 
 ---
@@ -82,7 +82,7 @@ The candidate values come from the run config (`diffusion.search`, passed as `--
 if phase 1 is skipped, as its result.
 
 **Where the original values come from.** Their origin is not documented in this repository. For reference, the Optuna
-search space of the TabDDPM tuning script (`tune_ddpm.py`, same folder) is: `steps` ∈ {5000, 20000, 30000},
+search space of TabDDPM's original tuning script (`tune_ddpm.py`, in the TabDDPM repository) is: `steps` ∈ {5000, 20000, 30000},
 `num_timesteps` ∈ {100, 1000}, `lr` from 1e-5 to 3e-3 (log scale), `batch_size` ∈ {256, 4096}. 30000 is the top of its
 steps range; 3000 timesteps is not in that space. An earlier version of this grid was larger (steps {10000, 30000},
 timesteps {1000, 3000}, lr also 2e-5) and was reduced in May 2026; the reason is not recorded.
@@ -283,14 +283,6 @@ PYTHONPATH=. python scripts/diffusion/sample_from_prior.py \
     --n_samples 5529 \
     --out_csv exp/prior_baseline/synthetic_data_prior.csv
 ```
-
----
-
-### `select_best_vae_run.py`
-
-Utility script. Reads a VAE metrics CSV (`run_metrics.csv`) and returns the
-path to the checkpoint of the run with the lowest composite score.
-Used internally by other scripts — not called directly by the pipeline.
 
 ---
 

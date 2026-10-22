@@ -657,7 +657,9 @@ must report **every file the same**. Then one commit for the phase.
     Only its config and `report.html` differ, because the report code changed in between.
   - The report re-run on a copy is byte-identical.
 
-### Phase 1: Delete dead code
+### Phase 1: Delete dead code ✅ done on 2026-10-22
+153 tracked files removed with `git rm`. Untracked local files were never touched.
+
 Delete:
 - `scripts/legacy/`, `smote/`, `zero_vendor/`, `agg_results.ipynb`;
 - `exp/<dataset>/` (the TabDDPM TOMLs) and `CONFIG_DESCRIPTION.md`;
@@ -677,6 +679,11 @@ Check:
 - Rewrite every import as absolute `deepsynth.*` and remove all `sys.path` use. `decode_joint_latents.py`
   runs its nested decoders with `sys.executable -m ...` instead of `"python" scripts/...`.
 - The old runner stays, and only switches to `[sys.executable, "-m", module, *argv]`; it is replaced in Phase 3.
+- Fix the comments that still name files deleted in Phase 1. They were left on purpose, so that Phase 1 touched no pipeline file:
+  - the `phased_diffusion_search.py` docstring (`tune_ddpm.py` → in the TabDDPM repository);
+  - the `prepare_conditions_fixed.py` docstring (it names itself `prepare_conditions.py`);
+  - the `run_diffusion.py` help text of `--cond_cardinalities_json`.
+  - In Phase 4: the `privacy_eval_v2.py` docstring (`privacy_eval.py`).
 - Check:
   - the throwaway command-line check (only the script field changes);
   - every module imports cleanly from the repo root;

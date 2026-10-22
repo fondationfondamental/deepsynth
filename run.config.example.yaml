@@ -174,7 +174,7 @@ diffusion:
   # searched, one = fixed). fallback: used for the settings phase 1 does not search (lr, scheduler)
   # and, if phase 1 is skipped (search_phases), as its result.
   # Origin of these values: not documented in the repository. For reference, the Optuna search space
-  # of the TabDDPM tuning script (scripts/diffusion/tune_ddpm.py) is: steps {5000, 20000, 30000},
+  # of TabDDPM's original tuning script (tune_ddpm.py, in the TabDDPM repository) is: steps {5000, 20000, 30000},
   # num_timesteps {100, 1000}, lr 1e-5..3e-3 (log scale), batch size {256, 4096}. 30000 is the top of
   # its steps range; 3000 timesteps is not in it. An earlier version of this grid was larger (steps
   # {10000, 30000}, timesteps {1000, 3000}, lr also 2e-5) and was reduced in May 2026, reason not recorded.

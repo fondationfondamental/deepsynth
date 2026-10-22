@@ -15,9 +15,8 @@ Pipeline:
         → synthetic latents (X_num_train.npy in parent_dir)
 
 Module structure:
-    1. run_diffusion()          – the step: trains, then samples (called by deepsynth/pipeline/method.py)
-    2. parse_args() / main()    – the same step from the command line:
-                                  python -m deepsynth.diffusion.run --help
+    1. run_diffusion(cfg, experiment) – the step: trains, then samples (called by run_pipeline.py)
+    2. run alone: python -m deepsynth.diffusion.run --config <config> --experiment <experiment folder>
 """
 
 import json

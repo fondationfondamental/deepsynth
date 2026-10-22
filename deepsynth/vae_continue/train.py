@@ -6,9 +6,8 @@ evaluate every run, and save its latents.
 Only numeric (continuous) features are used here; categorical and ordinal columns
 are set to empty. The decoder is a per-feature Gaussian mixture.
 
-    train_continuous_vae(...)    the step (called by the pipeline, deepsynth/pipeline/method.py)
-    main()                       the same step from the command line:
-                                 python -m deepsynth.vae_continue.train --help
+    train_continuous_vae(...)    the step (cfg, experiment), called by run_pipeline.py
+    run alone: python -m deepsynth.vae_continue.train --config <config> --experiment <experiment folder>
 
 Steps:
     CSV  ->  load_preprocessed_data()

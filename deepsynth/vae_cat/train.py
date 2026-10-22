@@ -7,9 +7,8 @@ Numeric columns are disabled here (continuous_cols = []); only categorical and o
 features are encoded. Auxiliary conditioning heads supervise the latent mean to encode
 the cond_cols variables geometrically.
 
-    train_categorical_vae(...)   the step (called by the pipeline, deepsynth/pipeline/method.py)
-    main()                       the same step from the command line:
-                                 python -m deepsynth.vae_cat.train --help
+    train_categorical_vae(...)   the step (cfg, experiment), called by run_pipeline.py
+    run alone: python -m deepsynth.vae_cat.train --config <config> --experiment <experiment folder>
 
 Steps:
     CSV  ->  load_preprocessed_data()

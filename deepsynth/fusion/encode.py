@@ -14,8 +14,7 @@ Pipeline:
 
 Module structure:
     1. encode_joint_latents()   – full encoding + fusion pipeline
-    2. parse_args() / main()    – the same step from the command line:
-                                  python -m deepsynth.fusion.encode --help
+    2. copy_latents(), encode_baseline(), encode_with_fusion() – the three steps; run alone: python -m deepsynth.fusion.encode <step> --config <config> --experiment <experiment folder>
 (The run selection is deepsynth/utils/vae_runs.py.)
 """
 

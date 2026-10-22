@@ -17,7 +17,7 @@ Module structure:
     1. load_metadata_and_cardinalities() – parse column types and cardinalities
     2. (strict checkpoint loading and sizes: deepsynth/utils/vae_rebuild.py)
     3. decode_latents()                  – full decoding pipeline
-    4. check_categorical_vae()           – the step; parse_args() / main(): its command line
+    4. check_categorical_vae()           – the step (cfg, experiment); can run alone
 """
 
 import os

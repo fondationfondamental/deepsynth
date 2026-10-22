@@ -18,8 +18,7 @@ this function once per candidate. See deepsynth/utils/process.py.
 
 Module structure:
     1. decode_joint_latents()   – full split → decode → merge pipeline (the step)
-    2. parse_args() / main()    – the same step from the command line:
-                                  python -m deepsynth.fusion.decode --help
+    2. check_baseline(), check_fusion(), decode_synthetic() – the three steps; run alone: python -m deepsynth.fusion.decode <step> --config <config> --experiment <experiment folder>
 (The run selection is deepsynth/utils/vae_runs.py.)
 """
 

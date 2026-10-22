@@ -24,8 +24,7 @@ Module structure:
     4. decode_to_features()          – batch-decode latents to feature space
     5. compute_cross_corr()          – compute the cross-correlation matrix C_real
     6. train_fusion()                – main training loop
-    7. parse_args() / main()         – the same step from the command line:
-                                       python -m deepsynth.fusion.train --help
+    7. run alone: python -m deepsynth.fusion.train --config <config> --experiment <experiment folder>
 """
 
 import copy

@@ -24,7 +24,7 @@ Module structure:
     4. Training helper               – train_and_eval
     5. Aggregation helper            – _aggregate_metrics
     6. Caching / phase runner        – get_config_key, run_phase
-    7. search_categorical_vae()      – phase orchestration (the step); parse_args/main: its command line
+    7. search_categorical_vae()      – phase orchestration (the step, cfg and experiment); can run alone
 """
 
 import json
@@ -68,7 +68,7 @@ class SearchConfig:
     """
 
     # Searched settings: no defaults, every value comes from the run config
-    # (--search_grid / --search_fallback)
+    # (vae.<kind>_search / vae.<kind>_fallback)
     z_dim: int
     target_kld: float
     beta_max: float
@@ -744,7 +744,7 @@ def search_categorical_vae(cfg: Config, experiment: Experiment) -> None:
         processed_csv
     )
 
-    # Base config provides the values of the settings not searched yet (--search_fallback)
+    # Base config provides the values of the settings not searched yet (the fallback values)
     base = SearchConfig(**{k: fallback[k] for k in GRID_KEYS})
     run_phases = {phase.strip() for phase in phases}
 
@@ -774,7 +774,7 @@ def search_categorical_vae(cfg: Config, experiment: Experiment) -> None:
         )
         best_phase1 = min(phase1_results, key=lambda r: r["score_mean"])
     else:
-        # Fallback values so Phase 2 can still run (--search_fallback)
+        # Fallback values so Phase 2 can still run (the fallback values)
         best_phase1 = {k: fallback[k] for k in ("z_dim", "target_kld")}
 
     # ── Phase 2: β PI-controller parameters ──────────────────────────────

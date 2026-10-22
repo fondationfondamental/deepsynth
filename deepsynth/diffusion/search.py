@@ -17,8 +17,8 @@ Phase 1: grid search over (steps, num_timesteps).
 Phase 3: grid search over (lr, scheduler) using the best Phase 1 config.
 
 Where the candidate values come from
-    They are given by the run config (diffusion.search, passed as --search_grid; the
-    starting values diffusion.fallback as --search_fallback). Nothing is built in here.
+    They are given by the run config (diffusion.search; the starting values
+    diffusion.fallback). Nothing is built in here.
     The values used in the original setting (30000 steps, 3000 timesteps, lr 5e-5 / 1e-4,
     schedulers linear / cosine) have no documented origin in this repository. For reference,
     the Optuna search space of TabDDPM's original tuning script (tune_ddpm.py, in the TabDDPM repository)
@@ -36,7 +36,7 @@ Module structure:
     6. _phase1_configs()     – generate Phase 1 candidate configurations
     7. _phase3_configs()     – generate Phase 3 candidate configurations
     8. _run_phase()          – run all configurations in one phase with caching
-    9. search_diffusion()    – the step; parse_args() / main(): its command line
+    9. search_diffusion()    – the step (cfg, experiment); can run alone
 """
 
 import json
@@ -367,8 +367,8 @@ def _phase1_configs(grid: dict, fallback: dict, sampling: dict) -> List[Diffusio
     The settings not searched yet (lr, scheduler) come from the fallback values.
 
     Args:
-        grid (dict)     : Candidate values per setting (search_grid).
-        fallback (dict) : One value per setting (search_fallback).
+        grid (dict)     : Candidate values per setting (diffusion.search).
+        fallback (dict) : One value per setting (diffusion.fallback).
         sampling (dict) : Sampling and decoding settings of the run config (same for every candidate).
 
     Returns:
@@ -399,7 +399,7 @@ def _phase3_configs(best: DiffusionConfig, grid: dict) -> List[DiffusionConfig]:
 
     Args:
         best (DiffusionConfig): Best configuration from Phase 1.
-        grid (dict)           : Candidate values per setting (search_grid).
+        grid (dict)           : Candidate values per setting (diffusion.search).
 
     Returns:
         list[DiffusionConfig]: One config per (lr, scheduler) pair.

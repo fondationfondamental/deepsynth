@@ -28,11 +28,9 @@ This repo backs a paper. Reviewers and other researchers will clone it, read it 
 - **Results bit-identical to the current pipeline.** This is the overriding constraint.
 
 ## Decisions (agreed)
-1. **The pipeline is a plain Python file of function calls** (`deepsynth/pipeline/method.py`).
-   - Each call is `step("name", module.run, arg=value, ...)`: a real function object with real typed keyword arguments.
-   - The type checker and the IDE check every argument against the function's signature (ParamSpec).
-   - "Go to definition" works.
-2. **Every step runs in a fresh spawned process.** `--in-process` is a debug flag only.
+1. **The pipeline is `run_pipeline.py`: a list of plain Python functions, run in order.**
+   - Every step is a function `fn(cfg, experiment)` that reads what it needs from the config and the experiment folder.
+2. **Every step runs in a fresh spawned process.**
    - The reasons are written in `docs/ARCHITECTURE.md` and in the docstring of `deepsynth/utils/process.py`.
 3. **A flat `deepsynth/` package at the repo root, with no package install.**
    - Everything runs from the repo root: `python run_pipeline.py`, `python -m deepsynth.<pkg>.<module>`, `pytest`.
@@ -82,7 +80,8 @@ deepsynth/                         (repo root)
 ├── docs/                          ARCHITECTURE.md · REFACTOR_PLAN.md · modules/*.md
 ├── tests/                         pytest suite · fixtures/ · golden/ · reproducibility/compare_experiments.py
 └── deepsynth/
-    ├── pipeline/      cli.py · method.py · execution.py · paths.py · config.py · preflight.py · console.py
+    ├── config.py      the run config (read, validate, type, save)
+    ├── experiment.py  every file of an experiment folder, by name
     ├── preprocessing/ build_dataset.py · decode_dataset.py · add_type_row.py
     ├── vae_cat/       model.py · search.py · train.py · reconstruct.py · decode.py
     ├── vae_continue/  model.py · search.py · train.py · reconstruct.py · decode.py
@@ -126,17 +125,16 @@ deepsynth/                         (repo root)
 
 ## The code (reference)
 
-The design is implemented; the code itself is the reference, described in [ARCHITECTURE.md](ARCHITECTURE.md):
+The code itself is the reference, described in [ARCHITECTURE.md](ARCHITECTURE.md):
 
 | File | What it is |
 |---|---|
-| `run_pipeline.py` | the entry point; imports the pipeline only inside `if __name__ == "__main__":` |
-| `deepsynth/pipeline/method.py` | the method: the 19 steps as plain Python calls `step(name, function, **arguments)` |
-| `deepsynth/pipeline/execution.py` | `IsolatedSteps` (normal), `InProcessSteps` (`--in-process`, debug), `RecordedSteps` (`--dry-run`, tests) |
-| `deepsynth/utils/process.py` | `run_in_fresh_process`: a function in a fresh Python process, and why |
-| `deepsynth/pipeline/cli.py` | the command line you type, and the run flow |
-| a step module, e.g. `deepsynth/vae_cat/train.py` | its step function (`train_categorical_vae`), then its own small command line |
-| `tests/test_step_equivalence.py` | the proof that every step receives exactly what the original pipeline gave it |
+| `run_pipeline.py` | the pipeline: a list of 19 functions, each run in a fresh process |
+| `deepsynth/experiment.py` | `Experiment`: every file of an experiment folder by name; `run_from_command_line` |
+| `deepsynth/config.py` | the run config: read, validate, type; `save_config` |
+| `deepsynth/utils/process.py` | `run_in_fresh_process` (spawn), and why |
+| a step module, e.g. `deepsynth/vae_cat/train.py` | `train_categorical_vae(cfg, experiment)`: its input lines, then its work |
+| `tests/test_step_inputs.py` | the proof that every step reads exactly what the original pipeline gave it |
 
 ---
 
@@ -223,30 +221,35 @@ Check:
 
 ### Phase 3: Pure-Python pipeline ⏳ code done on 2026-10-22, schizo comparison pending
 - **Captured first** (data only, from the parsers before any change): `tests/golden/stage_kwargs.json`, what each step
-  received from the original command lines, with values, types and defaults, for the 4 config variants.
-- **Every step module is a typed function** (table in ARCHITECTURE.md §6), followed by its own small command line
-  (`parse_args` / `main`), which the pipeline never uses.
-  - `build_dataset` and both VAE `train` modules no longer run their body at import. The body moved into the function
-    in the same statement order, and was checked line by line against the original.
-  - `diffusion/search`: the `args` namespace given to its helpers became a frozen `SearchSettings`.
-  - Options the pipeline never set are removed, and their only value is written into the code. Examples: the
-    continuous decoder always samples ordinals; `device` is cuda if available, else cpu.
-- **The pipeline:** `stages.py`, `runner.py` and the AST check are deleted. They are replaced by `method.py`,
-  `execution.py`, `paths.py`, `cli.py`, `console.py` and `preflight.check_calls`.
-  - `config.py` gives every value the type the original command line delivered: a number becomes a float, and the VAE
-    blocks keep int vs float as written.
-  - `fusion/decode.py` runs its decoders with `run_in_fresh_process`.
-- **No `subprocess` anywhere in `deepsynth/`.** The git commit in `config.yaml` is read from the `.git/` folder; the
-  "(with uncommitted changes)" flag is gone.
+  received from the original command lines, with values, types and defaults, for 4 config variants.
+- **Every step is a function `fn(cfg, experiment)`.**
+  - Its first lines read its inputs from the config and the experiment folder, under the names of the original options.
+  - The work below is unchanged.
+  - `build_dataset` and both VAE `train` modules no longer run at import.
+- **`run_pipeline.py` is the pipeline:** a list of the 19 functions and a loop, each run in a fresh process
+  (`deepsynth/utils/process.py`, about 20 lines).
+  - Every file of a run is named in `deepsynth/experiment.py`.
+  - The config is read, validated and typed in `deepsynth/config.py`.
+  - The input files are checked in `deepsynth/preprocessing/check_input.py`.
+- **Each step can run alone:**
+  `python -m deepsynth.<package>.<module> --config ... --experiment experiments/<folder>`.
+- **Removed:**
+  - the `Stage` list and the argv of every step;
+  - `subprocess` and the per-step argparse command lines;
+  - `--in-process` and `--show-calls`.
+  - An intermediate version of this phase had a `deepsynth/pipeline/` package (an executor protocol and recorded
+    calls); it was replaced by this simpler design.
+- **Options the pipeline never set are removed, and their only value is written into the code.** Examples: the
+  continuous decoder always samples ordinals; `device` is cuda if available, else cpu.
 - **Checks:**
-  - `pytest`: 191 tests, including 76 "pipeline call == original" and 76 "step command line == pipeline call";
-  - an import fingerprint of every step process: the same repo files as before, and 1 torch thread only in the two
-    diffusion steps;
+  - `pytest`: 109 tests, including `test_step_inputs.py`, which checks all 19 steps × 4 variants against the golden
+    values, types included;
+  - an import fingerprint: each step process loads the same repo files as before, and 1 torch thread only in the
+    two diffusion steps;
   - a dry run on schizo.
 - **Still to do:** the user runs schizo and `compare_experiments.py` must report every file the same.
   That run also closes Phase 2.
-- **Science findings, recorded and not changed:** `SCIENCE_NOTES.md` §14 (the continuous VAE keeps the last-epoch
-  model) and §15 (the continuous decoder always samples ordinals).
+- **Science findings, recorded and not changed:** `SCIENCE_NOTES.md` §14 and §15.
 
 ### Phase 4: Analysis, diagnostics and evaluation tools
 - They were already moved in Phase 2. Here their hardcoded paths (`data/AllSZ_*`, `exp/...`, `figures/`) become

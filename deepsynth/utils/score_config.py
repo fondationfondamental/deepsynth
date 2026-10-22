@@ -1,11 +1,11 @@
 """deepsynth/utils/score_config.py
 
-Reads the settings of the VAE score, as given by the pipeline.
+The keys of the settings of the VAE score (SCORE_KEYS), checked by deepsynth/config.py.
 
 The score grades a trained VAE (lower = better). It decides which candidate wins the
 search and which of the final runs is the VAE used by every later stage. The two searches
-and the two final trainings (deepsynth/vae_cat, deepsynth/vae_continue) get one JSON object
-from the run config (vae.categorical_score or vae.continuous_score), the score argument.
+and the two final trainings (deepsynth/vae_cat, deepsynth/vae_continue) read them
+from the run config (vae.categorical_score or vae.continuous_score).
 Nothing is built into the code: every value comes from the config.
 """
 

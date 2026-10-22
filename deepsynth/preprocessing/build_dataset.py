@@ -4,9 +4,8 @@ Build the processed dataset from EITHER a single merged CSV OR a folder of
 per-table CSVs. Every dataset-specific setting is an argument (in the pipeline
 they come from the run config); nothing about a particular dataset is hardcoded.
 
-    build_dataset(...)   the step (called by the pipeline, deepsynth/pipeline/method.py)
-    main()               the same step from the command line:
-                         python -m deepsynth.preprocessing.build_dataset --help
+    build_dataset(...)   the step (cfg, experiment), called by run_pipeline.py
+    run alone: python -m deepsynth.preprocessing.build_dataset --config <config> --experiment <experiment folder>
 
 Input format (every CSV, both modes)
 ------------------------------------

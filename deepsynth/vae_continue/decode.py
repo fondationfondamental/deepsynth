@@ -27,9 +27,7 @@ Module structure:
     6. get_column_names_from_processed()
                                       – recover dataset column names
     7. decode_latents()               – main latent decoding pipeline (MDN)
-    8. decode_continuous_latents()    – the step (called by deepsynth/fusion/decode.py)
-    9. parse_args() / main()          – the same step from the command line:
-                                        python -m deepsynth.vae_continue.decode --help
+    8. decode_continuous_latents()    – called by deepsynth/fusion/decode.py, in a fresh process
 """
 
 import os

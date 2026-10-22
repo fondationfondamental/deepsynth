@@ -65,9 +65,8 @@ deepsynth/                         (repository root)
     ├── analysis/       scripts that make the paper figures
     ├── diagnostics/    tools to inspect a run (latent distributions, correlations, ...)
     ├── utils/          small shared helpers (seeding, config blocks, VAE run selection, process.py)
-    └── external/       code from other projects, kept unmodified (see external/README.md)
-        ├── tab_ddpm/       Gaussian–multinomial diffusion core from TabDDPM
-        └── tab_ddpm_lib/   TabDDPM's helper library (data transforms, loaders)
+    └── external/       code from other projects (see external/README.md)
+        └── tab_ddpm_lib/   TabDDPM's helper library (data transforms, loaders), lightly adapted here
 ```
 
 ### Files of each method package
@@ -101,6 +100,7 @@ The `diffusion/` package:
 | `run.py` | the final training and the generation of the synthetic patients |
 | `conditions.py` | extracts the conditioning columns |
 | `utils.py` | builds the denoiser network and the dataset of latents |
+| `tab_ddpm/` | the Gaussian–multinomial diffusion and the denoiser networks, derived from TabDDPM and adapted here |
 
 ---
 
@@ -118,8 +118,11 @@ The `diffusion/` package:
 - **Every `__init__.py` is empty.**
   - Importing `deepsynth.vae_cat` loads nothing else.
   - Each step then loads only the code it uses (see §5).
-- **Code in `deepsynth/external/` is not edited.**
-  - It is imported as `deepsynth.external.tab_ddpm` and `deepsynth.external.tab_ddpm_lib`.
+- **Code derived from TabDDPM (MIT, Kotelnikov et al. 2022)** lives in two places, by ownership:
+  - **`deepsynth/diffusion/tab_ddpm/`:** the Gaussian–multinomial diffusion core. This repo rewrote much of it
+    (conditioning, classifier-free guidance, `MLPDiffusionMultiCond`), so it is part of the method.
+  - **`deepsynth/external/tab_ddpm_lib/`:** TabDDPM's helper library, with small changes.
+  - Each has a README stating its origin and what was changed.
   - Its README names the original project, the version and the license.
 - **`import zero` is the pip package `libzero==0.0.8`,** pinned in `requirements.lock`. There is no vendored copy.
 

@@ -93,7 +93,8 @@ deepsynth/                         (repo root)
     ├── analysis/      paper figures
     ├── diagnostics/   diagnostic tools
     ├── utils/         seeding · search_grid · score_config · training_config · vae_runs · vae_rebuild · process.py
-    └── external/   tab_ddpm/ (← tab_ddpm/) · tab_ddpm_lib/ (← lib/)  + README: origin, license, unmodified
+    └── external/      tab_ddpm_lib/ (← lib/)  + README: adapted from TabDDPM (MIT), changes listed
+    (the diffusion core tab_ddpm/ goes to diffusion/tab_ddpm/: this repo rewrote much of it, so it is part of the method)
 ```
 
 **File mapping for the pipeline (old → new).** Function names inside the files stay the same.
@@ -675,7 +676,21 @@ Check:
 
 ### Phase 2: Package layout (moves and imports only)
 - Create `deepsynth/` with empty `__init__.py` files.
-- `git mv` the files following the mapping; `lib` and `tab_ddpm` go to `deepsynth/external/`, with a README.
+- `git mv` **every** file of `scripts/` following the mapping, so `scripts/` disappears. Moving the tools here too
+  (instead of in Phase 4) means their imports never break and the repo never has two trees.
+  - Tools keep their file names:
+    - `analysis/` → `deepsynth/analysis/`;
+    - `diagnostic/` and the old `evaluation/` → `deepsynth/diagnostics/`;
+    - `eval/privacy_eval_v2.py` → `evaluation/privacy.py`;
+    - `utility/tstr_trtr_benchmark.py` → `evaluation/tstr_trtr.py`;
+    - `eval/add_type_row.py` → `preprocessing/`.
+  - The per-folder `*.md` docs → `docs/modules/`. Their content is fixed in Phase 5.
+- TabDDPM-derived code is split by ownership. Both parts were modified in this repo (7 commits since the 2022 import), so it is not stored as "unmodified".
+  - `tab_ddpm/` → `deepsynth/diffusion/tab_ddpm/`. It is the diffusion core: about 660 lines rewritten, and
+    `MLPDiffusionMultiCond` added.
+  - `lib/` → `deepsynth/external/tab_ddpm_lib/`, about 18 lines changed.
+  - Each gets a README naming TabDDPM (MIT, Kotelnikov et al. 2022) as the origin and listing what this repo changed.
+    Their contents, including the non-empty `__init__.py` files, stay as they are.
 - Rewrite every import as absolute `deepsynth.*` and remove all `sys.path` use. `decode_joint_latents.py`
   runs its nested decoders with `sys.executable -m ...` instead of `"python" scripts/...`.
 - The old runner stays, and only switches to `[sys.executable, "-m", module, *argv]`; it is replaced in Phase 3.
@@ -685,8 +700,14 @@ Check:
   - the `run_diffusion.py` help text of `--cond_cardinalities_json`.
   - In Phase 4: the `privacy_eval_v2.py` docstring (`privacy_eval.py`).
 - Check:
+  - **The import fingerprint.** Before moving, each of the 15 stage scripts is started with `--help` (it prints and
+    exits before any work), and the modules it loads are recorded. After the move each stage must load exactly the same
+    modules under their new names, so `lib`'s `set_num_threads(1)` still reaches only the diffusion stages.
+    This is a throwaway script, not committed.
   - the throwaway command-line check (only the script field changes);
-  - every module imports cleanly from the repo root;
+  - the dry-run is OK;
+  - a search finds no `sys.path`, `PYTHONPATH` or `scripts.` left;
+  - `pytest` passes;
   - a schizo run, compared with the reference: **every file the same**.
 
 ### Phase 3: Pure-Python pipeline
@@ -705,7 +726,7 @@ Check:
 - Check: a schizo run, compared with the reference: **every file the same**.
 
 ### Phase 4: Analysis, diagnostics and evaluation tools
-- Move them into `analysis/`, `diagnostics/` and `evaluation/`, fix their imports, and replace hardcoded paths with CLI arguments.
+- They were already moved in Phase 2. Here their hardcoded paths (`data/AllSZ_*`, `exp/...`, `figures/`) become CLI arguments.
 - If a tool cannot work with the current experiment layout, I show it to you and you decide whether to delete it.
 
 ### Phase 5: Documentation and `install.py`

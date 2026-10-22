@@ -67,7 +67,11 @@ from sklearn.preprocessing import StandardScaler
 from sklearn.decomposition import PCA
 from scipy.optimize import linear_sum_assignment
 
-from scripts.analysis.global_scores import compute_global_scores
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2]))   # repository root: `scripts.…` imports work without PYTHONPATH
+from scripts.analysis.global_scores import compute_global_scores  # noqa: E402
 
 
 def _is_numeric_column(series: pd.Series, coercion_threshold: float = 0.98, min_unique: int = 8) -> bool:

@@ -674,7 +674,7 @@ Check:
 - a throwaway script (not committed) rebuilds the 19 command lines and finds them identical to `stage_argv.json`;
 - no pipeline run is needed, since no pipeline file is touched.
 
-### Phase 2: Package layout (moves and imports only)
+### Phase 2: Package layout (moves and imports only) ⏳ code done on 2026-10-22, schizo comparison pending
 - Create `deepsynth/` with empty `__init__.py` files.
 - `git mv` **every** file of `scripts/` following the mapping, so `scripts/` disappears. Moving the tools here too
   (instead of in Phase 4) means their imports never break and the repo never has two trees.
@@ -685,7 +685,7 @@ Check:
     - `utility/tstr_trtr_benchmark.py` → `evaluation/tstr_trtr.py`;
     - `eval/add_type_row.py` → `preprocessing/`.
   - The per-folder `*.md` docs → `docs/modules/`. Their content is fixed in Phase 5.
-- TabDDPM-derived code is split by ownership. Both parts were modified in this repo (7 commits since the 2022 import), so it is not stored as "unmodified".
+- TabDDPM-derived code is split by ownership. Both parts were modified for DeepSynth, so neither is stored as "unmodified".
   - `tab_ddpm/` → `deepsynth/diffusion/tab_ddpm/`. It is the diffusion core: about 660 lines rewritten, and
     `MLPDiffusionMultiCond` added.
   - `lib/` → `deepsynth/external/tab_ddpm_lib/`, about 18 lines changed.

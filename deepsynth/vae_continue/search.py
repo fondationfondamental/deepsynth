@@ -15,7 +15,7 @@ across phases.
 
 Output files:
     phased_search_results.csv   Per-config metrics across all phases.
-    best_vae_config.json        Best config to be used by run_training.py.
+    best_vae_config.json        Best config, used by the training step (train.py).
 
 Module structure:
     1. SearchConfig dataclass        – all tunable hyperparameters in one place
@@ -24,10 +24,9 @@ Module structure:
     4. Training helper               – train_and_eval
     5. Aggregation helper            – _aggregate_metrics
     6. Caching / phase runner        – get_config_key, run_phase
-    7. main()                        – CLI entry point and phase orchestration
+    7. search_continuous_vae()       – phase orchestration (the step); parse_args/main: its command line
 """
 
-import argparse
 import json
 import os
 import random
@@ -45,9 +44,9 @@ from torch.utils.data import DataLoader, random_split
 from deepsynth.vae_continue.model import TabularDataset, train_vae, vae_loss
 
 from deepsynth.evaluation.fidelity import marginal_fidelity, mixed_association_matrix
-from deepsynth.utils.score_config import parse_score
-from deepsynth.utils.search_grid import SEARCH_KEYS, parse_search_fallback, parse_search_grid
-from deepsynth.utils.training_config import parse_training
+from deepsynth.utils.search_grid import SEARCH_KEYS
+from deepsynth.config import Config, as_dict
+from deepsynth.experiment import Experiment, run_from_command_line
 
 GRID_KEYS = SEARCH_KEYS["continuous"]
 
@@ -655,86 +654,38 @@ def run_phase(
 
 
 # ---------------------------------------------------------------------------
-# 7. CLI entry point and phase orchestration
+# 7. Phase orchestration (the step) and its command line
 # ---------------------------------------------------------------------------
 
 
-def main():
-    """Parse CLI arguments, orchestrate the four search phases, and save outputs.
+def search_continuous_vae(cfg: Config, experiment: Experiment) -> None:
+    """Search the settings of the continuous VAE, phase by phase, and save the best configuration.
 
-    Each phase receives the best hyperparameters found in the previous one as
-    fixed values, then searches only its own subset.  When a phase is skipped
-    (via --phases), the values of --search_fallback stand in for the best result it
-    would have produced, so later phases can still run.
+    Each phase receives the best hyperparameters found in the previous one as fixed values,
+    then searches only its own subset. A phase not in vae.search_phases uses the fallback values.
+
+    Args:
+        cfg (Config): The run config (vae.search_phases, vae.continuous_search / _fallback / _training / _score).
+        experiment (Experiment): The experiment folder (reads the processed dataset, writes
+            phased_search_results.csv and best_vae_config.json).
     """
-    parser = argparse.ArgumentParser(description="Phased VAE hyperparameter search")
-    parser.add_argument(
-        "--processed_csv",
-        type=str,
-        required=True,
-        help="Path to processed CSV file",
-    )
-    parser.add_argument(
-        "--phases",
-        type=str,
-        default="phase1,phase2,phase3,phase4",
-        help="Comma-separated list of phases to run",
-    )
-    parser.add_argument(
-        "--results_csv",
-        type=str,
-        required=True,
-        help="Output CSV file for results",
-    )
-    parser.add_argument(
-        "--best_config",
-        type=str,
-        required=True,
-        help="Output JSON file for best configuration",
-    )
-    parser.add_argument(
-        "--search_grid",
-        type=str,
-        required=True,
-        help="JSON object: the candidate values searched for each setting, e.g. "
-        '{"z_dim": [64, 128], "target_kld": [1.5], ...}. '
-        "One value fixes the setting. Keys: " + ", ".join(GRID_KEYS),
-    )
-    parser.add_argument(
-        "--search_fallback",
-        type=str,
-        required=True,
-        help="JSON object: one value per setting (same keys as --search_grid), used for the "
-        "phases skipped with --phases.",
-    )
-    parser.add_argument(
-        "--training",
-        type=str,
-        required=True,
-        help="JSON object: the fixed training settings (learning rate, patience, ...), "
-        "see deepsynth/utils/training_config.py",
-    )
-    parser.add_argument(
-        "--score",
-        type=str,
-        required=True,
-        help="JSON object: the settings of the VAE score (weights, ...), "
-        "see deepsynth/utils/score_config.py",
-    )
-    args = parser.parse_args()
-    training = parse_training(args.training, parser, "continuous")
-    score = parse_score(args.score, parser)
-    grid = parse_search_grid(args.search_grid, parser, GRID_KEYS)
-    fallback = parse_search_fallback(args.search_fallback, parser, GRID_KEYS)
+    processed_csv = experiment.dataset_csv
+    phases = list(cfg.vae.search_phases)
+    results_csv = experiment.vae_cont_search_results
+    best_config = experiment.vae_cont_best_config
+    training = as_dict(cfg.vae.continuous_training)
+    score = as_dict(cfg.vae.continuous_score)
+    grid = as_dict(cfg.vae.continuous_search)
+    fallback = as_dict(cfg.vae.continuous_fallback)
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
     X_num, X_cat, X_ord, cat_cardinalities, ord_cardinalities = load_dataset(
-        args.processed_csv
+        processed_csv
     )
 
     # Base config provides the values of the settings not searched yet (--search_fallback)
     base = SearchConfig(**{k: fallback[k] for k in GRID_KEYS})
-    run_phases = {phase.strip() for phase in args.phases.split(",")}
+    run_phases = {phase.strip() for phase in phases}
 
     # Accumulators for each phase's results (empty lists when phase is skipped)
     phase1_results = []
@@ -883,37 +834,37 @@ def main():
     # ── Save all phase results to CSV ─────────────────────────────────────
     results = phase1_results + phase2_results + phase3_results + phase4_results
     results_df = pd.DataFrame(results)
-    results_df.to_csv(args.results_csv, index=False)
-    print(f"Results saved to {args.results_csv}")
+    results_df.to_csv(results_csv, index=False)
+    print(f"Results saved to {results_csv}")
 
     # ── Extract and save the globally best configuration ──────────────────
     if results:
         # Pick the config with the lowest mean composite score across all phases
-        best_config = min(results, key=lambda r: r["score_mean"])
+        best_result = min(results, key=lambda r: r["score_mean"])
         best_params = {
-            "z_dim": best_config["z_dim"],
-            "batch_size": best_config["batch_size"],
-            "epochs": best_config["epochs"],
-            "hidden_dim": best_config["hidden_dim"],
-            "target_kld": best_config["target_kld"],
-            "beta_max": best_config["beta_max"],
-            "Kp": best_config["Kp"],
-            "Ki": best_config["Ki"],
-            "corr_ssim_weight": best_config["corr_ssim_weight"],
+            "z_dim": best_result["z_dim"],
+            "batch_size": best_result["batch_size"],
+            "epochs": best_result["epochs"],
+            "hidden_dim": best_result["hidden_dim"],
+            "target_kld": best_result["target_kld"],
+            "beta_max": best_result["beta_max"],
+            "Kp": best_result["Kp"],
+            "Ki": best_result["Ki"],
+            "corr_ssim_weight": best_result["corr_ssim_weight"],
         }
-        with open(args.best_config, "w") as f:
+        with open(best_config, "w") as f:
             json.dump(best_params, f, indent=2)
-        print(f"Best configuration saved to {args.best_config}")
-        print(f"Best score: {best_config['score_mean']:.6f}")
-        print(f"Best phase: {best_config['phase']}")
+        print(f"Best configuration saved to {best_config}")
+        print(f"Best score: {best_result['score_mean']:.6f}")
+        print(f"Best phase: {best_result['phase']}")
     else:
-        # No valid configs found → write defaults so run_training.py can proceed
+        # No valid configs found → write defaults so the training step can proceed
         print("No results found, using default configuration")
         default_params = {k: getattr(base, k) for k in base.__dict__}
-        with open(args.best_config, "w") as f:
+        with open(best_config, "w") as f:
             json.dump(default_params, f, indent=2)
-        print(f"Default configuration saved to {args.best_config}")
+        print(f"Default configuration saved to {best_config}")
 
 
 if __name__ == "__main__":
-    main()
+    run_from_command_line(search_continuous_vae)

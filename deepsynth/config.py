@@ -1,18 +1,27 @@
-"""deepsynth/pipeline/config.py
+"""deepsynth/config.py
 
-Load, override and validate the YAML run config.
+Load, override and validate the YAML run config, and give every value its Python type.
 
 There are no defaults: every key must be present in the file, so a config is a
 complete record of a run. Unknown keys are errors (typo protection). All the
 problems are reported together, each one naming the exact key.
 
 This module only checks the *structure and values* of the config. Checks that
-look at the files themselves (input exists, type row present, ...) are in
-preflight.py.
+look at the input files themselves (type row present, ...) are in
+deepsynth/preprocessing/check_input.py.
+
+    load_config(path, overrides)   the validated config, every value with its Python type
+    save_config(cfg, experiment, argv)   the config used, written into the experiment folder
 """
 
+import copy
+import datetime
 import os
+import platform
 import re
+import shlex
+import sys
+from pathlib import Path
 from types import SimpleNamespace
 
 import yaml
@@ -94,6 +103,11 @@ class ConfigError(Exception):
     """Raised with the full list of problems found in the config."""
 
     def __init__(self, problems: list[str]) -> None:
+        """Keep every problem found.
+
+        Args:
+            problems (list[str]): One line per problem, each naming the exact key.
+        """
         super().__init__("\n".join(problems))
         self.problems = problems
 
@@ -102,14 +116,27 @@ class _Validator:
     """Reads values out of the raw dict, records problems and tracks the keys used."""
 
     def __init__(self, raw: dict) -> None:
+        """Start validating a config.
+
+        Args:
+            raw (dict): The config as loaded from the YAML file (after --set overrides).
+        """
         self.raw = raw                  # the config as loaded from the YAML file
         self.problems: list[str] = []   # every problem found, reported together at the end
         self.used: set[str] = set()     # keys that were read: the others are unknown keys
+        self.floats: set[str] = set()   # keys read with number(): given to the code as float (see _typed)
 
     # -- access ------------------------------------------------------------
 
     def peek(self, path: str) -> tuple[object, bool]:
-        """Return (value, found) for a dotted path and mark the key as used."""
+        """Return (value, found) for a dotted path and mark the key as used.
+
+        Args:
+            path (str): Dotted path of the key, e.g. "fusion.epochs".
+
+        Returns:
+            tuple[object, bool]: The value (None if absent) and whether the key exists.
+        """
         self.used.add(path)
         node = self.raw
         for part in path.split("."):
@@ -119,7 +146,14 @@ class _Validator:
         return node, True
 
     def _value(self, path: str) -> object:
-        """The value at path, or _MISSING (and a problem recorded) if absent or empty."""
+        """The value at path, or _MISSING (and a problem recorded) if absent or empty.
+
+        Args:
+            path (str): Dotted path of the key, e.g. "fusion.epochs".
+
+        Returns:
+            object: The value, or _MISSING.
+        """
         val, found = self.peek(path)
         if not found or val is None or val == "" or val == []:
             self.problems.append(f"{path}: required (missing or empty)")
@@ -127,7 +161,11 @@ class _Validator:
         return val
 
     def ignore(self, path: str) -> None:
-        """Mark a key (and everything below it) as used without validating it."""
+        """Mark a key (and everything below it) as used without validating it.
+
+        Args:
+            path (str): Dotted path of the key, e.g. "fusion.epochs".
+        """
         val, found = self.peek(path)
         if found and isinstance(val, dict):
             for key in val:
@@ -136,7 +174,16 @@ class _Validator:
     # -- typed getters: return the raw value, or None after recording a problem
 
     def text(self, path: str, pattern: re.Pattern | None = None, hint: str = "") -> str | None:
-        """A text value, optionally matching a pattern."""
+        """A text value, optionally matching a pattern.
+
+        Args:
+            path (str): Dotted path of the key, e.g. "fusion.epochs".
+            pattern (re.Pattern | None): Pattern the text must match (None: any text).
+            hint (str): What the pattern allows, shown in the problem message.
+
+        Returns:
+            str | None: The text, or None after recording a problem.
+        """
         val = self._value(path)
         if val is _MISSING:
             return None
@@ -146,7 +193,15 @@ class _Validator:
         return val
 
     def choice(self, path: str, options: tuple) -> object | None:
-        """A value that must be one of `options`."""
+        """A value that must be one of `options`.
+
+        Args:
+            path (str): Dotted path of the key, e.g. "fusion.epochs".
+            options (tuple): The allowed values.
+
+        Returns:
+            object | None: The value, or None after recording a problem.
+        """
         val = self._value(path)
         if val is _MISSING:
             return None
@@ -156,7 +211,15 @@ class _Validator:
         return val
 
     def integer(self, path: str, minimum: int | None = None) -> int | None:
-        """An integer (booleans do not count), at least `minimum`."""
+        """An integer (booleans do not count), at least `minimum`.
+
+        Args:
+            path (str): Dotted path of the key, e.g. "fusion.epochs".
+            minimum (int | None): Smallest allowed value (None: no minimum).
+
+        Returns:
+            int | None: The value, or None after recording a problem.
+        """
         val = self._value(path)
         if val is _MISSING:
             return None
@@ -167,7 +230,20 @@ class _Validator:
 
     def number(self, path: str, minimum: float | None = None, maximum: float | None = None,
                min_open: bool = False) -> float | str | None:
-        """A number. PyYAML reads '3e-4' (no dot) as text: numeric text is accepted."""
+        """A number. PyYAML reads '3e-4' (no dot) as text: numeric text is accepted.
+
+        The key is recorded in self.floats, so that the steps receive it as a float (see _typed).
+
+        Args:
+            path (str): Dotted path of the key, e.g. "fusion.epochs".
+            minimum (float | None): Lower bound (None: none).
+            maximum (float | None): Upper bound, included (None: none).
+            min_open (bool): Whether the lower bound itself is excluded.
+
+        Returns:
+            float | str | None: The raw value (a number or numeric text), or None after recording a problem.
+        """
+        self.floats.add(path)
         val = self._value(path)
         if val is _MISSING:
             return None
@@ -189,7 +265,14 @@ class _Validator:
         return val
 
     def boolean(self, path: str) -> bool | None:
-        """true or false."""
+        """true or false.
+
+        Args:
+            path (str): Dotted path of the key, e.g. "fusion.epochs".
+
+        Returns:
+            bool | None: The value, or None after recording a problem.
+        """
         val = self._value(path)
         if val is _MISSING:
             return None
@@ -199,7 +282,15 @@ class _Validator:
         return val
 
     def names(self, path: str, hint: str) -> list[str] | None:
-        """A non-empty list of identifiers."""
+        """A non-empty list of identifiers.
+
+        Args:
+            path (str): Dotted path of the key, e.g. "fusion.epochs".
+            hint (str): What the names are, shown in the problem message.
+
+        Returns:
+            list[str] | None: The names, or None after recording a problem.
+        """
         val = self._value(path)
         if val is _MISSING:
             return None
@@ -214,6 +305,15 @@ class _Validator:
 
         The cleaned list (numeric text such as '1e-3' turned into a number)
         replaces the raw one, so everything downstream sees real numbers.
+
+        Args:
+            path (str): Dotted path of the key, e.g. "fusion.epochs".
+            integer (bool): Whether only integers are allowed.
+            minimum (float | None): Lower bound of every value (None: none).
+            min_open (bool): Whether the lower bound itself is excluded.
+
+        Returns:
+            list[float] | None: The cleaned list, or None after recording a problem.
         """
         val = self._value(path)
         if val is _MISSING:
@@ -247,7 +347,15 @@ class _Validator:
         return cleaned
 
     def choices(self, path: str, options: tuple) -> list | None:
-        """A non-empty list whose items are each one of `options`."""
+        """A non-empty list whose items are each one of `options`.
+
+        Args:
+            path (str): Dotted path of the key, e.g. "fusion.epochs".
+            options (tuple): The allowed values.
+
+        Returns:
+            list | None: The list, or None after recording a problem.
+        """
         val = self._value(path)
         if val is _MISSING:
             return None
@@ -257,7 +365,14 @@ class _Validator:
         return val
 
     def scalar(self, path: str) -> object | None:
-        """A single value (not a list or a section)."""
+        """A single value (not a list or a section).
+
+        Args:
+            path (str): Dotted path of the key, e.g. "fusion.epochs".
+
+        Returns:
+            object | None: The value, or None after recording a problem.
+        """
         val = self._value(path)
         if val is _MISSING:
             return None
@@ -268,7 +383,11 @@ class _Validator:
 
 
 def _validate(v: _Validator) -> None:
-    """Check every key of the config, section by section (problems are recorded in v)."""
+    """Check every key of the config, section by section (problems are recorded in v).
+
+    Args:
+        v (_Validator): The validator holding the raw config; it collects the problems.
+    """
     # ---- run
     v.text("run.name", NAME_RE, "letters, digits, _ and -")
 
@@ -421,7 +540,15 @@ def _validate(v: _Validator) -> None:
 
 
 def _leaves(node: dict, prefix: str = "") -> set[str]:
-    """Dotted paths of all the values of a nested dict (an empty section counts as a value)."""
+    """Dotted paths of all the values of a nested dict (an empty section counts as a value).
+
+    Args:
+        node (dict): A (part of the) config.
+        prefix (str): Dotted path of node itself ("" for the whole config).
+
+    Returns:
+        set[str]: The dotted paths, e.g. {"fusion.epochs", ...}.
+    """
     out = set()
     for key, val in node.items():
         path = f"{prefix}{key}"
@@ -432,15 +559,63 @@ def _leaves(node: dict, prefix: str = "") -> set[str]:
     return out
 
 
+def _typed(raw: dict, floats: set[str]) -> dict:
+    """A copy of the validated config where every value has the Python type the steps expect.
+
+    - A number() value is a float: YAML reads 3e-4 as the text "3e-4" and 2 as the int 2;
+      the steps get 0.0003 and 2.0 (exactly what argparse type=float gave the original scripts).
+    - clip_percentiles are floats, for the same reason.
+    - The VAE blocks (vae.*_training, *_score, *_fallback) keep int vs float as written,
+      only numeric text becomes a float: that is what the original pipeline sent them.
+    The raw dict is not changed: it is what gets saved next to the results.
+
+    Args:
+        raw (dict): The validated config, as read from the YAML file (after --set).
+        floats (set[str]): Dotted paths of the values read with number().
+
+    Returns:
+        dict: The typed copy.
+    """
+    typed = copy.deepcopy(raw)
+    for path in floats:
+        *parents, last = path.split(".")
+        node = typed
+        for part in parents:
+            node = node[part]
+        value = node[last]
+        if path.startswith("vae."):
+            node[last] = float(value) if isinstance(value, str) else value
+        else:
+            node[last] = float(value)
+    pre = typed["preprocessing"]
+    pre["clip_percentiles"] = [float(x) for x in pre["clip_percentiles"]]
+    return typed
+
+
 def _to_namespace(node: object) -> object:
-    """Nested dicts -> nested attributes (cfg.vae.z_dim)."""
+    """Nested dicts -> nested attributes (cfg.vae.z_dim).
+
+    Args:
+        node (object): A dict (converted recursively) or a value (returned as it is).
+
+    Returns:
+        object: A SimpleNamespace for a dict, else the value.
+    """
     if isinstance(node, dict):
         return SimpleNamespace(**{k: _to_namespace(v) for k, v in node.items()})
     return node
 
 
 def _apply_override(raw: dict, item: str) -> None:
-    """--set section.key=value (the value is read as YAML: 128, 2.0, true, [a, b])."""
+    """--set section.key=value (the value is read as YAML: 128, 2.0, true, [a, b]).
+
+    Args:
+        raw (dict): The raw config, changed in place.
+        item (str): One override, "section.key=value".
+
+    Raises:
+        ConfigError: If item has no "=" or its value is not valid YAML.
+    """
     if "=" not in item:
         raise ConfigError([f"--set {item!r}: expected key=value"])
     key, text = item.split("=", 1)
@@ -457,11 +632,21 @@ def _apply_override(raw: dict, item: str) -> None:
     node[last] = value
 
 
-def load_config(path: str, overrides: tuple[str, ...] | list[str] = ()) -> Config:
+def _read_config(path: str, overrides: tuple[str, ...] | list[str] = ()) -> Config:
     """Return the validated config as nested attributes (cfg.fusion.epochs, ...).
 
-    The raw dictionary, with overrides applied, is available as cfg.raw so that
-    it can be saved next to the results.
+    Every value has the Python type the steps expect (see _typed). The raw dictionary,
+    with overrides applied, is available as cfg.raw so that it can be saved next to the results.
+
+    Args:
+        path (str): The YAML run config.
+        overrides (tuple[str, ...] | list[str]): --set overrides, each "section.key=value".
+
+    Returns:
+        Config: The validated config (cfg.raw: the raw dict).
+
+    Raises:
+        ConfigError: With every problem found (missing, invalid or unknown keys, unreadable file).
     """
     # 1. read the YAML file
     if not os.path.isfile(path):
@@ -487,7 +672,80 @@ def load_config(path: str, overrides: tuple[str, ...] | list[str] = ()) -> Confi
     if problems:
         raise ConfigError(problems)
 
-    # 4. nested attributes, plus the raw dict (saved next to the results)
-    cfg = _to_namespace(raw)
+    # 4. nested attributes with typed values, plus the raw dict (saved next to the results)
+    cfg = _to_namespace(_typed(raw, validator.floats))
     cfg.raw = raw
     return cfg
+
+
+def as_dict(block: SimpleNamespace) -> dict:
+    """A config block (e.g. cfg.vae.categorical_training) as a new dict.
+
+    Args:
+        block (SimpleNamespace): A section of the loaded config.
+
+    Returns:
+        dict: Its keys and values (a copy: changing it does not change the config).
+    """
+    return dict(vars(block))
+
+
+def load_config(path: str, overrides: tuple[str, ...] | list[str] = ()) -> Config:
+    """Read and validate the run config; stop with every problem listed if it is invalid.
+
+    Args:
+        path (str): The YAML run config.
+        overrides (tuple[str, ...] | list[str]): --set overrides, each "section.key=value".
+
+    Returns:
+        Config: The validated config, every value with its Python type (cfg.raw: the raw dict).
+    """
+    try:
+        return _read_config(path, overrides)
+    except ConfigError as error:
+        sys.exit(f"ERROR: invalid config ({len(error.problems)} problem(s)):\n  - " + "\n  - ".join(error.problems))
+
+
+def _git_commit(root: Path = Path(".")) -> str | None:
+    """The commit checked out in the repository, read from the .git folder.
+
+    Args:
+        root (Path): Repository root.
+
+    Returns:
+        str | None: The commit hash, or None if it cannot be read.
+    """
+    git = root / ".git"
+    try:
+        head = (git / "HEAD").read_text().strip()
+        if not head.startswith("ref: "):
+            return head                                         # detached HEAD: the commit itself
+        ref = head[len("ref: "):]
+        if (git / ref).is_file():
+            return (git / ref).read_text().strip()
+        for line in (git / "packed-refs").read_text().splitlines():
+            if line.endswith(" " + ref):
+                return line.split()[0]
+    except OSError:
+        pass
+    return None
+
+
+def save_config(cfg: Config, experiment: object, argv: list[str]) -> None:
+    """Write the config used (after --set overrides) into the experiment folder, as config.yaml.
+
+    Args:
+        cfg (Config): The run config (its raw dict is written, exactly as read).
+        experiment (Experiment): The experiment folder (deepsynth/experiment.py).
+        argv (list[str]): The command-line arguments of the run.
+    """
+    header = [
+        "# Settings used for this run (the config file after any --set override).",
+        f"# Date    : {datetime.datetime.now():%Y-%m-%d %H:%M:%S}",
+        f"# Command : python run_pipeline.py {shlex.join(argv)}",
+        f"# Git     : {_git_commit() or 'unknown'}",
+        f"# Python  : {platform.python_version()}",
+        "",
+    ]
+    body = yaml.safe_dump(cfg.raw, sort_keys=False, allow_unicode=True)
+    (experiment.root / "config.yaml").write_text("\n".join(header) + body, encoding="utf-8")

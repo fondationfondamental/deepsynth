@@ -164,3 +164,31 @@ distributions) are not affected; the discriminator AUC and the MMD are.
 
 **Decide:** snap synthetic continuous values to the real values (for example the nearest real value) before they are
 judged or released, apply the discriminator to binned data, or report the AUC with this explanation.
+
+---
+
+## Found during the refactoring (behaviour kept unchanged)
+
+### 14. The continuous VAE keeps the last-epoch model, not the best one
+**What the code does.** `train_vae` of the continuous VAE (`deepsynth/vae_continue/model.py`) saves the weights of its
+best validation epoch to `vae_run<k>_vae.pth`, but returns the model as it is when the loop stops (its docstring says
+the best checkpoint is reloaded; the code never reloads it). The categorical VAE does reload its best checkpoint.
+
+**Why it matters.** The training step evaluates and encodes with the returned model: the run's score and its saved
+latents (`latents/latents_run<k>.npy`, used by the fusion and the diffusion) come from the last epoch, while every
+later decoding loads the `.pth`, i.e. the best epoch. The latents and the decoder of a run do not come from the same
+weights.
+
+**Decide:** reload the best checkpoint at the end of `train_vae`, as the categorical VAE does (this changes the results
+of every run), or keep it and state it.
+
+### 15. The continuous decoder always samples the ordinal levels
+**What the code does.** The command line of the original continuous decoder declared `--sample_ords` with
+`action="store_true", default=True`, so it was always true: `decoding.sample_ords: false` in the config has no effect on
+the continuous decoder (it still applies to the categorical/ordinal decoder). The refactoring keeps this behaviour,
+explicitly (`deepsynth/vae_continue/decode.py`).
+
+**Why it matters.** The continuous VAE has no ordinal columns in the current setting, so this is probably without
+effect today; it would matter if ordinal columns were given to it.
+
+**Decide:** make `decoding.sample_ords` apply to both decoders, or remove the option from the continuous decoder.

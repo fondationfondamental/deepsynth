@@ -142,7 +142,7 @@ def _encode(a: pd.DataFrame, b: pd.DataFrame, kinds: dict[str, str]) -> tuple[np
 
 
 def _median_gamma(xa: np.ndarray, xb: np.ndarray) -> float:
-    """RBF bandwidth from the median squared distance of up to 1000 pooled rows (as in fidelity_eval.py, but
+    """RBF bandwidth from the median squared distance of up to 1000 pooled rows (as in evaluation/fidelity.py, but
     without building a rows x rows x columns array)."""
     z = np.vstack([xa, xb])
     idx = np.random.RandomState(0).choice(len(z), size=min(len(z), 1000), replace=False)

@@ -22,11 +22,10 @@ Expects two CSVs with the same columns:
                output of generate_synthetic_tabpfn.py
 
 Example:
-    python fidelity_eval.py --real <run folder>/processed/dataset.csv \
+    python -m deepsynth.evaluation.fidelity --real <run folder>/processed/dataset.csv \
         --synthetic <run folder>/diffusion/synthetic_data_full.csv
 """
 
-import argparse
 import os
 
 import matplotlib
@@ -34,6 +33,9 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 import numpy as np
 import pandas as pd
+
+from deepsynth.config import Config
+from deepsynth.experiment import Experiment, run_from_command_line
 from scipy.linalg import sqrtm
 from scipy.spatial.distance import jensenshannon
 from scipy.stats import chi2_contingency, wasserstein_distance
@@ -342,16 +344,23 @@ def save_correlation_matrices(real_corr, synth_corr, outdir):
     print(f"Correlation matrices saved to {outdir}/ (real_corr.csv, synth_corr.csv, diff_corr.csv, correlation_heatmaps.png)")
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Compute marginal, structural and global fidelity metrics")
-    parser.add_argument("--real", required=True)
-    parser.add_argument("--synthetic", required=True)
-    parser.add_argument("--out_dir", required=True, help="Directory to save the fidelity metrics CSVs")
-    args = parser.parse_args()
+def evaluate_fidelity(cfg: Config, experiment: Experiment) -> None:
+    """Compare the synthetic data with the real data: marginal, structural and global fidelity.
 
-    real, continuous_cols, ordinal_cols, nominal_cols = load_typed_real(args.real)
+    The scores are printed (they are in the step's log); the correlation matrices (real, synthetic,
+    difference) and their heatmaps are saved in diffusion/.
+
+    Args:
+        cfg (Config): The run config (not used: every input is a file of the experiment).
+        experiment (Experiment): The experiment folder (reads the processed and the synthetic data).
+    """
+    real = experiment.dataset_csv
+    synthetic = experiment.synthetic_csv
+    out_dir = experiment.diffusion_dir
+
+    real, continuous_cols, ordinal_cols, nominal_cols = load_typed_real(real)
     categorical_cols = ordinal_cols + nominal_cols
-    synth = load_synthetic(args.synthetic, real.columns.tolist(), categorical_cols=categorical_cols)
+    synth = load_synthetic(synthetic, real.columns.tolist(), categorical_cols=categorical_cols)
     print(f"Real: {real.shape[0]} rows | Synthetic: {synth.shape[0]} rows | {len(continuous_cols)} continuous, {len(categorical_cols)} categorical/ordinal cols")
 
     print("\n=== Marginal fidelity ===")
@@ -366,7 +375,7 @@ def main():
     )
     for k, v in structural_summary.items():
         print(f"{k}: {v:.4f}")
-    save_correlation_matrices(real_corr, synth_corr, args.out_dir)
+    save_correlation_matrices(real_corr, synth_corr, out_dir)
 
     print("\n=== Global distributional fidelity ===")
     global_summary = global_fidelity(real, synth, continuous_cols, categorical_cols)
@@ -375,4 +384,4 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    run_from_command_line(evaluate_fidelity)

@@ -4,6 +4,10 @@ Build the processed dataset from EITHER a single merged CSV OR a folder of
 per-table CSVs. Every dataset-specific setting is an argument (in the pipeline
 they come from the run config); nothing about a particular dataset is hardcoded.
 
+    build_dataset(...)   the step (called by the pipeline, deepsynth/pipeline/method.py)
+    main()               the same step from the command line:
+                         python -m deepsynth.preprocessing.build_dataset --help
+
 Input format (every CSV, both modes)
 ------------------------------------
   Row 0 : column names
@@ -12,19 +16,19 @@ Input format (every CSV, both modes)
           have NO type (it is not a variable to model): a typed id stops the run.
   Row 2+: patient data
 
-The patient-id column (name starting with --patient_id_prefix) is renamed --patient_id_name,
+The patient-id column (name starting with patient_id_prefix) is renamed patient_id_name,
 the name it keeps in the processed dataset and in the joins between tables.
 
---mode single : one CSV, already merged, one row per patient (no visit filter).
---mode tables : every *.csv of --data_dir is read. In each table the patient-id
-                column is renamed --patient_id_name, and a visit-key column
-                (name starting with --visit_key_prefix, renamed --visit_key_name
+mode "single" : one CSV, already merged, one row per patient (no visit filter).
+mode "tables" : every *.csv of data_dir is read. In each table the patient-id
+                column is renamed patient_id_name, and a visit-key column
+                (name starting with visit_key_prefix, renamed visit_key_name
                 for the comparison) is used to keep one visit per patient: the
-                visit table (--visit_table) gives, for each patient, the visit key
-                of the row where --visit_column == --visit_value. Tables are then
+                visit table (visit_table) gives, for each patient, the visit key
+                of the row where visit_column == visit_value. Tables are then
                 inner-joined on the patient id (patients missing from any table
                 are dropped). Tables without any typed column are skipped.
-                Use --no_visit_filter if the tables already have one row per patient.
+                Use no_visit_filter if the tables already have one row per patient.
 
 Output
 ------
@@ -33,80 +37,31 @@ Output
   <output_qt>   : pickled dict of fitted QuantileTransformers (continuous cols)
 """
 
-import argparse
 import csv
 import json
 import os
 import pickle
+from dataclasses import dataclass
 from functools import reduce
 
 import numpy as np
 import pandas as pd
 from sklearn.preprocessing import QuantileTransformer
 
+from deepsynth.config import Config
+from deepsynth.experiment import Experiment, run_from_command_line
+
 VALID_TYPES = {"cat", "ord", "continue", "heure"}   # the type labels of the input format
 
 
-def parse_args():
-    p = argparse.ArgumentParser(
-        description="Build the processed dataset from a single CSV or a folder of tables."
-    )
-    p.add_argument("--mode", choices=["single", "tables"], required=True)
-    p.add_argument("--input_csv", help="[single] merged CSV")
-    p.add_argument("--data_dir", help="[tables] folder with the per-table CSVs")
-    p.add_argument("--patient_id_prefix", required=True,
-                   help="column-name prefix of the patient id in the input files")
-    p.add_argument("--patient_id_name", required=True,
-                   help="name given to the patient-id column (processed dataset, joins); no input column may have it")
-    p.add_argument("--visit_table", help="[tables] visit table file name inside --data_dir")
-    p.add_argument("--visit_column", help="[tables] column of the visit table to test")
-    p.add_argument("--visit_value", help="[tables] value of --visit_column that selects the visit to keep")
-    p.add_argument("--visit_key_prefix", help="[tables] column-name prefix of the visit key")
-    p.add_argument("--visit_key_name", help="[tables] name given to the visit-key column while the visits are compared")
-    p.add_argument("--no_visit_filter", action="store_true",
-                   help="[tables] do not filter visits (tables must have one row per patient)")
-    p.add_argument("--max_missing", type=float, required=True,
-                   help="drop columns with a missing share above this (0-1)")
-    p.add_argument("--max_dominance", type=float, required=True,
-                   help="drop cat/ord columns where one value exceeds this share (0-1)")
-    p.add_argument("--clip_lower", type=float, required=True, help="lower clipping percentile of continuous columns")
-    p.add_argument("--clip_upper", type=float, required=True, help="upper clipping percentile of continuous columns")
-    p.add_argument("--qt_n_quantiles", type=int, required=True, help="max n_quantiles of the QuantileTransformer")
-    p.add_argument("--qt_seed", type=int, required=True, help="random_state of the QuantileTransformer")
-    p.add_argument("--output_csv", required=True)
-    p.add_argument("--output_meta", required=True)
-    p.add_argument("--output_qt", required=True)
-    a = p.parse_args()
-    if a.mode == "single" and not a.input_csv:
-        p.error("--mode single requires --input_csv")
-    if a.mode == "tables":
-        if not a.data_dir:
-            p.error("--mode tables requires --data_dir")
-        if not a.no_visit_filter:
-            missing = [n for n in ("visit_table", "visit_column", "visit_value", "visit_key_prefix", "visit_key_name")
-                       if getattr(a, n) is None]
-            if missing:
-                p.error("--mode tables needs " + ", ".join("--" + m for m in missing)
-                        + " (or --no_visit_filter)")
-    return a
-
-
-args = parse_args()
-
-MODE              = args.mode
-INPUT_CSV         = args.input_csv
-DATA_DIR          = args.data_dir
-PATIENT_ID_PREFIX = args.patient_id_prefix
-PATIENT_ID        = args.patient_id_name
-USE_VISIT_FILTER  = args.mode == "tables" and not args.no_visit_filter
-VISIT_KEY_PREFIX  = args.visit_key_prefix if USE_VISIT_FILTER else None
-VISIT_KEY         = args.visit_key_name if USE_VISIT_FILTER else None
-MISSING_THRESHOLD = args.max_missing
-DOMINANCE_THRESH  = args.max_dominance
-OUTPUT_CSV        = args.output_csv
-OUTPUT_META       = args.output_meta
-OUTPUT_QT         = args.output_qt
-
+@dataclass(frozen=True)
+class _Keys:
+    """The merge keys and the missing-value threshold, the same for every table read."""
+    patient_id_prefix: str          # name prefix of the patient-id column in the input files
+    patient_id: str                 # name given to the patient-id column (processed dataset, joins)
+    visit_key_prefix: str | None    # name prefix of the visit-key column (None: no visit filter)
+    visit_key: str | None           # name given to the visit-key column while visits are compared
+    max_missing: float              # drop columns with a missing share above this
 
 # ---------------------------------------------------------------------------
 # I/O helpers
@@ -132,22 +87,22 @@ def _detect_separator(path: str) -> str:
     return max(counts, key=counts.get)
 
 
-def check_id_column(path: str, columns: list, type_row: pd.Series, id_col: str) -> None:
+def check_id_column(path: str, columns: list, type_row: pd.Series, id_col: str, patient_id: str) -> None:
     """The patient id is not a variable: its cell in the type row must be empty, and no other
-    column may already have the name --patient_id_name."""
+    column may already have the name patient_id_name."""
     if type_row[id_col] in VALID_TYPES:
         raise ValueError(
             f"{path}: the patient-id column '{id_col}' has the type '{type_row[id_col]}'. "
             "The patient id is not a variable to model: leave its cell in the type row empty."
         )
-    if id_col != PATIENT_ID and PATIENT_ID in columns:
+    if id_col != patient_id and patient_id in columns:
         raise ValueError(
-            f"{path}: a column is already named '{PATIENT_ID}' (input.patient_id_name). "
+            f"{path}: a column is already named '{patient_id}' (input.patient_id_name). "
             "Choose another patient_id_name."
         )
 
 
-def read_table(path: str) -> tuple[pd.DataFrame, pd.Series] | None:
+def read_table(path: str, keys: _Keys) -> tuple[pd.DataFrame, pd.Series] | None:
     """Read one CSV, keep only typed columns + merge keys, drop high-missing cols.
 
     Returns (df, metadata) or None when the table has no typed column.
@@ -182,52 +137,52 @@ def read_table(path: str) -> tuple[pd.DataFrame, pd.Series] | None:
         return None
 
     # Identify the merge keys (patient id, visit key)
-    id_col    = next((c for c in columns if c.startswith(PATIENT_ID_PREFIX)), None)
-    visit_col = (next((c for c in columns if c.startswith(VISIT_KEY_PREFIX)), None)
-                 if VISIT_KEY_PREFIX else None)
+    id_col    = next((c for c in columns if c.startswith(keys.patient_id_prefix)), None)
+    visit_col = (next((c for c in columns if c.startswith(keys.visit_key_prefix)), None)
+                 if keys.visit_key_prefix else None)
 
     if id_col is None:
-        print(f"  [SKIP] {os.path.basename(path)} — no column starting with '{PATIENT_ID_PREFIX}'")
+        print(f"  [SKIP] {os.path.basename(path)} — no column starting with '{keys.patient_id_prefix}'")
         return None
-    check_id_column(path, list(columns), type_row, id_col)
-    if visit_col and VISIT_KEY != visit_col and VISIT_KEY in list(columns):
-        raise ValueError(f"{path}: a column is already named '{VISIT_KEY}' (input.visit.key_name). "
+    check_id_column(path, list(columns), type_row, id_col, keys.patient_id)
+    if visit_col and keys.visit_key != visit_col and keys.visit_key in list(columns):
+        raise ValueError(f"{path}: a column is already named '{keys.visit_key}' (input.visit.key_name). "
                          "Choose another key_name.")
 
     # Rename the merge keys to the common names
-    rename = {id_col: PATIENT_ID}
+    rename = {id_col: keys.patient_id}
     if visit_col:
-        rename[visit_col] = VISIT_KEY
+        rename[visit_col] = keys.visit_key
 
     df       = df.rename(columns=rename)
     type_row = type_row.rename(index=rename)
 
     # Keep only merge keys + typed columns
-    merge_keys = [c for c in [PATIENT_ID, VISIT_KEY] if c in df.columns]
+    merge_keys = [c for c in [keys.patient_id, keys.visit_key] if c in df.columns]
     keep = merge_keys + [c for c in typed_cols if c in df.columns]
     df       = df[keep]
     type_row = type_row.reindex(keep)
 
     # Drop columns with too many missing values
-    data_cols = [c for c in df.columns if c not in (PATIENT_ID, VISIT_KEY)]
+    data_cols = [c for c in df.columns if c not in (keys.patient_id, keys.visit_key)]
     drop = []
     for col in data_cols:
         s    = df[col]
         miss = s.isna() | s.eq(-1) | s.astype(str).eq("-1")
-        if miss.mean() > MISSING_THRESHOLD:
+        if miss.mean() > keys.max_missing:
             drop.append(col)
     if drop:
         df       = df.drop(columns=drop)
         type_row = type_row.drop(index=drop, errors="ignore")
 
-    n_kept = len([c for c in df.columns if c not in (PATIENT_ID, VISIT_KEY)])
+    n_kept = len([c for c in df.columns if c not in (keys.patient_id, keys.visit_key)])
     print(f"  {os.path.basename(path)}: {n_kept} columns kept "
           f"({len(drop)} dropped for missingness)")
 
     return df, type_row
 
 
-def read_single_table(path: str) -> tuple[pd.DataFrame, pd.Series]:
+def read_single_table(path: str, keys: _Keys) -> tuple[pd.DataFrame, pd.Series]:
     """Read the single merged CSV, keep the patient id + typed columns, drop high-missing cols."""
     enc = _detect_encoding(path)
     sep = _detect_separator(path)
@@ -258,33 +213,33 @@ def read_single_table(path: str) -> tuple[pd.DataFrame, pd.Series]:
         raise ValueError(f"{path}: no typed column found — check the header rows.")
 
     # Identify the patient identifier column
-    id_col = next((c for c in columns if c.startswith(PATIENT_ID_PREFIX)), None)
+    id_col = next((c for c in columns if c.startswith(keys.patient_id_prefix)), None)
     if id_col is None:
-        raise ValueError(f"{path}: no column starting with '{PATIENT_ID_PREFIX}' (input.patient_id_prefix).")
-    check_id_column(path, list(columns), type_row, id_col)
+        raise ValueError(f"{path}: no column starting with '{keys.patient_id_prefix}' (input.patient_id_prefix).")
+    check_id_column(path, list(columns), type_row, id_col, keys.patient_id)
 
-    if id_col != PATIENT_ID:
-        df       = df.rename(columns={id_col: PATIENT_ID})
-        type_row = type_row.rename(index={id_col: PATIENT_ID})
+    if id_col != keys.patient_id:
+        df       = df.rename(columns={id_col: keys.patient_id})
+        type_row = type_row.rename(index={id_col: keys.patient_id})
 
     # Keep only the patient id + typed columns
-    keep = [PATIENT_ID] + [c for c in typed_cols if c in df.columns and c != PATIENT_ID]
+    keep = [keys.patient_id] + [c for c in typed_cols if c in df.columns and c != keys.patient_id]
     df       = df[keep]
     type_row = type_row.reindex(keep)
 
     # Drop columns with too many missing values
-    data_cols = [c for c in df.columns if c != PATIENT_ID]
+    data_cols = [c for c in df.columns if c != keys.patient_id]
     drop = []
     for col in data_cols:
         s    = df[col]
         miss = s.isna() | s.eq(-1) | s.astype(str).eq("-1")
-        if miss.mean() > MISSING_THRESHOLD:
+        if miss.mean() > keys.max_missing:
             drop.append(col)
     if drop:
         df       = df.drop(columns=drop)
         type_row = type_row.drop(index=drop, errors="ignore")
 
-    n_kept = len([c for c in df.columns if c != PATIENT_ID])
+    n_kept = len([c for c in df.columns if c != keys.patient_id])
     print(f"{len(df)} patients, {n_kept} columns kept ({len(drop)} dropped for missingness)")
 
     return df, type_row
@@ -295,48 +250,48 @@ def read_single_table(path: str) -> tuple[pd.DataFrame, pd.Series]:
 # ---------------------------------------------------------------------------
 
 
-def load_allowed_visits(visites_path: str) -> dict:
+def load_allowed_visits(visites_path: str, keys: _Keys, visit_column: str, visit_value: str | int | float) -> dict:
     """Return {patient id: visit key} for the rows of the visit table where
-    --visit_column == --visit_value."""
+    visit_column == visit_value."""
     enc = _detect_encoding(visites_path)
     sep = _detect_separator(visites_path)
     vis = pd.read_csv(visites_path, sep=sep, encoding=enc, low_memory=False)
     vis.columns = vis.columns.str.strip().str.lower()
-    pid = next((c for c in vis.columns if c.startswith(PATIENT_ID_PREFIX)), None)
-    vkey = next((c for c in vis.columns if c.startswith(VISIT_KEY_PREFIX)), None)
-    if pid is None or vkey is None or args.visit_column.lower() not in vis.columns:
+    pid = next((c for c in vis.columns if c.startswith(keys.patient_id_prefix)), None)
+    vkey = next((c for c in vis.columns if c.startswith(keys.visit_key_prefix)), None)
+    if pid is None or vkey is None or visit_column.lower() not in vis.columns:
         raise ValueError(
-            f"{visites_path}: needs a column starting with '{PATIENT_ID_PREFIX}', one starting "
-            f"with '{VISIT_KEY_PREFIX}' and the column '{args.visit_column}'. Found: {list(vis.columns)}"
+            f"{visites_path}: needs a column starting with '{keys.patient_id_prefix}', one starting "
+            f"with '{keys.visit_key_prefix}' and the column '{visit_column}'. Found: {list(vis.columns)}"
         )
-    col = vis[args.visit_column.lower()]
+    col = vis[visit_column.lower()]
     try:
-        selected = pd.to_numeric(col, errors="coerce") == float(args.visit_value)
+        selected = pd.to_numeric(col, errors="coerce") == float(visit_value)
     except ValueError:
-        selected = col.astype(str).str.strip() == str(args.visit_value)
-    v0 = vis[selected][[pid, vkey]].rename(columns={pid: PATIENT_ID, vkey: VISIT_KEY})
-    v0 = v0.drop_duplicates(PATIENT_ID)
-    return dict(zip(v0[PATIENT_ID].astype(str), v0[VISIT_KEY].astype(str)))
+        selected = col.astype(str).str.strip() == str(visit_value)
+    v0 = vis[selected][[pid, vkey]].rename(columns={pid: keys.patient_id, vkey: keys.visit_key})
+    v0 = v0.drop_duplicates(keys.patient_id)
+    return dict(zip(v0[keys.patient_id].astype(str), v0[keys.visit_key].astype(str)))
 
 
-def keep_selected_visit(df: pd.DataFrame, allowed: dict) -> pd.DataFrame:
+def keep_selected_visit(df: pd.DataFrame, allowed: dict, keys: _Keys) -> pd.DataFrame:
     """Keep only the row whose visit key matches the selected visit of each patient."""
-    if type(df[PATIENT_ID].iloc[0]) == str:
-        df[PATIENT_ID] = df[PATIENT_ID].astype(float).astype(int)
-    if VISIT_KEY not in df.columns:
+    if type(df[keys.patient_id].iloc[0]) == str:
+        df[keys.patient_id] = df[keys.patient_id].astype(float).astype(int)
+    if keys.visit_key not in df.columns:
             return df
-    if type(df[VISIT_KEY].iloc[0]) == str:
-        df[VISIT_KEY] = df[VISIT_KEY].astype(float).astype(int)
+    if type(df[keys.visit_key].iloc[0]) == str:
+        df[keys.visit_key] = df[keys.visit_key].astype(float).astype(int)
     
     df = df.copy()
-    df["_allowed_vn"] = df[PATIENT_ID].astype(str).map(allowed)
-    df = df[df[VISIT_KEY].astype(str) == df["_allowed_vn"]]
-    df = df.drop(columns=[VISIT_KEY, "_allowed_vn"])
+    df["_allowed_vn"] = df[keys.patient_id].astype(str).map(allowed)
+    df = df[df[keys.visit_key].astype(str) == df["_allowed_vn"]]
+    df = df.drop(columns=[keys.visit_key, "_allowed_vn"])
     return df.reset_index(drop=True)
 
 
-def smart_merge(left: pd.DataFrame, right: pd.DataFrame) -> pd.DataFrame:
-    return pd.merge(left, right, on=PATIENT_ID, how="inner")
+def smart_merge(left: pd.DataFrame, right: pd.DataFrame, patient_id: str) -> pd.DataFrame:
+    return pd.merge(left, right, on=patient_id, how="inner")
 
 
 # ---------------------------------------------------------------------------
@@ -344,7 +299,7 @@ def smart_merge(left: pd.DataFrame, right: pd.DataFrame) -> pd.DataFrame:
 # ---------------------------------------------------------------------------
 
 
-def filter_dominant(df, cols, threshold=DOMINANCE_THRESH):
+def filter_dominant(df, cols, threshold):
     kept, removed = [], {}
     for col in cols:
         if col not in df.columns:
@@ -419,170 +374,6 @@ def encode_time_cyclic(t):
     except Exception:
         return np.nan, np.nan
 
-
-# ---------------------------------------------------------------------------
-# Main
-# ---------------------------------------------------------------------------
-
-
-print("=" * 60)
-print(f"Reading {INPUT_CSV if MODE == 'single' else 'tables from ' + DATA_DIR}")
-print("=" * 60)
-
-if MODE == "single":
-    df_merged, metadata = read_single_table(INPUT_CSV)
-    df_merged = df_merged.sort_values(
-        PATIENT_ID, key=lambda x: pd.to_numeric(x, errors="coerce")
-    ).reset_index(drop=True)
-    print(f"\n{df_merged.shape[0]} patients, {df_merged.shape[1] - 1} variables")
-else:
-    allowed_visits = None
-    if USE_VISIT_FILTER:
-        visites_path = os.path.join(DATA_DIR, args.visit_table)
-        allowed_visits = load_allowed_visits(visites_path)
-        print(f"{args.visit_column} == {args.visit_value}: {len(allowed_visits)} patients")
-
-    dfs, metas = [], []
-    for fname in sorted(os.listdir(DATA_DIR)):
-        if not fname.endswith(".csv"):
-            continue
-        result = read_table(os.path.join(DATA_DIR, fname))
-        if result is None:
-            continue
-        df, meta = result
-        dfs.append(df)
-        metas.append(meta)
-
-    print(f"\n{len(dfs)} tables loaded")
-    if not dfs:
-        raise ValueError(f"No usable table (typed columns + '{PATIENT_ID_PREFIX}*' column) in {DATA_DIR}")
-
-    if USE_VISIT_FILTER:
-        dfs = [keep_selected_visit(df, allowed_visits) for df in dfs]
-    else:
-        for df in dfs:
-            if df[PATIENT_ID].duplicated().any():
-                raise ValueError("--no_visit_filter: a table has several rows per patient; "
-                                 "configure the visit filter instead.")
-
-    df_merged = reduce(smart_merge, dfs)
-    df_merged = df_merged.loc[:, ~df_merged.columns.duplicated()]
-    df_merged = df_merged.sort_values(
-        PATIENT_ID, key=lambda x: pd.to_numeric(x, errors="coerce")
-    ).reset_index(drop=True)
-
-    print(f"\nAfter inner join: {df_merged.shape[0]} patients, "
-          f"{df_merged.shape[1] - 1} variables")
-
-    # Merge metadata (column types)
-    metadata = pd.concat(metas)
-    metadata = metadata[~metadata.index.duplicated(keep="first")]
-    metadata = metadata.reindex(df_merged.columns)
-
-
-continuous_cols = metadata[metadata == "continue"].index.tolist()
-cat_cols        = metadata[metadata == "cat"].index.tolist()
-ord_cols        = metadata[metadata == "ord"].index.tolist()
-time_cols       = metadata[metadata == "heure"].index.tolist()
-
-print(f"Column types: {len(continuous_cols)} continuous, "
-      f"{len(cat_cols)} cat, {len(ord_cols)} ord, {len(time_cols)} heure")
-
-# ------------------------------------------------------------------
-# Continuous: clip + QuantileTransformer
-# ------------------------------------------------------------------
-for col in continuous_cols:
-    df_merged[col] = pd.to_numeric(
-        df_merged[col].astype(str).str.replace("<", "", regex=False),
-        errors="coerce",
-    )
-
-
-X_num_raw = df_merged[continuous_cols].to_numpy(dtype=np.float32)
-for i in range(X_num_raw.shape[1]):
-    col = X_num_raw[:, i]
-    valid = ~np.isnan(col)
-    if valid.sum() > 0:
-        X_num_raw[:, i] = np.clip(col, np.nanpercentile(col, args.clip_lower),
-                                       np.nanpercentile(col, args.clip_upper))
-
-# Time columns → sin/cos
-time_features, time_names = [], []
-for col in time_cols:
-    encoded = df_merged[col].apply(encode_time_cyclic)
-    time_features.append([v[0] for v in encoded])
-    time_features.append([v[1] for v in encoded])
-    time_names += [f"{col}_sin", f"{col}_cos"]
-
-X_num = X_num_raw.copy()
-if time_features:
-    X_time = np.stack(time_features, axis=1).astype(np.float32)
-    X_num  = np.concatenate([X_num, X_time], axis=1)
-    num_cols = continuous_cols + time_names
-else:
-    num_cols = continuous_cols
-
-quantile_transformers = {}
-for i in range(X_num.shape[1]):
-    col  = X_num[:, i]
-    mask = ~np.isnan(col)
-    if mask.sum() > 0:
-        qt = QuantileTransformer(
-            n_quantiles=min(args.qt_n_quantiles, int(mask.sum())),
-            output_distribution="normal",
-            random_state=args.qt_seed,
-        )
-        col[mask] = qt.fit_transform(col[mask].reshape(-1, 1)).flatten()
-        quantile_transformers[num_cols[i]] = qt
-    X_num[:, i] = col
-
-with open(OUTPUT_QT, "wb") as f:
-    pickle.dump(quantile_transformers, f)
-
-# ------------------------------------------------------------------
-# Cat / Ord: dominance filter then encode
-# ------------------------------------------------------------------
-print(f"\nFiltering dominant categories (>{DOMINANCE_THRESH:.0%})...")
-cat_cols_f = filter_dominant(df_merged, cat_cols)
-ord_cols_f = filter_dominant(df_merged, ord_cols)
-
-removed = (set(cat_cols) - set(cat_cols_f)) | (set(ord_cols) - set(ord_cols_f))
-if removed:
-    metadata = metadata.drop(list(removed), errors="ignore")
-
-X_cat, cat_cards, cat_legends = encode_categorical(df_merged, cat_cols_f)
-X_ord, ord_cards, ord_legends = encode_ordinal(df_merged, ord_cols_f)
-
-# ------------------------------------------------------------------
-# Assemble and save
-# ------------------------------------------------------------------
-df_ids = df_merged[[PATIENT_ID]].copy()
-df_processed = pd.concat(
-    [
-        df_ids,
-        pd.DataFrame(X_num, columns=num_cols),
-        pd.DataFrame(X_cat, columns=cat_cols_f),
-        pd.DataFrame(X_ord, columns=ord_cols_f),
-    ],
-    axis=1,
-)
-
-meta_row = metadata.reindex(df_processed.columns).fillna("").to_frame().T
-for col in time_names:
-    meta_row[col] = "continue"
-
-df_export = pd.concat([meta_row, df_processed], ignore_index=True)
-df_export.to_csv(OUTPUT_CSV, index=False, quoting=csv.QUOTE_MINIMAL,
-                 encoding="utf-8-sig")
-
-print(f"\nDataset saved to {OUTPUT_CSV}")
-print(f"  {df_processed.shape[0]} patients × {df_processed.shape[1] - 1} variables")
-
-# ------------------------------------------------------------------
-# Export JSON legend (code -> original category value, per cat/ord column)
-# ------------------------------------------------------------------
-
-
 def _build_categorical_struct(legends):
     struct = {}
     for col, cats in legends.items():
@@ -599,17 +390,218 @@ def _build_categorical_struct(legends):
     return struct
 
 
-categorical_struct = _build_categorical_struct(cat_legends)
-categorical_struct.update(_build_categorical_struct(ord_legends))
+def build_dataset(cfg: Config, experiment: Experiment) -> None:
+    """Build the processed dataset from the raw tables (encoded CSV, JSON legend, quantile transformers).
 
-meta = {
-    "continuous_cols": continuous_cols,
-    "ordinal_cols": ord_cols_f,
-    "cat_cols": cat_cols_f,
-    "heure_cols": time_cols,
-    "categorical": categorical_struct,
-}
-with open(OUTPUT_META, "w") as f:
-    json.dump(meta, f, indent=4, ensure_ascii=False)
+    Args:
+        cfg (Config): The run config (input, preprocessing).
+        experiment (Experiment): The experiment folder (writes processed/dataset.csv, metadata.json and
+            quantile_transformers.pkl).
 
-print(f"Metadata legend saved to {OUTPUT_META}")
+    Raises:
+        ValueError: If the input files do not match the format (see the module docstring).
+    """
+    inp, pre = cfg.input, cfg.preprocessing
+    mode = inp.mode
+    input_csv = inp.csv if mode == "single" else None
+    data_dir = inp.dir if mode == "tables" else None
+    patient_id_prefix = inp.patient_id_prefix
+    patient_id_name = inp.patient_id_name
+    visit = inp.visit if mode == "tables" else None
+    visit_table = visit.table if visit else None
+    visit_column = visit.column if visit else None
+    visit_value = visit.value if visit else None
+    visit_key_prefix = visit.key_prefix if visit else None
+    visit_key_name = visit.key_name if visit else None
+    no_visit_filter = mode == "tables" and visit is None
+    max_missing = pre.max_missing
+    max_dominance = pre.max_dominance
+    clip_lower, clip_upper = pre.clip_percentiles
+    qt_n_quantiles = pre.quantile_transformer.n_quantiles
+    qt_seed = pre.quantile_transformer.seed
+    output_csv = experiment.dataset_csv
+    output_meta = experiment.metadata_json
+    output_qt = experiment.quantile_transformers
+
+    use_visit_filter = mode == "tables" and not no_visit_filter
+    keys = _Keys(
+        patient_id_prefix=patient_id_prefix,
+        patient_id=patient_id_name,
+        visit_key_prefix=visit_key_prefix if use_visit_filter else None,
+        visit_key=visit_key_name if use_visit_filter else None,
+        max_missing=max_missing,
+    )
+
+    print("=" * 60)
+    print(f"Reading {input_csv if mode == 'single' else 'tables from ' + data_dir}")
+    print("=" * 60)
+
+    if mode == "single":
+        df_merged, metadata = read_single_table(input_csv, keys)
+        df_merged = df_merged.sort_values(
+            patient_id_name, key=lambda x: pd.to_numeric(x, errors="coerce")
+        ).reset_index(drop=True)
+        print(f"\n{df_merged.shape[0]} patients, {df_merged.shape[1] - 1} variables")
+    else:
+        allowed_visits = None
+        if use_visit_filter:
+            visites_path = os.path.join(data_dir, visit_table)
+            allowed_visits = load_allowed_visits(visites_path, keys, visit_column, visit_value)
+            print(f"{visit_column} == {visit_value}: {len(allowed_visits)} patients")
+
+        dfs, metas = [], []
+        for fname in sorted(os.listdir(data_dir)):
+            if not fname.endswith(".csv"):
+                continue
+            result = read_table(os.path.join(data_dir, fname), keys)
+            if result is None:
+                continue
+            df, meta = result
+            dfs.append(df)
+            metas.append(meta)
+
+        print(f"\n{len(dfs)} tables loaded")
+        if not dfs:
+            raise ValueError(f"No usable table (typed columns + '{patient_id_prefix}*' column) in {data_dir}")
+
+        if use_visit_filter:
+            dfs = [keep_selected_visit(df, allowed_visits, keys) for df in dfs]
+        else:
+            for df in dfs:
+                if df[patient_id_name].duplicated().any():
+                    raise ValueError("no_visit_filter: a table has several rows per patient; "
+                                     "configure the visit filter instead.")
+
+        df_merged = reduce(lambda left, right: smart_merge(left, right, patient_id_name), dfs)
+        df_merged = df_merged.loc[:, ~df_merged.columns.duplicated()]
+        df_merged = df_merged.sort_values(
+            patient_id_name, key=lambda x: pd.to_numeric(x, errors="coerce")
+        ).reset_index(drop=True)
+
+        print(f"\nAfter inner join: {df_merged.shape[0]} patients, "
+              f"{df_merged.shape[1] - 1} variables")
+
+        # Merge metadata (column types)
+        metadata = pd.concat(metas)
+        metadata = metadata[~metadata.index.duplicated(keep="first")]
+        metadata = metadata.reindex(df_merged.columns)
+
+
+    continuous_cols = metadata[metadata == "continue"].index.tolist()
+    cat_cols        = metadata[metadata == "cat"].index.tolist()
+    ord_cols        = metadata[metadata == "ord"].index.tolist()
+    time_cols       = metadata[metadata == "heure"].index.tolist()
+
+    print(f"Column types: {len(continuous_cols)} continuous, "
+          f"{len(cat_cols)} cat, {len(ord_cols)} ord, {len(time_cols)} heure")
+
+    # ------------------------------------------------------------------
+    # Continuous: clip + QuantileTransformer
+    # ------------------------------------------------------------------
+    for col in continuous_cols:
+        df_merged[col] = pd.to_numeric(
+            df_merged[col].astype(str).str.replace("<", "", regex=False),
+            errors="coerce",
+        )
+
+
+    X_num_raw = df_merged[continuous_cols].to_numpy(dtype=np.float32)
+    for i in range(X_num_raw.shape[1]):
+        col = X_num_raw[:, i]
+        valid = ~np.isnan(col)
+        if valid.sum() > 0:
+            X_num_raw[:, i] = np.clip(col, np.nanpercentile(col, clip_lower),
+                                           np.nanpercentile(col, clip_upper))
+
+    # Time columns → sin/cos
+    time_features, time_names = [], []
+    for col in time_cols:
+        encoded = df_merged[col].apply(encode_time_cyclic)
+        time_features.append([v[0] for v in encoded])
+        time_features.append([v[1] for v in encoded])
+        time_names += [f"{col}_sin", f"{col}_cos"]
+
+    X_num = X_num_raw.copy()
+    if time_features:
+        X_time = np.stack(time_features, axis=1).astype(np.float32)
+        X_num  = np.concatenate([X_num, X_time], axis=1)
+        num_cols = continuous_cols + time_names
+    else:
+        num_cols = continuous_cols
+
+    quantile_transformers = {}
+    for i in range(X_num.shape[1]):
+        col  = X_num[:, i]
+        mask = ~np.isnan(col)
+        if mask.sum() > 0:
+            qt = QuantileTransformer(
+                n_quantiles=min(qt_n_quantiles, int(mask.sum())),
+                output_distribution="normal",
+                random_state=qt_seed,
+            )
+            col[mask] = qt.fit_transform(col[mask].reshape(-1, 1)).flatten()
+            quantile_transformers[num_cols[i]] = qt
+        X_num[:, i] = col
+
+    with open(output_qt, "wb") as f:
+        pickle.dump(quantile_transformers, f)
+
+    # ------------------------------------------------------------------
+    # Cat / Ord: dominance filter then encode
+    # ------------------------------------------------------------------
+    print(f"\nFiltering dominant categories (>{max_dominance:.0%})...")
+    cat_cols_f = filter_dominant(df_merged, cat_cols, threshold=max_dominance)
+    ord_cols_f = filter_dominant(df_merged, ord_cols, threshold=max_dominance)
+
+    removed = (set(cat_cols) - set(cat_cols_f)) | (set(ord_cols) - set(ord_cols_f))
+    if removed:
+        metadata = metadata.drop(list(removed), errors="ignore")
+
+    X_cat, cat_cards, cat_legends = encode_categorical(df_merged, cat_cols_f)
+    X_ord, ord_cards, ord_legends = encode_ordinal(df_merged, ord_cols_f)
+
+    # ------------------------------------------------------------------
+    # Assemble and save
+    # ------------------------------------------------------------------
+    df_ids = df_merged[[patient_id_name]].copy()
+    df_processed = pd.concat(
+        [
+            df_ids,
+            pd.DataFrame(X_num, columns=num_cols),
+            pd.DataFrame(X_cat, columns=cat_cols_f),
+            pd.DataFrame(X_ord, columns=ord_cols_f),
+        ],
+        axis=1,
+    )
+
+    meta_row = metadata.reindex(df_processed.columns).fillna("").to_frame().T
+    for col in time_names:
+        meta_row[col] = "continue"
+
+    df_export = pd.concat([meta_row, df_processed], ignore_index=True)
+    df_export.to_csv(output_csv, index=False, quoting=csv.QUOTE_MINIMAL,
+                     encoding="utf-8-sig")
+
+    print(f"\nDataset saved to {output_csv}")
+    print(f"  {df_processed.shape[0]} patients × {df_processed.shape[1] - 1} variables")
+
+
+
+    categorical_struct = _build_categorical_struct(cat_legends)
+    categorical_struct.update(_build_categorical_struct(ord_legends))
+
+    meta = {
+        "continuous_cols": continuous_cols,
+        "ordinal_cols": ord_cols_f,
+        "cat_cols": cat_cols_f,
+        "heure_cols": time_cols,
+        "categorical": categorical_struct,
+    }
+    with open(output_meta, "w") as f:
+        json.dump(meta, f, indent=4, ensure_ascii=False)
+
+    print(f"Metadata legend saved to {output_meta}")
+
+
+if __name__ == "__main__":
+    run_from_command_line(build_dataset)

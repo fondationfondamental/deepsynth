@@ -45,7 +45,14 @@ def npy_bytes(array: np.ndarray, tmp_path: Path) -> bytes:
 
 @pytest.fixture
 def base_files(tmp_path: Path) -> dict[str, bytes]:
-    """Files of a typical experiment: config, metrics with paths inside the folder, an array, a log."""
+    """Files of a typical experiment: config, metrics with paths inside the folder, an array, a log.
+
+    Args:
+        tmp_path (Path): Temporary folder (pytest fixture).
+
+    Returns:
+        dict[str, bytes]: Relative path -> content.
+    """
     return {
         "config.yaml": b"# Date    : 2026-10-22 13:57:05\n# Git     : abc\nrun:\n  name: schizo\n",
         "vae_cat/run_metrics.csv": b"run,checkpoint\n1,experiments/{folder}/vae_cat/trained_model/vae_run1_vae.pth\n",
@@ -58,6 +65,12 @@ def base_files(tmp_path: Path) -> dict[str, bytes]:
 
 
 def test_identical_folders_are_same(tmp_path: Path, base_files: dict[str, bytes]) -> None:
+    """Two folders with the same files are reported the same, and the tool exits with 0.
+
+    Args:
+        tmp_path (Path): Temporary folder (pytest fixture).
+        base_files (dict[str, bytes]): Files of a typical experiment (fixture).
+    """
     ref = make_experiment(tmp_path, "2026-10-22_schizo", base_files)
     new = make_experiment(tmp_path, "2026-10-23_schizo", base_files)
     assert {status for status, _ in compare(ref, new)} == {SAME}
@@ -66,6 +79,12 @@ def test_identical_folders_are_same(tmp_path: Path, base_files: dict[str, bytes]
 
 def test_folder_name_inside_text_files_is_ignored(tmp_path: Path, base_files: dict[str, bytes]) -> None:
     # the metrics CSV of each run records paths inside its own folder
+    """A file that names its own run folder is the same in both runs, even when one name is a prefix of the other.
+
+    Args:
+        tmp_path (Path): Temporary folder (pytest fixture).
+        base_files (dict[str, bytes]): Files of a typical experiment (fixture).
+    """
     ref = make_experiment(tmp_path, "2026-10-22_schizo", base_files)
     new = make_experiment(tmp_path, "2026-10-22_schizo_2", base_files)   # reference name is a prefix of it
     assert dict((rel, status) for status, rel in compare(ref, new))["vae_cat/run_metrics.csv"] == SAME
@@ -75,6 +94,12 @@ def test_folder_name_inside_text_files_is_ignored(tmp_path: Path, base_files: di
 
 
 def test_logs_and_ds_store_are_skipped(tmp_path: Path, base_files: dict[str, bytes]) -> None:
+    """logs/ and .DS_Store are not results: they are not compared.
+
+    Args:
+        tmp_path (Path): Temporary folder (pytest fixture).
+        base_files (dict[str, bytes]): Files of a typical experiment (fixture).
+    """
     ref = make_experiment(tmp_path, "ref", {**base_files, ".DS_Store": b"a"})
     new = make_experiment(tmp_path, "new", {**base_files, "logs/vae_cat_train.log": b"epoch 1 ... 15.0 s\n"})
     rels = [rel for _, rel in compare(ref, new)]
@@ -83,6 +108,12 @@ def test_logs_and_ds_store_are_skipped(tmp_path: Path, base_files: dict[str, byt
 
 
 def test_config_header_is_ignored_but_settings_are_compared(tmp_path: Path, base_files: dict[str, bytes]) -> None:
+    """The config.yaml header (date, commit) is ignored, but a changed setting is a difference.
+
+    Args:
+        tmp_path (Path): Temporary folder (pytest fixture).
+        base_files (dict[str, bytes]): Files of a typical experiment (fixture).
+    """
     other_header = {**base_files, "config.yaml": b"# Date    : 2026-10-23 09:00:00\n# Git     : def\nrun:\n  name: schizo\n"}
     other_setting = {**base_files, "config.yaml": b"# Date    : 2026-10-22 13:57:05\n# Git     : abc\nrun:\n  name: bipolar\n"}
     ref = make_experiment(tmp_path, "ref", base_files)
@@ -94,6 +125,12 @@ def test_config_header_is_ignored_but_settings_are_compared(tmp_path: Path, base
 
 
 def test_one_changed_value_in_an_array_is_diff(tmp_path: Path, base_files: dict[str, bytes]) -> None:
+    """The smallest possible change of one value in an array is reported, and the tool exits with 1.
+
+    Args:
+        tmp_path (Path): Temporary folder (pytest fixture).
+        base_files (dict[str, bytes]): Files of a typical experiment (fixture).
+    """
     changed = np.arange(12, dtype=np.float32).reshape(3, 4)
     changed[2, 3] = np.nextafter(changed[2, 3], np.float32(100))   # smallest possible change
     ref = make_experiment(tmp_path, "ref", base_files)
@@ -103,6 +140,12 @@ def test_one_changed_value_in_an_array_is_diff(tmp_path: Path, base_files: dict[
 
 
 def test_missing_and_extra_files_are_reported(tmp_path: Path, base_files: dict[str, bytes]) -> None:
+    """A file only in the reference is MISSING, a file only in the new run is EXTRA.
+
+    Args:
+        tmp_path (Path): Temporary folder (pytest fixture).
+        base_files (dict[str, bytes]): Files of a typical experiment (fixture).
+    """
     without_array = {rel: c for rel, c in base_files.items() if not rel.endswith(".npy")}
     ref = make_experiment(tmp_path, "ref", base_files)
     new = make_experiment(tmp_path, "new", {**without_array, "diffusion/extra.csv": b"x\n1\n"})
@@ -113,5 +156,11 @@ def test_missing_and_extra_files_are_reported(tmp_path: Path, base_files: dict[s
 
 
 def test_missing_folder_exits_with_2(tmp_path: Path, base_files: dict[str, bytes]) -> None:
+    """A folder that does not exist gives exit code 2 (never a false "same").
+
+    Args:
+        tmp_path (Path): Temporary folder (pytest fixture).
+        base_files (dict[str, bytes]): Files of a typical experiment (fixture).
+    """
     ref = make_experiment(tmp_path, "ref", base_files)
     assert main([str(ref), str(tmp_path / "does_not_exist")]) == 2

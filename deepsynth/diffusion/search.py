@@ -36,10 +36,9 @@ Module structure:
     6. _phase1_configs()     – generate Phase 1 candidate configurations
     7. _phase3_configs()     – generate Phase 3 candidate configurations
     8. _run_phase()          – run all configurations in one phase with caching
-    9. main()                – CLI entry point
+    9. search_diffusion()    – the step; parse_args() / main(): its command line
 """
 
-import argparse
 import json
 import os
 from dataclasses import dataclass, asdict
@@ -54,8 +53,10 @@ from deepsynth.diffusion.train import train
 
 from deepsynth.evaluation.fidelity import load_synthetic, load_typed_real, marginal_fidelity, structural_fidelity
 from deepsynth.fusion.decode import decode_joint_latents
-from deepsynth.utils.search_grid import SEARCH_KEYS, parse_search_fallback, parse_search_grid
+from deepsynth.utils.search_grid import SEARCH_KEYS
 from deepsynth.diffusion.utils import denoiser_params, latent_transform_config
+from deepsynth.config import Config, as_dict
+from deepsynth.experiment import Experiment, run_from_command_line
 
 GRID_KEYS = SEARCH_KEYS["diffusion"]
 
@@ -74,6 +75,37 @@ class DiffusionConfig:
     sample_ords: bool
     cat_temp: float
     ord_temp: float
+
+
+@dataclass(frozen=True)
+class SearchSettings:
+    """The settings shared by every candidate: the same training and sampling recipe as the final run."""
+    latent_npy: str
+    parent_root: str
+    cond_npy: str | None
+    cond_cardinalities: list[int] | None
+    batch_size: int
+    weight_decay: float
+    gaussian_loss_type: str
+    gaussian_parametrization: str
+    use_min_snr: bool
+    snr_gamma: float
+    correlation_weight: float
+    cfg_scale: float
+    p_uncond: float
+    device: str
+    seed: int
+    val_fraction: float
+    test_fraction: float
+    num_samples: int | None
+    processed_csv: str | None
+    joint_config_path: str | None
+    vae_cat_metrics: str | None
+    vae_cont_metrics: str | None
+    vae_cat_model_dir: str | None
+    vae_cont_model_dir: str | None
+    decode_seed: int
+    score_latent_weight: float
 
 
 config_cache = {}
@@ -180,7 +212,7 @@ def _score(stats: dict, latent_weight: float) -> float:
 
 def _run_config(
     cfg: DiffusionConfig,
-    args: argparse.Namespace,
+    settings: SearchSettings,
     model_params: dict,
     T_dict: dict,
 ) -> dict:
@@ -192,7 +224,7 @@ def _run_config(
 
     Args:
         cfg (DiffusionConfig)       : Hyperparameters for this run.
-        args (argparse.Namespace)   : Parsed CLI arguments (device, seed, etc.).
+        settings (SearchSettings)   : Settings shared by every candidate (device, seed, etc.).
         model_params (dict)         : Architecture parameters forwarded to train().
         T_dict (dict)               : Tabular data processing parameters.
 
@@ -200,15 +232,15 @@ def _run_config(
         dict: Merged result containing all DiffusionConfig fields, run_dir,
               latent statistics, and the scalar score.
     """
-    run_dir = os.path.join(args.parent_root, cfg.name)
+    run_dir = os.path.join(settings.parent_root, cfg.name)
     os.makedirs(run_dir, exist_ok=True)
 
-    cond_cardinalities = getattr(args, "cond_cardinalities", None)
-    cond_npy = getattr(args, "cond_npy", None)
+    cond_cardinalities = settings.cond_cardinalities
+    cond_npy = settings.cond_npy
     model_type = "mlp_multicond" if cond_cardinalities else "mlp"
     run_model_params = dict(model_params)
     if model_type == "mlp_multicond":
-        run_model_params["p_uncond"] = args.p_uncond
+        run_model_params["p_uncond"] = settings.p_uncond
 
     # Check if model already exists (skip training if it does)
     model_path = os.path.join(run_dir, "model_ema.pt")
@@ -217,28 +249,28 @@ def _run_config(
     else:
         train(
             parent_dir=run_dir,
-            latent_npy=args.latent_npy,
-            continuous_npy=args.continuous_npy,
+            latent_npy=settings.latent_npy,
+            continuous_npy=None,
             cond_npy=cond_npy,
             cond_cardinalities=cond_cardinalities,
             steps=cfg.steps,
-            batch_size=args.batch_size,
+            batch_size=settings.batch_size,
             lr=cfg.lr,
-            weight_decay=args.weight_decay,
+            weight_decay=settings.weight_decay,
             num_timesteps=cfg.num_timesteps,
             model_type=model_type,
             model_params=run_model_params,
-            gaussian_loss_type=args.gaussian_loss_type,
+            gaussian_loss_type=settings.gaussian_loss_type,
             scheduler=cfg.scheduler,
-            use_min_snr=args.use_min_snr,
-            snr_gamma=args.snr_gamma,
+            use_min_snr=settings.use_min_snr,
+            snr_gamma=settings.snr_gamma,
             T_dict=T_dict,
-            device=torch.device(args.device),
-            seed=args.seed,
-            gaussian_parametrization=args.gaussian_parametrization,
-            correlation_weight=args.correlation_weight,
-            latent_val_frac=args.val_fraction,
-            latent_test_frac=args.test_fraction,
+            device=torch.device(settings.device),
+            seed=settings.seed,
+            gaussian_parametrization=settings.gaussian_parametrization,
+            correlation_weight=settings.correlation_weight,
+            latent_val_frac=settings.val_fraction,
+            latent_test_frac=settings.test_fraction,
         )
 
     # Check if samples already exist (skip sampling if they do)
@@ -246,10 +278,10 @@ def _run_config(
     if os.path.exists(latents_path):
         print(f"  Samples already exist at {latents_path}, skipping sampling")
     else:
-        num_samples = args.num_samples
+        num_samples = settings.num_samples
         if num_samples is None:
-            if args.latent_npy and os.path.exists(args.latent_npy):
-                num_samples = int(np.load(args.latent_npy, mmap_mode="r").shape[0])
+            if settings.latent_npy and os.path.exists(settings.latent_npy):
+                num_samples = int(np.load(settings.latent_npy, mmap_mode="r").shape[0])
             else:
                 x_num_path = os.path.join(
                     run_dir, "vae_latents_dataset", "X_num_train.npy"
@@ -282,51 +314,48 @@ def _run_config(
             model_params=sample_model_params,
             model_path=os.path.join(run_dir, "model_ema.pt"),
             num_timesteps=cfg.num_timesteps,
-            gaussian_loss_type=args.gaussian_loss_type,
+            gaussian_loss_type=settings.gaussian_loss_type,
             scheduler=cfg.scheduler,
             T_dict=sample_T_dict,
             clip_low=cfg.clip_low,
             clip_high=cfg.clip_high,
-            device=torch.device(args.device),
-            seed=args.seed,
-            gaussian_parametrization=args.gaussian_parametrization,
-            cfg_scale=args.cfg_scale if model_type == "mlp_multicond" else 1.0,
+            device=torch.device(settings.device),
+            seed=settings.seed,
+            gaussian_parametrization=settings.gaussian_parametrization,
+            cfg_scale=settings.cfg_scale if model_type == "mlp_multicond" else 1.0,
         )
     stats = _latent_stats(latents_path)
 
-    # Decoded-space fidelity: reuse the same subprocess-isolated decode
-    # pipeline the real run uses (decode_joint_latents.py needs both the
-    # cat/ord and continuous VAEs at once, and the two codebases both define
-    # a same-named `vae_tabular` module that can't be imported side-by-side
-    # in this process — hence the subprocess isolation there).
-    if args.joint_config_path and args.processed_csv and os.path.exists(args.joint_config_path):
-        if not (args.vae_cat_metrics and args.vae_cont_metrics and args.vae_cat_model_dir and args.vae_cont_model_dir):
-            raise ValueError("--joint_config_path needs --vae_cat_metrics, --vae_cont_metrics, "
-                             "--vae_cat_model_dir and --vae_cont_model_dir")
+    # Decoded-space fidelity: decode exactly like the final synthetic table
+    # (decode_joint_latents runs each VAE decoder in a fresh process, see deepsynth/fusion/decode.py).
+    if settings.joint_config_path and settings.processed_csv and os.path.exists(settings.joint_config_path):
+        if not (settings.vae_cat_metrics and settings.vae_cont_metrics and settings.vae_cat_model_dir and settings.vae_cont_model_dir):
+            raise ValueError("joint_config_path needs vae_cat_metrics, vae_cont_metrics, "
+                             "vae_cat_model_dir and vae_cont_model_dir")
         decoded_csv = os.path.join(run_dir, "synthetic_data_full.csv")
         if not os.path.exists(decoded_csv):
             decode_joint_latents(
                 latents_joint_path=latents_path,
-                joint_config_path=args.joint_config_path,
-                vae_cat_metrics=args.vae_cat_metrics,
-                vae_cont_metrics=args.vae_cont_metrics,
-                vae_cat_model_dir=args.vae_cat_model_dir,
-                vae_cont_model_dir=args.vae_cont_model_dir,
+                joint_config_path=settings.joint_config_path,
+                vae_cat_metrics=settings.vae_cat_metrics,
+                vae_cont_metrics=settings.vae_cont_metrics,
+                vae_cat_model_dir=settings.vae_cat_model_dir,
+                vae_cont_model_dir=settings.vae_cont_model_dir,
                 out_csv=decoded_csv,
-                processed_csv=args.processed_csv,
-                seed=args.decode_seed,
+                processed_csv=settings.processed_csv,
+                seed=settings.decode_seed,
                 sample_cats=cfg.sample_cats,
                 sample_ords=cfg.sample_ords,
                 cat_temp=cfg.cat_temp,
                 ord_temp=cfg.ord_temp,
             )
-        stats.update(_fidelity_stats(decoded_csv, args.processed_csv))
+        stats.update(_fidelity_stats(decoded_csv, settings.processed_csv))
 
     return {
         **asdict(cfg),
         "run_dir": run_dir,
         **stats,
-        "score": _score(stats, args.score_latent_weight),
+        "score": _score(stats, settings.score_latent_weight),
     }
 
 
@@ -338,8 +367,8 @@ def _phase1_configs(grid: dict, fallback: dict, sampling: dict) -> List[Diffusio
     The settings not searched yet (lr, scheduler) come from the fallback values.
 
     Args:
-        grid (dict)     : Candidate values per setting (--search_grid).
-        fallback (dict) : One value per setting (--search_fallback).
+        grid (dict)     : Candidate values per setting (search_grid).
+        fallback (dict) : One value per setting (search_fallback).
         sampling (dict) : Sampling and decoding settings of the run config (same for every candidate).
 
     Returns:
@@ -370,7 +399,7 @@ def _phase3_configs(best: DiffusionConfig, grid: dict) -> List[DiffusionConfig]:
 
     Args:
         best (DiffusionConfig): Best configuration from Phase 1.
-        grid (dict)           : Candidate values per setting (--search_grid).
+        grid (dict)           : Candidate values per setting (search_grid).
 
     Returns:
         list[DiffusionConfig]: One config per (lr, scheduler) pair.
@@ -399,7 +428,7 @@ def _phase3_configs(best: DiffusionConfig, grid: dict) -> List[DiffusionConfig]:
 
 
 def _run_phase(
-    name: str, configs: Iterable[DiffusionConfig], args, model_params, T_dict
+    name: str, configs: Iterable[DiffusionConfig], settings: SearchSettings, model_params, T_dict
 ) -> List[dict]:
     """Run one search phase with caching support.
 
@@ -411,7 +440,7 @@ def _run_phase(
     Args:
         name: Phase identifier ("1", "2", "3").
         configs: Configurations to evaluate.
-        args: CLI arguments.
+        settings: Settings shared by every candidate.
         model_params: Model architecture parameters.
         T_dict: Tabular data processing parameters.
 
@@ -442,7 +471,7 @@ def _run_phase(
 
         # Train and evaluate
         print(f"[PHASE {name}] Running {cfg.name}")
-        result = _run_config(cfg, args, model_params, T_dict)
+        result = _run_config(cfg, settings, model_params, T_dict)
 
         # Cache the result
         config_cache[config_key] = result
@@ -452,186 +481,102 @@ def _run_phase(
     return results
 
 
-def main() -> None:
-    """CLI entry point for the phased diffusion hyperparameter search.
+def search_diffusion(cfg: Config, experiment: Experiment) -> None:
+    """Search the diffusion training settings (phase 1: steps, num_timesteps; phase 3: lr, scheduler).
 
-    Parses command-line arguments, runs the requested phases in order, saves
-    per-phase best configs as JSON, and writes the overall best config to
-    best_phase.json in the parent_root directory. Also saves a CSV of all
-    evaluated configurations for analysis.
+    Every candidate is trained and sampled with the same recipe as the final run, then decoded like
+    the final synthetic table and scored on the decoded data (lower is better).
 
-    Inputs (CLI args):
-        --latent_npy                : Joint latent vectors (.npy) to train on.
-        --parent_root               : Directory where all run subdirs are created.
-        --phases                    : Comma-separated list of phases to run (phase1, phase3).
-        --cond_npy                  : Optional conditioning matrix for CFG diffusion.
-        --cond_cardinalities_json   : JSON with cardinalities for conditioning columns.
-
-    Outputs:
-        {parent_root}/best_phase1.json        : Best config from Phase 1.
-        {parent_root}/best_phase3.json        : Best config from Phase 3.
-        {parent_root}/best_phase.json         : Overall best config across all phases.
-        {parent_root}/diffusion_search_results.csv : All evaluated configurations.
+    Args:
+        cfg (Config): The run config (diffusion, decoding).
+        experiment (Experiment): The experiment folder (reads the joint latents, the conditions and the
+            trained VAEs; writes one folder per candidate, best_phase.json and the results in diffusion/search/).
     """
-    p = argparse.ArgumentParser()
-    p.add_argument(
-        "--best_vae_json", default=None, help="JSON with best VAE run (latents_file)."
-    )
-    p.add_argument("--latent_npy", required=True)
-    p.add_argument("--parent_root", required=True)
-    # Training and sampling settings: all required. In the pipeline they come from the run config, the
-    # same values as in the final run (run_diffusion.py), so the search judges the recipe that is used.
-    p.add_argument("--batch_size", type=int, required=True)
-    p.add_argument("--weight_decay", type=float, required=True)
-    p.add_argument("--gaussian_loss_type", required=True, choices=["mse", "kl"])
-    p.add_argument("--gaussian_parametrization", required=True, choices=["eps", "x0"])
-    p.add_argument(
-        "--use_min_snr",
-        action="store_true",
-    )
-    p.add_argument("--snr_gamma", type=float, required=True)
-    p.add_argument("--correlation_weight", type=float, required=True)
-    p.add_argument("--cfg_scale", type=float, required=True)
-    p.add_argument("--p_uncond", type=float, required=True)
-    p.add_argument("--hidden_layers", type=int, nargs="+", required=True)
-    p.add_argument("--dropout", type=float, required=True)
-    p.add_argument("--device", default=("cuda" if torch.cuda.is_available() else "cpu"))
-    p.add_argument("--seed", type=int, required=True)
-    p.add_argument("--val_fraction", type=float, required=True)
-    p.add_argument("--test_fraction", type=float, required=True)
-    p.add_argument("--sample_batch_size", type=int, required=True)
-    p.add_argument("--clip_low", type=float, required=True)
-    p.add_argument("--clip_high", type=float, required=True)
-    p.add_argument("--sample_cats", action="store_true", help="Decoding: sample categories (else argmax)")
-    p.add_argument("--sample_ords", action="store_true", help="Decoding: sample ordinal levels (else argmax)")
-    p.add_argument("--cat_temp", type=float, required=True, help="Decoding: temperature of categorical sampling")
-    p.add_argument("--ord_temp", type=float, required=True, help="Decoding: temperature of ordinal sampling")
-    p.add_argument("--decode_seed", type=int, required=True, help="Decoding: random seed of the sampling")
-    p.add_argument("--score_latent_weight", type=float, required=True,
-                   help="Weight of the latent statistics in the score (the decoded fidelity has weight 1)")
-    p.add_argument("--phases", default="phase1,phase3")
-    p.add_argument(
-        "--search_grid",
-        required=True,
-        help="JSON object: the candidate values searched for each setting, e.g. "
-        '{"steps": [30000], "num_timesteps": [3000], "lr": [5e-5, 1e-4], "scheduler": ["linear", "cosine"]}. '
-        "One value fixes the setting. Keys: " + ", ".join(GRID_KEYS),
-    )
-    p.add_argument(
-        "--search_fallback",
-        required=True,
-        help="JSON object: one value per setting (same keys as --search_grid), used for the "
-        "settings phase 1 does not search and, if phase 1 is skipped, as its result.",
-    )
-    p.add_argument("--num_samples", type=int, default=None)
-    p.add_argument(
-        "--vae_checkpoint",
-        default=None,
-        help="Path to VAE checkpoint for reconstruction evaluation",
-    )
-    p.add_argument(
-        "--processed_csv",
-        default=None,
-        help="Path to preprocessed CSV for reconstruction evaluation",
-    )
-    p.add_argument(
-        "--joint_config_path",
-        default=None,
-        help="Path to joint_config.json (from encode_joint_latents.py). Required, "
-             "together with --processed_csv, to score candidates on decoded-space "
-             "fidelity (JSD/Wasserstein/Frobenius) instead of latent stats alone.",
-    )
-    p.add_argument(
-        "--vae_cat_metrics",
-        default=None,
-        help="Metrics CSV for the cat/ord VAE (required with --joint_config_path)",
-    )
-    p.add_argument(
-        "--vae_cont_metrics",
-        default=None,
-        help="Metrics CSV for the continuous VAE (required with --joint_config_path)",
-    )
-    p.add_argument(
-        "--vae_cat_model_dir",
-        default=None,
-        help="Directory containing cat/ord VAE checkpoints (required with --joint_config_path)",
-    )
-    p.add_argument(
-        "--vae_cont_model_dir",
-        default=None,
-        help="Directory containing continuous VAE checkpoints (required with --joint_config_path)",
-    )
-    p.add_argument(
-        "--cond_npy",
-        default=None,
-        help="Path to conditioning array .npy (multi-conditional diffusion)",
-    )
-    p.add_argument(
-        "--cond_cardinalities_json",
-        default=None,
-        help="Path to JSON with conditioning cardinalities",
-    )
-    args = p.parse_args()
-    grid = parse_search_grid(args.search_grid, p, GRID_KEYS)
-    fallback = parse_search_fallback(args.search_fallback, p, GRID_KEYS, allow_text=True)
+    diff, dec = cfg.diffusion, cfg.decoding
+    latent_npy = experiment.joint_latents
+    parent_root = experiment.diffusion_search_dir
+    phases = list(diff.search_phases)
+    grid = as_dict(diff.search)
+    fallback = as_dict(diff.fallback)
+    batch_size = diff.batch_size
+    weight_decay = diff.weight_decay
+    gaussian_loss_type = diff.gaussian_loss_type
+    gaussian_parametrization = diff.gaussian_parametrization
+    use_min_snr = diff.use_min_snr
+    snr_gamma = diff.snr_gamma
+    correlation_weight = diff.correlation_weight
+    cfg_scale = diff.cfg_scale
+    p_uncond = diff.p_uncond
+    hidden_layers = list(diff.hidden_layers)
+    dropout = diff.dropout
+    seed = diff.seed
+    val_fraction = diff.val_fraction
+    test_fraction = diff.test_fraction
+    sample_batch_size = diff.sample_batch_size
+    clip_low = diff.clip_low
+    clip_high = diff.clip_high
+    sample_cats = dec.sample_cats
+    sample_ords = dec.sample_ords
+    cat_temp = dec.cat_temp
+    ord_temp = dec.ord_temp
+    decode_seed = dec.seed
+    score_latent_weight = diff.score_latent_weight
+    num_samples = None if diff.num_samples == "real" else diff.num_samples
+    processed_csv = experiment.dataset_csv
+    joint_config_path = experiment.joint_config
+    vae_cat_metrics = experiment.vae_cat_metrics
+    vae_cont_metrics = experiment.vae_cont_metrics
+    vae_cat_model_dir = experiment.vae_cat_models
+    vae_cont_model_dir = experiment.vae_cont_models
+    cond_npy = experiment.cond_npy
+    cond_cardinalities_json = experiment.cond_cardinalities
 
-    if args.best_vae_json:
-        with open(args.best_vae_json, "r", encoding="utf-8") as f:
-            best_vae = json.load(f)
-        best_latents = best_vae.get("latents_file")
-        if not best_latents:
-            raise ValueError("best_vae_json must include 'latents_file'.")
-        args.latent_npy = best_latents
+    device = "cuda" if torch.cuda.is_available() else "cpu"
 
-        # Get continuous variables path from JSON
-        args.continuous_npy = best_vae.get("continuous_npy", None)
-        if args.continuous_npy:
-            print(f"[INFO] Using continuous variables from: {args.continuous_npy}")
-
-        # Get VAE checkpoint for reconstruction evaluation
-        if not args.vae_checkpoint:
-            checkpoint_file = best_vae.get("checkpoint_file")
-            if checkpoint_file:
-                # Construct full path (checkpoint is in exp/vae/)
-                args.vae_checkpoint = os.path.join("exp/vae", checkpoint_file)
-                print(
-                    f"[INFO] Using VAE checkpoint for reconstruction eval: {args.vae_checkpoint}"
-                )
-    else:
-        args.continuous_npy = None
-
-    if args.cond_cardinalities_json:
-        with open(args.cond_cardinalities_json, "r") as f:
+    if cond_cardinalities_json:
+        with open(cond_cardinalities_json, "r") as f:
             cond_cfg = json.load(f)
-        args.cond_cardinalities = cond_cfg["cardinalities"]
+        cond_cardinalities = cond_cfg["cardinalities"]
     else:
-        args.cond_cardinalities = None
+        cond_cardinalities = None
 
-    model_params = denoiser_params(args.hidden_layers, args.dropout)
-    T_dict = latent_transform_config(args.seed)
+    settings = SearchSettings(
+        latent_npy=latent_npy, parent_root=parent_root, cond_npy=cond_npy, cond_cardinalities=cond_cardinalities,
+        batch_size=batch_size, weight_decay=weight_decay, gaussian_loss_type=gaussian_loss_type,
+        gaussian_parametrization=gaussian_parametrization, use_min_snr=use_min_snr, snr_gamma=snr_gamma,
+        correlation_weight=correlation_weight, cfg_scale=cfg_scale, p_uncond=p_uncond, device=device, seed=seed,
+        val_fraction=val_fraction, test_fraction=test_fraction, num_samples=num_samples,
+        processed_csv=processed_csv, joint_config_path=joint_config_path,
+        vae_cat_metrics=vae_cat_metrics, vae_cont_metrics=vae_cont_metrics,
+        vae_cat_model_dir=vae_cat_model_dir, vae_cont_model_dir=vae_cont_model_dir,
+        decode_seed=decode_seed, score_latent_weight=score_latent_weight,
+    )
+
+    model_params = denoiser_params(hidden_layers, dropout)
+    T_dict = latent_transform_config(seed)
 
     # sampling and decoding settings: the same for every candidate
     sampling = {
-        "sample_batch_size": args.sample_batch_size,
-        "clip_low": args.clip_low,
-        "clip_high": args.clip_high,
-        "sample_cats": args.sample_cats,
-        "sample_ords": args.sample_ords,
-        "cat_temp": args.cat_temp,
-        "ord_temp": args.ord_temp,
+        "sample_batch_size": sample_batch_size,
+        "clip_low": clip_low,
+        "clip_high": clip_high,
+        "sample_cats": sample_cats,
+        "sample_ords": sample_ords,
+        "cat_temp": cat_temp,
+        "ord_temp": ord_temp,
     }
 
-    phases = {p.strip() for p in args.phases.split(",") if p.strip()}
-    os.makedirs(args.parent_root, exist_ok=True)
+    phases = {p.strip() for p in phases if p.strip()}
+    os.makedirs(parent_root, exist_ok=True)
 
     results = []
 
     if "phase1" in phases:
-        phase1_results = _run_phase("1", _phase1_configs(grid, fallback, sampling), args, model_params, T_dict)
+        phase1_results = _run_phase("1", _phase1_configs(grid, fallback, sampling), settings, model_params, T_dict)
         results.extend(phase1_results)
         best_p1 = min(phase1_results, key=lambda r: r["score"])
         with open(
-            os.path.join(args.parent_root, "best_phase1.json"), "w", encoding="utf-8"
+            os.path.join(parent_root, "best_phase1.json"), "w", encoding="utf-8"
         ) as f:
             json.dump(best_p1, f, indent=2)
     else:
@@ -669,24 +614,24 @@ def main() -> None:
             raise ValueError("phase3 requires phase1 (best config).")
 
         phase3_results = _run_phase(
-            "3", _phase3_configs(best_cfg, grid), args, model_params, T_dict
+            "3", _phase3_configs(best_cfg, grid), settings, model_params, T_dict
         )
         results.extend(phase3_results)
         best_p3 = min(phase3_results, key=lambda r: r["score"])
         with open(
-            os.path.join(args.parent_root, "best_phase3.json"), "w", encoding="utf-8"
+            os.path.join(parent_root, "best_phase3.json"), "w", encoding="utf-8"
         ) as f:
             json.dump(best_p3, f, indent=2)
 
     if results:
         pd.DataFrame(results).to_csv(
-            os.path.join(args.parent_root, "diffusion_search_results.csv"), index=False
+            os.path.join(parent_root, "diffusion_search_results.csv"), index=False
         )
 
         # Save overall best configuration across all phases
         best_overall = min(results, key=lambda r: r["score"])
         with open(
-            os.path.join(args.parent_root, "best_phase.json"), "w", encoding="utf-8"
+            os.path.join(parent_root, "best_phase.json"), "w", encoding="utf-8"
         ) as f:
             json.dump(best_overall, f, indent=2)
         print(f"\n[SUMMARY] Best overall configuration saved to best_phase.json")
@@ -695,4 +640,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    run_from_command_line(search_diffusion)

@@ -5,7 +5,7 @@ Only the first two lines of BP_processed.csv are read (header + type row) to
 build a {column_name: type} mapping; the whole file is not loaded. That
 mapping is then used to prepend a type row to the synthetic CSV, aligned to
 its own column order, so it becomes a MissDiff-style CSV (row 0 = types) that
-scripts like fidelity_eval.py can read directly.
+scripts like evaluation/fidelity.py can read directly.
 
 Usage:
     python add_type_row.py \
@@ -46,7 +46,7 @@ def main():
     input_sep = _detect_sep(args.input)
 
     # Always write comma-separated output, regardless of the input's
-    # delimiter, so downstream scripts (fidelity_eval.py etc., which assume
+    # delimiter, so downstream scripts (evaluation/fidelity.py etc., which assume
     # comma) get a consistent format.
     with open(args.input, newline="", encoding="utf-8-sig") as f_in, \
          open(args.output, "w", newline="", encoding="utf-8-sig") as f_out:

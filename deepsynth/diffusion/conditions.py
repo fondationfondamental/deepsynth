@@ -16,15 +16,17 @@ Outputs:
 Usage:
     python -m deepsynth.diffusion.conditions \
         --processed_csv <run folder>/processed/dataset.csv \
-        --out_npy exp/diffusion/cond.npy
+        --out_npy <run folder>/diffusion/cond.npy --cond_cols sex arm
 """
 
-import argparse
 import json
 import os
 
 import numpy as np
 import pandas as pd
+
+from deepsynth.config import Config
+from deepsynth.experiment import Experiment, run_from_command_line
 
 def load_preprocessed(csv_path):
     """Load a preprocessed CSV that uses the first two rows as header and type metadata.
@@ -113,58 +115,43 @@ def extract_conditions(csv_path, cond_cols):
     return cond, cardinalities
 
 
-def main():
-    """CLI entry point for conditioning variable preparation.
+def prepare_conditions(cfg: Config, experiment: Experiment) -> None:
+    """Extract the conditioning columns of the diffusion model from the processed dataset.
 
-    Extracts the specified conditioning columns from the preprocessed CSV,
-    encodes them as integer arrays with a dedicated missing token, and saves
-    the result as a .npy file alongside a JSON file listing column names and
-    cardinalities. The output is row-aligned with the joint latent array so
-    that row i of cond.npy corresponds to row i of latents_joint.npy.
+    The columns are encoded as integer arrays with a dedicated missing token and saved row-aligned
+    with the joint latents: row i of cond.npy corresponds to row i of latents_joint.npy.
 
-    Inputs (CLI args):
-        --processed_csv : Preprocessed CSV with type metadata row.
-        --out_npy       : Destination path for the conditioning matrix (.npy).
-        --cond_cols     : Column names to use as conditioning variables.
-
-    Outputs:
-        {out_npy}                          : (N, n_cond) int64 conditioning matrix.
-        {out_npy without .npy}_cardinalities.json : Column names and cardinalities.
+    Args:
+        cfg (Config): The run config (conditioning.columns).
+        experiment (Experiment): The experiment folder (writes diffusion/cond.npy and cond_cardinalities.json).
     """
-    p = argparse.ArgumentParser()
-    p.add_argument("--processed_csv", required=True)
-    p.add_argument("--out_npy", required=True)
-    p.add_argument(
-        "--cond_cols",
-        nargs="+",
-        required=True,
-        help="Conditioning columns to extract from the CSV (no default).",
-    )
-    args = p.parse_args()
+    processed_csv = experiment.dataset_csv
+    out_npy = experiment.cond_npy
+    cond_cols = list(cfg.conditioning.columns)
 
-    os.makedirs(os.path.dirname(args.out_npy), exist_ok=True)
+    os.makedirs(os.path.dirname(out_npy), exist_ok=True)
 
-    cond, cardinalities = extract_conditions(args.processed_csv, args.cond_cols)
-    np.save(args.out_npy, cond)
+    cond, cardinalities = extract_conditions(processed_csv, cond_cols)
+    np.save(out_npy, cond)
 
     cfg = {
-        "columns": args.cond_cols,
+        "columns": cond_cols,
         "cardinalities": cardinalities,
         "n_rows": int(cond.shape[0]),
         "n_cond": int(cond.shape[1]),
-        "source_csv": args.processed_csv,
+        "source_csv": processed_csv,
         "missing_token_per_col": cardinalities,  # value used for missing in each col
     }
-    cfg_path = os.path.splitext(args.out_npy)[0] + "_cardinalities.json"
+    cfg_path = os.path.splitext(out_npy)[0] + "_cardinalities.json"
     with open(cfg_path, "w", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2)
 
-    print(f"[prepare_conditions] saved {args.out_npy} shape={cond.shape}")
+    print(f"[prepare_conditions] saved {out_npy} shape={cond.shape}")
     print(
-        f"[prepare_conditions] cardinalities: {dict(zip(args.cond_cols, cardinalities))}"
+        f"[prepare_conditions] cardinalities: {dict(zip(cond_cols, cardinalities))}"
     )
     print(f"[prepare_conditions] config: {cfg_path}")
 
 
 if __name__ == "__main__":
-    main()
+    run_from_command_line(prepare_conditions)

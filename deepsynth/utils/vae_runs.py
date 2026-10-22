@@ -2,7 +2,7 @@
 
 The one place where the pipeline decides which VAE run to use.
 
-run_training.py trains each VAE several times (one "run" per seed) and writes a
+The training step (vae_cat/train.py, vae_continue/train.py) trains each VAE several times (one "run" per seed) and writes a
 metrics CSV with one row per run (columns: run, seed, latents_file, beta_ok,
 score, ...). Every stage that needs a VAE (encoding the latents, training the
 fusion, decoding) calls select_best_run() on that CSV, so they all get the same

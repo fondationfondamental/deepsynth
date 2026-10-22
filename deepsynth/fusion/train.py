@@ -24,10 +24,10 @@ Module structure:
     4. decode_to_features()          – batch-decode latents to feature space
     5. compute_cross_corr()          – compute the cross-correlation matrix C_real
     6. train_fusion()                – main training loop
-    7. parse_args() / __main__       – CLI entry point
+    7. parse_args() / main()         – the same step from the command line:
+                                       python -m deepsynth.fusion.train --help
 """
 
-import argparse
 import copy
 import json
 import re
@@ -43,6 +43,8 @@ from deepsynth.fusion.cross_attention import LatentFusion, decode_cat_features, 
 from deepsynth.vae_cat.model import TabVAE as TabVAE_cat
 from deepsynth.vae_continue.model import TabVAE as TabVAE_cont
 from deepsynth.utils.seeding import set_seed
+from deepsynth.config import Config
+from deepsynth.experiment import Experiment, run_from_command_line
 from deepsynth.utils.vae_runs import checkpoint_of, select_best_run
 from deepsynth.utils.vae_rebuild import load_state_dict_checked, read_sizes
 
@@ -173,72 +175,48 @@ def compute_cross_corr(x_cat, x_cont):
 # ---------------------------------------------------------------------------
 
 
-def train_fusion(
-    cat_latents_path,
-    cont_latents_path,
-    output_dir,
-    *,
-    processed_csv,
-    vae_cat_metrics,
-    vae_cont_metrics,
-    vae_cat_model_dir,
-    vae_cont_model_dir,
-    vae_cat_train_config,
-    vae_cont_train_config,
-    nhead,
-    hidden_dim,
-    token_dim,
-    max_tokens,
-    dropout,
-    epochs,
-    batch_size,
-    lr,
-    lr_final_ratio,
-    grad_clip,
-    loss_recon_weight,
-    seed,
-    device="cuda",
-):
-    """Train the LatentFusion cross-attention module.
+def train_fusion(cfg: Config, experiment: Experiment) -> None:
+    """Train the cross-attention fusion of the two latent spaces (LatentFusion).
 
     Steps:
         1. Load and normalise the cat/ord and continuous latent arrays.
         2. Load both frozen VAE decoders from their best checkpoints.
         3. Decode all real latents to compute C_real (cross-correlation target).
-        4. Train LatentFusion with Adam + cosine annealing for `epochs` steps.
+        4. Train LatentFusion with Adam + cosine annealing for fusion.epochs epochs.
            Each batch minimises MSE(C_batch, C_real) + loss_recon_weight * latent reconstruction.
-        5. Restore and save the best-epoch weights to fusion_checkpoint.pth.
+        5. Restore and save the best-epoch weights to fusion_checkpoint.pth (and fusion_config.json).
 
     Args:
-        cat_latents_path (str)       : Path to .npy cat/ord latent array (N, d_cat).
-        cont_latents_path (str)      : Path to .npy continuous latent array (N, d_cont).
-        output_dir (str)             : Directory for checkpoint and config outputs.
-        nhead (int)                  : Attention heads of the cross-attention (must divide hidden_dim and token_dim).
-        hidden_dim (int)             : FFN width in LatentFusion.
-        token_dim (int)              : Width of one feature token.
-        max_tokens (int)             : Cap on the number of tokens per side (more features share tokens).
-        dropout (float)              : Dropout rate.
-        epochs (int)                 : Number of training epochs.
-        batch_size (int)             : Mini-batch size.
-        lr (float)                   : Initial learning rate.
-        lr_final_ratio (float)       : Learning rate at the end of the cosine decay = lr x this.
-        grad_clip (float)            : Gradient-norm clipping threshold.
-        loss_recon_weight (float)    : Weight of the "stay close to the original latent" loss term.
-        seed (int)                   : Random seed (starting weights, patient order, dropout).
-        device (str)                : Torch device, e.g. "cuda" or "cpu".
-        processed_csv (str)          : Preprocessed CSV for cardinality inference.
-        vae_cat_metrics (str)        : Metrics CSV for cat/ord VAE checkpoint selection.
-        vae_cat_model_dir (str)      : Folder with the cat/ord VAE checkpoints.
-        vae_cont_model_dir (str)     : Folder with the continuous VAE checkpoints.
-        vae_cat_train_config (str)   : train_config.json for the cat/ord VAE.
-        vae_cont_metrics (str)       : Metrics CSV for continuous VAE checkpoint selection.
-        vae_cont_train_config (str)  : train_config.json for the continuous VAE.
-
-    Returns:
-        None. Writes fusion_checkpoint.pth and fusion_config.json to output_dir.
+        cfg (Config): The run config (fusion).
+        experiment (Experiment): The experiment folder (reads the latents and the trained VAEs, writes
+            fusion_checkpoint.pth and fusion_config.json in joint_latents/).
     """
+    cat_latents_path = experiment.joint_latents_cat
+    cont_latents_path = experiment.joint_latents_cont
+    output_dir = experiment.joint_dir
+    fus = cfg.fusion
+    hidden_dim = fus.hidden_dim
+    nhead = fus.nhead
+    token_dim = fus.token_dim
+    max_tokens = fus.max_tokens
+    dropout = fus.dropout
+    epochs = fus.epochs
+    batch_size = fus.batch_size
+    lr = fus.lr
+    lr_final_ratio = fus.lr_final_ratio
+    grad_clip = fus.grad_clip
+    loss_recon_weight = fus.loss_recon_weight
+    seed = fus.seed
+    processed_csv = experiment.dataset_csv
+    vae_cat_metrics = experiment.vae_cat_metrics
+    vae_cont_metrics = experiment.vae_cont_metrics
+    vae_cat_model_dir = experiment.vae_cat_models
+    vae_cont_model_dir = experiment.vae_cont_models
+    vae_cat_train_config = experiment.vae_cat_train_config
+    vae_cont_train_config = experiment.vae_cont_train_config
+
     set_seed(seed)
-    device = torch.device(device if torch.cuda.is_available() else "cpu")
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Using device: {device}")
 
     # [1] Charger les latents bruts (espace VAE, non normalisés)
@@ -248,7 +226,7 @@ def train_fusion(
     print(f"  Cat/Ord  : {latents_cat.shape}")
     print(f"  Continue : {latents_cont.shape}")
 
-    # Normalisation par dimension (doit correspondre à encode_joint_latents.py)
+    # Normalisation par dimension (doit correspondre à fusion/encode.py)
     cat_mean = latents_cat.mean(axis=0, keepdims=True)
     cat_std  = latents_cat.std(axis=0, keepdims=True)
     cat_std  = np.where(cat_std < 1e-8, 1.0, cat_std)
@@ -423,64 +401,6 @@ def train_fusion(
 # CLI
 # ---------------------------------------------------------------------------
 
-def parse_args():
-    """Parse CLI arguments for the fusion training script.
-
-    Returns:
-        argparse.Namespace: Parsed arguments with defaults matching the pipeline.
-    """
-    parser = argparse.ArgumentParser(description="Train LatentFusion MLP")
-    parser.add_argument("--cat_latents",  required=True)
-    parser.add_argument("--cont_latents", required=True)
-    parser.add_argument("--output_dir",   required=True)
-    parser.add_argument("--nhead",        type=int,   required=True)
-    parser.add_argument("--hidden_dim",   type=int,   required=True)
-    parser.add_argument("--token_dim",    type=int,   required=True)
-    parser.add_argument("--max_tokens",   type=int,   required=True)
-    parser.add_argument("--dropout",      type=float, required=True)
-    parser.add_argument("--epochs",       type=int,   required=True)
-    parser.add_argument("--batch_size",   type=int,   required=True)
-    parser.add_argument("--lr",           type=float, required=True)
-    parser.add_argument("--lr_final_ratio", type=float, required=True)
-    parser.add_argument("--grad_clip",    type=float, required=True)
-    parser.add_argument("--loss_recon_weight", type=float, required=True)
-    parser.add_argument("--seed",         type=int,   required=True)
-    parser.add_argument("--device",       default="cuda")
-    parser.add_argument("--processed_csv",         required=True)
-    # The VAE run is selected from the metrics CSVs (deepsynth/utils/vae_runs.py)
-    parser.add_argument("--vae_cat_metrics",       required=True)
-    parser.add_argument("--vae_cont_metrics",      required=True)
-    parser.add_argument("--vae_cat_model_dir",     required=True)
-    parser.add_argument("--vae_cont_model_dir",    required=True)
-    parser.add_argument("--vae_cat_train_config",  required=True)
-    parser.add_argument("--vae_cont_train_config", required=True)
-    return parser.parse_args()
-
 
 if __name__ == "__main__":
-    args = parse_args()
-    train_fusion(
-        cat_latents_path=args.cat_latents,
-        cont_latents_path=args.cont_latents,
-        output_dir=args.output_dir,
-        nhead=args.nhead,
-        hidden_dim=args.hidden_dim,
-        token_dim=args.token_dim,
-        max_tokens=args.max_tokens,
-        dropout=args.dropout,
-        epochs=args.epochs,
-        batch_size=args.batch_size,
-        lr=args.lr,
-        lr_final_ratio=args.lr_final_ratio,
-        grad_clip=args.grad_clip,
-        loss_recon_weight=args.loss_recon_weight,
-        seed=args.seed,
-        device=args.device,
-        processed_csv=args.processed_csv,
-        vae_cat_metrics=args.vae_cat_metrics,
-        vae_cat_train_config=args.vae_cat_train_config,
-        vae_cont_metrics=args.vae_cont_metrics,
-        vae_cat_model_dir=args.vae_cat_model_dir,
-        vae_cont_model_dir=args.vae_cont_model_dir,
-        vae_cont_train_config=args.vae_cont_train_config,
-    )
+    run_from_command_line(train_fusion)

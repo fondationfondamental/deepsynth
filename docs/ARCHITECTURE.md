@@ -3,11 +3,10 @@
 How the code of this repository is organised, how the pipeline runs, and what protects the
 reproducibility of the results. Read this before changing the code or adding a step.
 
-> **Status (October 2026): target architecture, refactor in progress.**
-> - The code is moving from `scripts/` into the `deepsynth/` package, following
->   [REFACTOR_PLAN.md](REFACTOR_PLAN.md).
-> - Until that is finished, some files are still at their old location. The file mapping in the
->   plan gives the old name of each new file.
+> **Status (October 2026): refactor in progress** ([REFACTOR_PLAN.md](REFACTOR_PLAN.md)).
+> - Done: the `deepsynth/` package and the pure-Python pipeline described here.
+> - Still to do: the analysis and diagnostic tools (their hard-coded paths), and the documentation
+>   pages in `docs/modules/`, `START_HERE.md` and `install.py`.
 
 ---
 
@@ -133,8 +132,9 @@ The `diffusion/` package:
 ```
 run_pipeline.py
   └─ deepsynth.pipeline.cli.main()
-       1. read the command line                  --config, --set key=value, --dry-run, --commands, --in-process
-       2. load and validate the config           config.py      (every key required, unknown keys rejected)
+       1. read the command line                  --config, --set key=value, --dry-run, --show-calls, --in-process
+       2. load and validate the config           config.py      (every key required, unknown keys rejected,
+                                                                 every value given its Python type)
        3. check the input files                  preflight.py   (names row, type row, patient id, visit table)
        4. record the method without running it   method.py with RecordedSteps
        5. check every recorded call              preflight.py   (arguments match each function's signature)
@@ -143,30 +143,48 @@ run_pipeline.py
        8. run the method                         method.py with IsolatedSteps (one fresh process per step)
 ```
 
+| File of `deepsynth/pipeline/` | Role |
+|---|---|
+| `cli.py` | the command line you type, and the run flow above (the only argparse of the package) |
+| `method.py` | **the method**: the 19 steps as plain Python calls |
+| `execution.py` | how a step is executed (the three kinds of `step` below) |
+| `paths.py` | where every file of a run lives (`RunFolder`) |
+| `config.py` | loads, validates and types the YAML config |
+| `preflight.py` | the input-file checks and the check of every call against its function |
+| `console.py` | what is printed (summary, checks, steps) and the saved `config.yaml` |
+
 ### `method.py`: the method as code
 
 The whole pipeline is one readable file of function calls:
 
 ```python
-def run_method(cfg, p, step):
-    preprocess(cfg, p, step)
-    train_vaes(cfg, p, step)
-    fuse_latents(cfg, p, step)
-    generate(cfg, p, step)
-    evaluate(cfg, p, step)
+def run_method(cfg, run, step):
+    preprocess(cfg, run, step)
+    train_vaes(cfg, run, step)
+    fuse_latents(cfg, run, step)
+    generate(cfg, run, step)
+    evaluate(cfg, run, step)
 
 
-def train_vaes(cfg, p, step):
-    step("vae_cat_train", cat_train.run,
-         processed_csv=p.dataset_csv, best_config=p.vae_cat.best_config,
-         results_csv=p.vae_cat.metrics, output_dir=p.vae_cat.model_dir,
-         cond_cols=list(cfg.conditioning.columns), aux_weight=cfg.conditioning.aux_weight, ...)
+def train_vaes(cfg, run, step):
+    ...
+    step("vae_cat_train", train_categorical_vae,
+         processed_csv=run.dataset_csv,
+         best_config=run.vae_cat.best_config,
+         results_csv=run.vae_cat.metrics,
+         output_dir=run.vae_cat.model_dir,
+         cond_cols=list(cfg.conditioning.columns),
+         aux_weight=cfg.conditioning.aux_weight,
+         training=as_dict(vae.categorical_training),
+         score=as_dict(vae.categorical_score))
     ...
 ```
 
-- `step(name, function, **arguments)` is a real call: `function(**arguments)`. The arguments are typed Python values.
-- The type checker and the IDE check them against the function's signature, and "go to definition" works.
-- `cfg` is the validated config. `p` (`paths.py`) knows where every file of the run lives.
+- `step(name, function, **arguments)` calls `function(**arguments)`; `name` is the name of its log file.
+- The arguments are Python values of the right type (`cfg.fusion.lr` is the float `0.0003` even if the YAML says
+  `3e-4`). The type checker and the IDE check them against the function's signature; "go to definition" works.
+- `cfg` is the validated config. `run` (`paths.py`) names every file of the run.
+- There are no command lines anywhere in the pipeline: no argv, no `subprocess`.
 
 ### Three ways to execute the same method (`execution.py`)
 
@@ -179,14 +197,22 @@ def train_vaes(cfg, p, step):
 | `InProcessSteps` | `--in-process` | calls each function directly, for debugging with breakpoints only (see below) |
 
 Because the dry run goes through the same `method.py` as the real run, what it checks is exactly what will run.
+`--dry-run --show-calls` prints every step as the Python call it is.
 
-### Running one step alone
+### Calling a step from Python, or running it alone
 
-Every step module also has a command line:
+Every step is a documented function (the API), for example:
+
+```python
+from deepsynth.vae_cat.train import train_categorical_vae
+train_categorical_vae(processed_csv=..., best_config=..., results_csv=..., output_dir=...,
+                      cond_cols=["sex", "arm"], aux_weight=2.0, training={...}, score={...})
+```
+
+Every step module also keeps a small command line at its end, to run that step alone (the pipeline never uses it):
 
 ```
 python -m deepsynth.vae_cat.train --help
-python -m deepsynth.diffusion.run --latent_npy ... --parent_dir ...
 ```
 
 ---
@@ -194,13 +220,14 @@ python -m deepsynth.diffusion.run --latent_npy ... --parent_dir ...
 ## 5. Why every step runs in a fresh process
 
 The steps are plain Python functions, but in a normal run each one runs in a new interpreter
-(`multiprocessing` "spawn"). It never runs in the process of the previous step. This is on purpose,
-and it is what keeps the results reproducible:
+(`multiprocessing` "spawn", `deepsynth/utils/process.py: run_in_fresh_process`). It never runs in the
+process of the previous step. This is on purpose, and it is what keeps the results reproducible:
 
-1. **No hidden state leaks from one step into the next.** Some libraries change global state for the whole process:
+1. **No hidden state leaks from one step into the next.** Some code changes global state for the whole process:
+   - Importing `tab_ddpm_lib` calls `torch.set_num_threads(1)`. The number of threads changes the order of
+     floating-point sums, so the other steps must keep torch's default.
    - `zero.improve_reproducibility`, called by the diffusion training, sets
      `torch.backends.cudnn.deterministic = True` and `benchmark = False`.
-   - Importing `tab_ddpm_lib` calls `torch.set_num_threads(1)`.
    - The steps do not all seed the same generators: some seed NumPy and torch, one also seeds
      Python's `random`, and some seed nothing because they have no randomness.
 
@@ -214,13 +241,13 @@ and it is what keeps the results reproducible:
 
 Two things follow from this:
 
-- **The pipeline code imports no scientific code at start-up.** A spawned child re-imports the
-  `__main__` script (`run_pipeline.py`). `cli.py` therefore imports `method.py` only inside `main()`.
-  - Each child imports only the module of its own step.
-  - A test checks that importing `deepsynth.pipeline.cli` does not load torch.
-- **The decoders nested inside `fusion/decode.py` keep their own processes too.**
-  - The diffusion search decodes once per candidate, and both decoders reseed the global RNG.
-  - They go through the same helper, `deepsynth/utils/process.py: run_in_fresh_process`.
+- **A step's process loads only the code of its step.** A spawned process re-imports the script that started the
+  run (`run_pipeline.py`); that file imports the pipeline only inside `if __name__ == "__main__":`, so the step's
+  process loads nothing else. A test checks it.
+- **The two VAE decoders called by `fusion/decode.py` keep their own processes too.**
+  - The diffusion search, which runs with one torch thread, decodes once per candidate; the decoders must keep
+    torch's default number of threads, as they always did, and both reseed the global random generators.
+  - They go through the same function, `run_in_fresh_process`.
 
 `--in-process` exists only for debugging (breakpoints, a profiler). It is printed in the console and
 written into the saved `config.yaml`. Its results are not guaranteed to match a normal run, so never use it for paper results.
@@ -229,37 +256,52 @@ written into the saved `config.yaml`. Its results are not guaranteed to match a 
 
 ## 6. The contract of a step module
 
-Every module that the pipeline calls has the same three functions:
+Every module that the pipeline calls has one public step function, then its small command line:
 
 ```python
-def run(*, processed_csv: str, output_dir: str, seed: int, ...) -> None:
-    """One line saying what the step does (shown by --dry-run)."""
+def train_categorical_vae(*, processed_csv: str, best_config: str, ..., training: dict, score: dict) -> None:
+    """One line saying what the step does (shown by --dry-run).
+
+    Args: ...
+    """
     ...                                   # the work; seeding happens here
 
 
+# ---- Command line, to run this step alone (the pipeline calls train_categorical_vae directly)
+
 def parse_args(argv: list[str] | None = None) -> dict[str, object]:
-    """The command line, returned as the keyword arguments of run()."""
+    """The command line, returned as the keyword arguments of the step function."""
 
 
 def main(argv: list[str] | None = None) -> None:
-    run(**parse_args(argv))
+    train_categorical_vae(**parse_args(argv))
 
 
 if __name__ == "__main__":
     main()
 ```
 
+| Module | Step function |
+|---|---|
+| `preprocessing/build_dataset.py` | `build_dataset` |
+| `vae_cat/search.py`, `vae_continue/search.py` | `search_categorical_vae`, `search_continuous_vae` |
+| `vae_cat/train.py`, `vae_continue/train.py` | `train_categorical_vae`, `train_continuous_vae` |
+| `vae_cat/reconstruct.py`, `vae_continue/reconstruct.py` | `check_categorical_vae`, `check_continuous_vae` |
+| `fusion/encode.py`, `fusion/train.py`, `fusion/decode.py` | `encode_joint_latents`, `train_fusion`, `decode_joint_latents` |
+| `diffusion/conditions.py`, `diffusion/search.py`, `diffusion/run.py` | `prepare_conditions`, `search_diffusion`, `run_diffusion` |
+| `evaluation/fidelity.py`, `report/generate.py` | `evaluate_fidelity`, `write_report` |
+| called by `fusion/decode.py` | `decode_categorical_latents`, `decode_continuous_latents`, `decode_dataset` |
+
 Rules:
 
-- **`run()` is keyword-only and fully typed. Every input and output path is a required parameter.**
+- **The step function is keyword-only and typed. Every input and output path is a parameter without default.**
   - A step can never silently read a file that is not part of the run, so there are no hidden default paths.
   - The pipeline checks this before it starts.
 - **The parameter names are the names of the command-line options** (`--processed_csv` → `processed_csv`).
 - **Paths are `str`.**
-- **Importing a step module has no side effect.** It does not read `sys.argv`, does not write files and does not train anything.
-- **A step seeds its random generators inside `run()`, before its first random draw.**
-
----
+- **Importing a step module has no side effect.** It does not read `sys.argv`, does not write files and does not train
+  anything. A test imports every step module with a nonsense `sys.argv`.
+- **A step seeds its random generators inside its function, before its first random draw.**
 
 ## 7. Configuration
 
@@ -347,8 +389,9 @@ would change the results, so they stay exactly as they are:
 
 ## 10. Adding or changing a step
 
-1. Write the step as a module with `run` / `parse_args` / `main` (§6), in the package of its part of the method.
-2. Add one `step("name", module.run, ...)` call at its place in `method.py`.
+1. Write the step as a module with its step function, then `parse_args` / `main` (§6), in the package of its part
+   of the method.
+2. Add one `step("name", step_function, ...)` call at its place in `method.py`.
    If it needs new files, give them a name in `paths.py`.
 3. If it needs new settings, add them to `run.config.example.yaml` and validate them in `config.py`.
    Every key is required.
@@ -366,8 +409,11 @@ pytest
 
 - **No patient data is needed.** The tests use `tests/fixtures/pipeline.config.yaml`, which has dummy paths.
 - **What they cover:**
-  - the comparison tool;
-  - the arguments of every step, against a frozen copy of the original command lines in `tests/golden/`;
-  - the import rules;
-  - the process isolation.
+
+  | File | What it checks |
+  |---|---|
+  | `test_step_equivalence.py` | every step, for 4 config variants, receives exactly (values and types) what the original command-line pipeline gave it (`tests/golden/`); every step's command line gives the same arguments as the pipeline |
+  | `test_process.py` | a function run in a fresh process: result, no inherited state, output in the log, failures reported |
+  | `test_imports.py` | the rules: no `subprocess`, no `sys.path` tricks, `sys.argv` only in `cli.py`, nothing runs at import |
+  | `test_compare_experiments.py` | the tool that compares two experiment folders file by file |
 - **Reference runs** (§9) are run by hand, because they need real data and take time.

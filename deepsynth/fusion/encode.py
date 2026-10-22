@@ -14,11 +14,11 @@ Pipeline:
 
 Module structure:
     1. encode_joint_latents()   – full encoding + fusion pipeline
-    2. __main__                 – CLI entry point
+    2. parse_args() / main()    – the same step from the command line:
+                                  python -m deepsynth.fusion.encode --help
 (The run selection is deepsynth/utils/vae_runs.py.)
 """
 
-import argparse
 import json
 import os
 import re
@@ -32,6 +32,8 @@ import torch
 
 from deepsynth.fusion.cross_attention import CrossAttentionFusion
 from deepsynth.utils.vae_runs import checkpoint_of, select_best_run
+from deepsynth.config import Config
+from deepsynth.experiment import Experiment, run_from_command_line
 
 
 # Full encoding and fusion pipeline
@@ -39,16 +41,15 @@ from deepsynth.utils.vae_runs import checkpoint_of, select_best_run
 
 def encode_joint_latents(
     *,
-    data_csv,
-    vae_cat_metrics,
-    vae_cont_metrics,
-    vae_cat_model_dir,
-    vae_cont_model_dir,
-    out_dir,
-    use_cross_attention=True,
-    no_normalize=False,
-    fusion_checkpoint=None,
-):
+    vae_cat_metrics: str,
+    vae_cont_metrics: str,
+    vae_cat_model_dir: str,
+    vae_cont_model_dir: str,
+    out_dir: str,
+    use_cross_attention: bool,
+    fusion_checkpoint: str | None,
+    no_normalize: bool = False,
+) -> np.ndarray:
     """Combine cat/ord and continuous VAE latents into a joint representation.
 
     The function reuses the .npy latent files already produced by each VAE's
@@ -65,18 +66,19 @@ def encode_joint_latents(
         6. Concatenate and save the joint latents + a config JSON.
 
     Args:
-        data_csv (str)            : Path to the preprocessed CSV (reserved for
-                                    future use; latents are copied, not recomputed).
         vae_cat_metrics (str)     : Path to VAE cat/ord metrics CSV.
         vae_cont_metrics (str)    : Path to VAE continuous metrics CSV.
+        vae_cat_model_dir (str)   : Folder of the trained cat/ord VAE runs.
+        vae_cont_model_dir (str)  : Folder of the trained continuous VAE runs.
         out_dir (str)             : Output directory for joint latents.
-        use_cross_attention (bool): If True, apply LatentFusion before concatenation.
-        fusion_checkpoint (str)   : Path to trained fusion checkpoint. If provided,
-                                    loads trained weights instead of random initialization.
+        use_cross_attention (bool): If True, apply the trained LatentFusion before concatenation.
+        fusion_checkpoint (str | None): Trained fusion checkpoint (required when
+                                    use_cross_attention is True, else None).
+        no_normalize (bool)       : Keep the raw VAE latents (no per-dimension normalization).
 
     Returns:
-        None. Saves joint latents to out_dir/latents_joint.npy and metadata to
-        out_dir/joint_config.json.
+        np.ndarray: The joint latents (also saved to out_dir/latents_joint.npy, with
+        out_dir/joint_config.json).
     Output files written to out_dir:
         latents_cat.npy   : Categorical/ordinal latents (N, z_dim_cat).
         latents_cont.npy  : Continuous latents (N, z_dim_cont).
@@ -177,20 +179,20 @@ def encode_joint_latents(
         if not fusion_checkpoint or not Path(fusion_checkpoint).exists():
             raise FileNotFoundError(
                 f"Fusion checkpoint not found: {fusion_checkpoint}. "
-                "Train the fusion first (train_fusion.py), or use --no_cross_attention."
+                "Train the fusion first (deepsynth/fusion/train.py), or use use_cross_attention=False."
             )
         print(f"  Loading trained fusion from {fusion_checkpoint}")
         checkpoint = torch.load(fusion_checkpoint, map_location=device)
 
         # The fusion is rebuilt with exactly the sizes it was trained with, read from its checkpoint:
         # nothing is guessed or taken from a default. A checkpoint that does not record all of them
-        # was made by an older train_fusion.py and must be trained again.
+        # was made by an older fusion/train.py and must be trained again.
         needed = ("hidden_dim", "nhead", "d_tok", "dropout", "n_tok_cat", "n_tok_cont")
         missing = [k for k in needed if k not in checkpoint]
         if missing:
             raise ValueError(
                 f"{fusion_checkpoint} does not record {missing}: it was made by an older "
-                "train_fusion.py. Train the fusion again."
+                "deepsynth/fusion/train.py. Train the fusion again."
             )
 
         fusion = CrossAttentionFusion(
@@ -266,77 +268,43 @@ def encode_joint_latents(
     return latents_joint
 
 
-# 3. CLI entry point
+# ---------------------------------------------------------------------------
+# The three pipeline steps that build joint latents
+# ---------------------------------------------------------------------------
+
+
+def copy_latents(cfg: Config, experiment: Experiment) -> None:
+    """Join both latent spaces without fusion, in joint_latents/ (the input of the fusion training).
+
+    Args:
+        cfg (Config): The run config (not used: every input is a file of the experiment).
+        experiment (Experiment): The experiment folder (reads the trained VAEs, writes joint_latents/).
+    """
+    encode_joint_latents(**experiment.vaes(), out_dir=experiment.joint_dir,
+                         use_cross_attention=False, fusion_checkpoint=None)
+
+
+def encode_baseline(cfg: Config, experiment: Experiment) -> None:
+    """Join both latent spaces without fusion, in joint_latents_nocross/ (the baseline).
+
+    Args:
+        cfg (Config): The run config (not used: every input is a file of the experiment).
+        experiment (Experiment): The experiment folder (reads the trained VAEs, writes joint_latents_nocross/).
+    """
+    encode_joint_latents(**experiment.vaes(), out_dir=experiment.baseline_dir,
+                         use_cross_attention=False, fusion_checkpoint=None)
+
+
+def encode_with_fusion(cfg: Config, experiment: Experiment) -> None:
+    """Join both latent spaces with the trained cross-attention fusion, in joint_latents/.
+
+    Args:
+        cfg (Config): The run config (not used: every input is a file of the experiment).
+        experiment (Experiment): The experiment folder (reads the trained VAEs and the fusion, writes joint_latents/).
+    """
+    encode_joint_latents(**experiment.vaes(), out_dir=experiment.joint_dir,
+                         use_cross_attention=True, fusion_checkpoint=experiment.fusion_checkpoint)
+
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(
-        description="Encode and join cat/ord and continuous latents"
-    )
-    parser.add_argument(
-        "--data_csv",
-        required=True,
-        help="Path to preprocessed data CSV",
-    )
-    parser.add_argument(
-        "--vae_cat_metrics",
-        required=True,
-        help="Path to VAE cat/ord metrics CSV",
-    )
-    parser.add_argument(
-        "--vae_cont_metrics",
-        required=True,
-        help="Path to VAE continue metrics CSV",
-    )
-    parser.add_argument(
-        "--out_dir",
-        required=True,
-        help="Output directory for joint latents",
-    )
-    parser.add_argument(
-        "--use_cross_attention",
-        action="store_true",
-        default=True,
-        help="Apply cross-attention before concatenation (default: False)",
-    )
-    parser.add_argument(
-        "--no_cross_attention",
-        action="store_true",
-        help="Disable cross-attention (simple concatenation)",
-    )
-    parser.add_argument(
-        "--no_normalize",
-        action="store_true",
-        help="Skip per-dimension normalization (keep raw VAE latents)",
-    )
-    parser.add_argument(
-        "--fusion_checkpoint",
-        default=None,
-        help="Path to trained fusion checkpoint (.pth)",
-    )
-    parser.add_argument(
-        "--vae_cat_model_dir",
-        required=True,
-        help="Folder with the cat/ord VAE checkpoints (run_training.py's --output_dir)",
-    )
-    parser.add_argument(
-        "--vae_cont_model_dir",
-        required=True,
-        help="Folder with the continuous VAE checkpoints (run_training.py's --output_dir)",
-    )
-    args = parser.parse_args()
-
-    # --no_cross_attention takes priority over --use_cross_attention
-    if args.no_cross_attention:
-        args.use_cross_attention = False
-
-    encode_joint_latents(
-        data_csv=args.data_csv,
-        vae_cat_metrics=args.vae_cat_metrics,
-        vae_cont_metrics=args.vae_cont_metrics,
-        vae_cat_model_dir=args.vae_cat_model_dir,
-        vae_cont_model_dir=args.vae_cont_model_dir,
-        out_dir=args.out_dir,
-        use_cross_attention=args.use_cross_attention,
-        no_normalize=args.no_normalize,
-        fusion_checkpoint=args.fusion_checkpoint,
-    )
+    run_from_command_line(copy_latents, encode_baseline, encode_with_fusion)

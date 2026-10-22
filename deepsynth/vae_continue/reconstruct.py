@@ -2,7 +2,7 @@
 
 Decode latent vectors back to tabular data using the trained continuous TabVAE.
 
-Reads a .npy latent file produced by run_training.py, passes the vectors through
+Reads a .npy latent file produced by the training step (train.py), passes the vectors through
 the trained TabVAE GMM decoder, samples one value per feature from the selected
 Gaussian component, and writes a CSV with the same column order and type-metadata
 row as the original processed CSV.
@@ -24,10 +24,9 @@ Module structure:
     1. load_metadata_and_cardinalities() – parse column types from the processed CSV
     2. (strict checkpoint loading and sizes: deepsynth/utils/vae_rebuild.py)
     3. decode_latents()                  – full decoding pipeline
-    4. main()                            – CLI entry point
+    4. check_continuous_vae()            – the step; parse_args() / main(): its command line
 """
 
-import argparse
 import os
 import json
 import numpy as np
@@ -42,6 +41,8 @@ from deepsynth.vae_continue.model import TabVAE
 
 
 from deepsynth.utils.seeding import set_seed
+from deepsynth.config import Config, as_dict
+from deepsynth.experiment import Experiment, run_from_command_line
 from deepsynth.utils.vae_runs import checkpoint_of, select_best_run
 from deepsynth.utils.vae_rebuild import check_latent_width, load_state_dict_checked, read_sizes
 
@@ -403,88 +404,45 @@ def decode_latents(
     df_export.to_csv(output_csv, index=False, encoding="utf-8-sig")
 
 
-def main():
-    """CLI entry point for decoding continuous VAE latents to a tabular CSV.
+def check_continuous_vae(cfg: Config, experiment: Experiment) -> None:
+    """Check that the trained continuous VAE can rebuild the real data: decode its latents to a CSV.
 
-    Resolves the checkpoint and latent paths automatically from the run
-    metrics CSV when --checkpoint / --latents are not provided, selecting
-    the run with the lowest composite score.
+    The VAE run used is the one every later step uses: the best score among the runs whose
+    beta converged (select_best_run on its run_metrics.csv).
 
-    Inputs (CLI args):
-        --checkpoint  : Path to the .pth model checkpoint.
-        --latents     : Path to the .npy latent file (N, z_dim).
-        --processed   : Path to the preprocessed CSV (for column metadata).
-        --output      : Destination path for the decoded CSV.
-        --metrics_csv : Metrics CSV used for automatic best-run selection.
-        --select_best : If set, picks the run with the lowest score.
+    Args:
+        cfg (Config): The run config (decoding.seed).
+        experiment (Experiment): The experiment folder (reads the trained runs, writes the rebuilt data).
 
-    Outputs:
-        CSV file at --output with a type-metadata row followed by decoded data.
-        Numeric values are GMM samples; missing values are replaced by NaN
-        using a calibrated quantile threshold per column.
+    Raises:
+        FileNotFoundError: If the checkpoint, the latents or the processed dataset is missing.
     """
-    parser = argparse.ArgumentParser()
-    parser.add_argument(
-        "--checkpoint",
-        default=None,
-        help="Path to .pth checkpoint (auto-selected if not provided)",
-    )
-    parser.add_argument(
-        "--latents",
-        default=None,
-        help="Path to .npy latents file (auto-selected if not provided)",
-    )
-    parser.add_argument("--processed", required=True)
-    parser.add_argument(
-        "--output", required=True
-    )
-    parser.add_argument("--device", default=None)
-    parser.add_argument(
-        "--metrics_csv",
-        required=True,
-        help="Metrics CSV to find best run",
-    )
-    parser.add_argument("--out_prefix", default="vae_model", help="Checkpoint prefix")
-    parser.add_argument(
-        "--model_dir",
-        required=True,
-        help="Directory produced by run_training.py's --output_dir "
-        "(used to locate checkpoints, latents/, and train_config.json "
-        "when --checkpoint/--latents/--train_config are not given)",
-    )
-    parser.add_argument(
-        "--train_config",
-        default=None,
-        help="Path to train_config.json (defaults to <model_dir>/train_config.json)",
-    )
-    parser.add_argument("--seed", type=int, required=True, help="Random seed of the sampling")
-    args = parser.parse_args()
-    set_seed(args.seed)
+    metrics_csv = experiment.vae_cont_metrics
+    model_dir = experiment.vae_cont_models
+    processed = experiment.dataset_csv
+    output = experiment.vae_cont_reconstructed
+    train_config = experiment.vae_cont_train_config
+    seed = cfg.decoding.seed
+    set_seed(seed)
 
-    if args.train_config is None:
-        args.train_config = f"{args.model_dir}/train_config.json"
+    run_id, latents_file = select_best_run(metrics_csv)
+    print(f"Selected VAE run: {run_id}")
+    checkpoint = checkpoint_of(run_id, model_dir)
+    latents = latents_file
 
-    if args.checkpoint is None or args.latents is None:
-        run_id, latents_file = select_best_run(args.metrics_csv)
-        print(f"Selected VAE run: {run_id}")
-        if args.checkpoint is None:
-            args.checkpoint = checkpoint_of(run_id, args.model_dir)
-        if args.latents is None:
-            args.latents = latents_file
-
-    for path in (args.checkpoint, args.latents, args.processed):
+    for path in (checkpoint, latents, processed):
         if not os.path.exists(path):
             raise FileNotFoundError(path)
 
     decode_latents(
-        checkpoint_path=args.checkpoint,
-        latents_path=args.latents,
-        processed_path=args.processed,
-        output_csv=args.output,
-        train_config_path=args.train_config,
-        device=args.device,
+        checkpoint_path=checkpoint,
+        latents_path=latents,
+        processed_path=processed,
+        output_csv=output,
+        train_config_path=train_config,
+        device=None,
     )
 
 
 if __name__ == "__main__":
-    main()
+    run_from_command_line(check_continuous_vae)

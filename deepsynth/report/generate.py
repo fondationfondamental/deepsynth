@@ -68,6 +68,8 @@ from sklearn.decomposition import PCA
 from scipy.optimize import linear_sum_assignment
 
 from deepsynth.report.global_scores import compute_global_scores  # noqa: E402
+from deepsynth.config import Config
+from deepsynth.experiment import Experiment, run_from_command_line
 
 
 def _is_numeric_column(series: pd.Series, coercion_threshold: float = 0.98, min_unique: int = 8) -> bool:
@@ -1148,61 +1150,66 @@ def generate_html_report(
     return output_path
 
 
-def main() -> None:
-    """Command line: real processed dataset + synthetic table -> HTML report."""
-    import argparse
+def write_report(cfg: Config, experiment: Experiment) -> None:
+    """Write the HTML report: distributions, correlations and global scores, real vs synthetic.
 
-    p = argparse.ArgumentParser(description="HTML report: distributions and correlations, real vs synthetic.")
-    p.add_argument("--real", required=True, help="processed dataset of the run (row 0 = column types)")
-    p.add_argument("--synthetic", required=True, help="synthetic table (plain CSV, same column names)")
-    p.add_argument("--output", required=True, help="HTML file to write")
-    p.add_argument("--patient_id_name", required=True,
-                   help="patient-id column of the real dataset (the synthetic table has none)")
-    p.add_argument("--corr_threshold", type=float, required=True,
-                   help="pairs whose correlation differs by at least this (see --threshold_mode) get a scatter plot")
-    p.add_argument("--threshold_mode", choices=["above", "below"], required=True)
-    p.add_argument("--corr_method", choices=["pearson", "spearman", "kendall"], required=True)
-    p.add_argument("--max_pairs", type=int, required=True, help="most pair plots drawn")
-    p.add_argument("--accuracy_bins", type=int, required=True, help="quantile bins of a numeric variable (accuracy)")
-    p.add_argument("--accuracy_max_pairs", type=int, required=True, help="most pairs of variables used (accuracy)")
-    p.add_argument("--accuracy_max_triples", type=int, required=True, help="triples of variables sampled (accuracy)")
-    p.add_argument("--discriminator_folds", type=int, required=True, help="cross-validation folds of the discriminator")
-    p.add_argument("--match_decimals", type=int, required=True, help="decimals kept when rows are compared for identity")
-    p.add_argument("--seed", type=int, required=True, help="random seed of the scores (samples, half splits, folds)")
-    args = p.parse_args()
+    Args:
+        cfg (Config): The run config (report, input.patient_id_name).
+        experiment (Experiment): The experiment folder (reads the processed and the synthetic data,
+            writes diffusion/report.html).
 
-    real = pd.read_csv(args.real, low_memory=False)
+    Raises:
+        ValueError: If the real dataset has no patient-id column or unknown column types, or the
+            synthetic table misses columns of the real dataset.
+    """
+    real = experiment.dataset_csv
+    synthetic = experiment.synthetic_csv
+    output = experiment.report_html
+    patient_id_name = cfg.input.patient_id_name
+    r = cfg.report
+    corr_threshold = r.corr_threshold
+    threshold_mode = r.threshold_mode
+    corr_method = r.corr_method
+    max_pairs = r.max_pairs
+    accuracy_bins = r.accuracy_bins
+    accuracy_max_pairs = r.accuracy_max_pairs
+    accuracy_max_triples = r.accuracy_max_triples
+    discriminator_folds = r.discriminator_folds
+    match_decimals = r.match_decimals
+    seed = r.seed
+
+    real = pd.read_csv(real, low_memory=False)
     type_row = real.iloc[0]                       # row 0 of the processed dataset: the type of each column
     real = real.iloc[1:].astype(np.float64)       # every column must be numeric
-    syn = pd.read_csv(args.synthetic, low_memory=False)
+    syn = pd.read_csv(synthetic, low_memory=False)
 
-    if args.patient_id_name not in real.columns:
-        raise ValueError(f"{args.real}: no column named '{args.patient_id_name}' (--patient_id_name)")
-    column_types = {c: str(type_row[c]) for c in real.columns if c != args.patient_id_name}
+    if patient_id_name not in real.columns:
+        raise ValueError(f"{real}: no column named '{patient_id_name}' (patient_id_name)")
+    column_types = {c: str(type_row[c]) for c in real.columns if c != patient_id_name}
     bad = {c: t for c, t in column_types.items() if t not in ("continue", "ord", "cat")}
     if bad:
-        raise ValueError(f"{args.real}: unknown column types in row 0: {dict(list(bad.items())[:5])}")
-    missing = [c for c in real.columns if c != args.patient_id_name and c not in syn.columns]
+        raise ValueError(f"{real}: unknown column types in row 0: {dict(list(bad.items())[:5])}")
+    missing = [c for c in real.columns if c != patient_id_name and c not in syn.columns]
     if missing:
-        raise ValueError(f"{args.synthetic} is missing columns of the real dataset: {missing}")
+        raise ValueError(f"{synthetic} is missing columns of the real dataset: {missing}")
 
     generate_html_report(
         df_real=real,
         df_synth=syn,
-        exclude=[args.patient_id_name],
-        corr_threshold=args.corr_threshold,
-        threshold_mode=args.threshold_mode,
-        corr_method=args.corr_method,
-        max_pairs_plotted=args.max_pairs,
-        output_path=args.output,
+        exclude=[patient_id_name],
+        corr_threshold=corr_threshold,
+        threshold_mode=threshold_mode,
+        corr_method=corr_method,
+        max_pairs_plotted=max_pairs,
+        output_path=output,
         column_types=column_types,
         score_settings={
-            "n_bins": args.accuracy_bins, "max_pairs": args.accuracy_max_pairs,
-            "max_triples": args.accuracy_max_triples, "folds": args.discriminator_folds,
-            "decimals": args.match_decimals, "seed": args.seed,
+            "n_bins": accuracy_bins, "max_pairs": accuracy_max_pairs,
+            "max_triples": accuracy_max_triples, "folds": discriminator_folds,
+            "decimals": match_decimals, "seed": seed,
         },
     )
 
 
 if __name__ == "__main__":
-    main()
+    run_from_command_line(write_report)

@@ -16,16 +16,16 @@ Architecture per modality:
     out_proj  →  delta (B, d)   [initialised to zero → identity at start]
     output = z + delta
 
-Key design parameters (all given explicitly, from the run config via train_fusion.py):
+Key design parameters (all given explicitly, from the run config via fusion/train.py):
     d_tok    : token dimension (config fusion.token_dim), kept small to avoid
                overparameterising in_proj when d_latent is small.
     n_tok_*  : number of tokens per modality = min(n_features, fusion.max_tokens),
-               computed by train_fusion.py and saved in the checkpoint.
+               computed by fusion/train.py and saved in the checkpoint.
     hidden_dim: FFN width, independent of d_tok.
 
 Module structure:
     1. decode_cat_features / decode_cont_features – the decoded feature values the fusion is
-                        trained against (shared by train_fusion.py and LatentFusion.compute_loss)
+                        trained against (shared by fusion/train.py and LatentFusion.compute_loss)
     2. LatentFusion   – bidirectional cross-attention fusion module
     3. CrossAttentionFusion – alias for backward compatibility
 """
@@ -39,7 +39,7 @@ def decode_cat_features(cat_model, z):
     """Decode cat/ord latents into one soft number per categorical and ordinal column.
 
     The cat/ord VAE returns a tuple from decode_from_latent(); it is unpacked by name here,
-    in the one place both train_fusion.py (C_real) and LatentFusion.compute_loss (the batch
+    in the one place both fusion/train.py (C_real) and LatentFusion.compute_loss (the batch
     correlations) use, so they can never read different outputs:
         (numeric [empty], categorical logits, ordinal logits, numeric mask [empty], ...)
 
@@ -104,7 +104,7 @@ class LatentFusion(nn.Module):
         n_tok_cont (int)       : Number of tokens of the continuous side.
 
     Every argument is required: nothing is guessed, so a network rebuilt from a checkpoint
-    (encode_joint_latents.py) has exactly the sizes it was trained with.
+    (fusion/encode.py) has exactly the sizes it was trained with.
     """
 
     def __init__(

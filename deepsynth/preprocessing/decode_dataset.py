@@ -25,7 +25,6 @@ Usage:
         --output path/to/synthetic_decoded.csv
 """
 
-import argparse
 import json
 import pickle
 
@@ -93,20 +92,22 @@ def inverse_quantile(values, qt):
     return out
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Decode an encoded CSV (made by build_dataset.py) back to readable values")
-    parser.add_argument("--input", required=True)
-    parser.add_argument("--output", required=True)
-    parser.add_argument("--metadata", required=True, help="Metadata JSON written by build_dataset.py")
-    parser.add_argument("--quantile-transformers", required=True, help="Quantile transformers pickle written by build_dataset.py")
-    args = parser.parse_args()
+def decode_dataset(*, input_csv: str, output_csv: str, metadata_json: str, quantile_transformers_pkl: str) -> None:
+    """Turn an encoded table back into the original units and labels.
 
-    with open(args.metadata) as f:
+    Args:
+        input_csv (str): Encoded CSV (same column layout as the processed dataset).
+        output_csv (str): Decoded CSV to write.
+        metadata_json (str): Metadata JSON written by build_dataset (types and code -> label legends).
+        quantile_transformers_pkl (str): Quantile transformers pickle written by build_dataset.
+    """
+
+    with open(metadata_json) as f:
         meta = json.load(f)
-    with open(args.quantile_transformers, "rb") as f:
+    with open(quantile_transformers_pkl, "rb") as f:
         quantile_transformers = pickle.load(f)
 
-    df = load_encoded(args.input, meta)
+    df = load_encoded(input_csv, meta)
 
     continuous_cols = meta["continuous_cols"]
     cat_cols = meta["cat_cols"]
@@ -143,9 +144,5 @@ def main():
         {name: pd.Series(values, index=df.index) for name, values in columns.items()},
         axis=1,
     )
-    decoded.to_csv(args.output, index=False)
-    print(f"Decoded {len(decoded)} rows -> {args.output}")
-
-
-if __name__ == "__main__":
-    main()
+    decoded.to_csv(output_csv, index=False)
+    print(f"Decoded {len(decoded)} rows -> {output_csv}")

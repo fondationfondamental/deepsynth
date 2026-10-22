@@ -34,9 +34,9 @@ This repo backs a paper. Reviewers and other researchers will clone it, read it 
    - "Go to definition" works.
 2. **Every step runs in a fresh spawned process.** `--in-process` is a debug flag only.
    - The reasons are written in `docs/ARCHITECTURE.md` and in the docstring of `deepsynth/utils/process.py`.
-3. **A flat `deepsynth/` package at the repo root, plus a minimal `pyproject.toml`.**
-   - It works from the repo root with no install.
-   - `pip install -e .` makes it work from anywhere.
+3. **A flat `deepsynth/` package at the repo root, with no package install.**
+   - Everything runs from the repo root: `python run_pipeline.py`, `python -m deepsynth.<pkg>.<module>`, `pytest`.
+   - There is no `pyproject.toml` and no `pip install -e .`. The environment comes only from `install.py`.
 4. **Delete legacy and dead code.** Git history keeps it. Figures and diagnostics are kept and fixed.
 5. **Docs go in `docs/`:** `docs/ARCHITECTURE.md` (permanent) and `docs/REFACTOR_PLAN.md` (this plan).
 6. **Way of working, from CLAUDE.md.** Before each phase I explain the exact changes and wait for approval.
@@ -64,7 +64,11 @@ This repo backs a paper. Reviewers and other researchers will clone it, read it 
 - **`run()` parameters have exactly the names of today's argparse `dest`s.** That keeps the equivalence test mechanical.
   - Paths stay `str`, as argparse gave them: the scientific code uses `+`, `json.dump` and f-strings on them.
 - **Unchanged:** experiment folder layout, step and log names, and the YAML schema.
-- **`requirements.lock` is not touched.** pytest goes into `requirements-dev.txt`.
+- **The environment changes only through `install.py`;** nothing is ever installed by hand.
+  - `requirements.lock` as of Phase 0 (with `pytest` added to `requirements.txt`) is the environment of the reference run.
+  - It stays as it is until the refactor is finished.
+- **From the old code we capture only data, never code.** Every test and tool is written once, at its final location,
+  against the final package. The only exception, the comparison tool, imports nothing from the repo.
 
 ## Target architecture
 
@@ -72,11 +76,11 @@ This repo backs a paper. Reviewers and other researchers will clone it, read it 
 deepsynth/                         (repo root)
 ├── run_pipeline.py                entry point (3 lines)
 ├── run.config.example.yaml
-├── install.py                     + `pip install -e . --no-deps`; no more "export PYTHONPATH=."
-├── pyproject.toml                 name, version, requires-python ==3.10.*, packages = deepsynth*
-├── requirements.txt / .lock       unchanged            requirements-dev.txt (pytest)
+├── install.py                     the only way to set up the environment; no more "export PYTHONPATH=."
+├── requirements.txt / .lock       direct dependencies (incl. pytest) / every package pinned
+├── pytest.ini                     testpaths = tests, pythonpath = .
 ├── docs/                          ARCHITECTURE.md · REFACTOR_PLAN.md · modules/*.md
-├── tests/                         pytest (config, equivalence, import rules, compare tool)
+├── tests/                         pytest suite · fixtures/ · golden/ · reproducibility/compare_experiments.py
 └── deepsynth/
     ├── pipeline/      cli.py · method.py · execution.py · paths.py · config.py · preflight.py · console.py
     ├── preprocessing/ build_dataset.py · decode_dataset.py · add_type_row.py
@@ -626,19 +630,32 @@ def test_same_arguments_as_the_old_pipeline(call: Call) -> None:
 
 ## Phases
 
-### Phase 0: Docs and safety net (no code moves)
-1. Write `docs/REFACTOR_PLAN.md` (this plan) and `docs/ARCHITECTURE.md`.
-   The architecture doc holds the target architecture, the reasons for fresh processes and the known quirks.
-2. Add `tests/fixtures/pipeline.config.yaml`: a fully filled config with dummy paths and no patient data.
-3. Freeze the argv of every step that today's `build_stages()` produces into `tests/golden/stage_argv.json`.
-4. Add `tests/reproducibility/compare_experiments.py`. It compares two experiment folders:
-   - `.npy`, `.csv` and `.json` files exactly;
-   - `.pt`/`.pth` files tensor by tensor;
-   - it ignores `logs/` and the `config.yaml` header, and normalises the experiment-folder name inside files.
-5. **Reference runs**, on your local data and the same machine, with a small `--set` config:
-   - Run the current code **twice** and compare. This shows whether a run repeats bit for bit.
-     If some file does not, record which one and its tolerance.
-   - Keep the run as the baseline.
+Every phase ends with the same proof: run `schizo.config.yaml` (settings unchanged), then
+
+```
+python tests/reproducibility/compare_experiments.py experiments/2026-10-22_schizo-engin experiments/<new run>
+```
+
+must report **every file the same**. Then one commit for the phase.
+
+### Phase 0: Baseline (data only) ✅ done on 2026-10-22
+- Docs: `docs/REFACTOR_PLAN.md` (this plan) and `docs/ARCHITECTURE.md`.
+- `pytest` is added to `requirements.txt`, and the environment is rebuilt with `install.py --force`.
+  `requirements.lock` is now the reference environment.
+- `tests/fixtures/pipeline.config.yaml`: a complete config with dummy paths and no patient data.
+- `tests/golden/stage_argv.json`: the command line the old `build_stages()` gives each of the 19 stages.
+  - It covers 4 variants: tables with a visit filter, tables without one, single CSV, and `num_samples: real`.
+  - It is plain data, generated once by a throwaway script (not committed); the commit it came from is recorded inside.
+- `tests/reproducibility/compare_experiments.py` and its tests, plus `pytest.ini`.
+  - Every file must be byte-identical.
+  - The tool skips `logs/`, `.DS_Store` and the `config.yaml` header, and removes the folder name inside text files.
+  - It imports nothing from the repo.
+- `.gitignore`: exceptions so that `tests/fixtures/*.yaml` and `tests/golden/*.json` are committed.
+- **Reference: `experiments/2026-10-22_schizo-engin`.** Determinism is confirmed:
+  - The second run, `2026-10-22_schizo-engin_2`, has all 159 files the same.
+  - Yesterday's run, made with the old package versions, has all its data and models the same.
+    Only its config and `report.html` differ, because the report code changed in between.
+  - The report re-run on a copy is byte-identical.
 
 ### Phase 1: Delete dead code
 Delete:
@@ -649,46 +666,53 @@ Delete:
   `preprocessing/{prepa_dataset,prepa_traitements,prepare_processed,test_normalization}.py`,
   `merge_reconstructed.py`, `eval/privacy_eval.py`.
 
-Check: dry-run passes, golden argv unchanged.
+Check:
+- the dry-run passes;
+- a throwaway script (not committed) rebuilds the 19 command lines and finds them identical to `stage_argv.json`;
+- no pipeline run is needed, since no pipeline file is touched.
 
-### Phase 2: Package layout (moves and imports only; still subprocesses)
-- Create `deepsynth/` with empty `__init__.py` files, `pyproject.toml`, `requirements-dev.txt`, and the `install.py` step.
-- `git mv` the files following the mapping; `lib` and `tab_ddpm` go to `deepsynth/external/`.
-- Rewrite every import as absolute `deepsynth.*` and remove all `sys.path` use.
-- Temporarily, `stages.py` and the runner run `[sys.executable, "-m", module, *argv]`.
-- Check: the golden argv test, a clean import of every module, and a reference run compared with the baseline: **identical**.
+### Phase 2: Package layout (moves and imports only)
+- Create `deepsynth/` with empty `__init__.py` files.
+- `git mv` the files following the mapping; `lib` and `tab_ddpm` go to `deepsynth/external/`, with a README.
+- Rewrite every import as absolute `deepsynth.*` and remove all `sys.path` use. `decode_joint_latents.py`
+  runs its nested decoders with `sys.executable -m ...` instead of `"python" scripts/...`.
+- The old runner stays, and only switches to `[sys.executable, "-m", module, *argv]`; it is replaced in Phase 3.
+- Check:
+  - the throwaway command-line check (only the script field changes);
+  - every module imports cleanly from the repo root;
+  - a schizo run, compared with the reference: **every file the same**.
 
-### Phase 3: Stage entry points
+### Phase 3: Pure-Python pipeline
 - Wrap the module-level bodies of `build_dataset`, `vae_cat/train` and `vae_continue/train` into `run()`.
   - Keep the statement order.
   - Module globals such as `PATIENT_ID` and `DOMINANCE_THRESH` become parameters.
-- Every stage module gets `run`, `parse_args` and `main`, as in the preview.
-- Tests: `parse_args(golden argv)` works for every step, and importing any module has no side effects.
-
-### Phase 4: Pure-Python pipeline
+- Every step module gets `run`, `parse_args` and `main`, as in the preview.
 - Add `utils/process.py`, `pipeline/{method,execution,paths,cli,console}.py` and `preflight.check_calls`.
-- Delete `stages.py` and the AST-based check.
+  Delete `stages.py` and the AST-based check.
 - `fusion/decode.py` calls its decoders through `run_in_fresh_process`.
-- Tests:
-  - step equivalence, values and types;
+- First pipeline tests, all importing `deepsynth.*` only:
+  - step equivalence with `stage_argv.json`, values and types;
   - `import deepsynth.pipeline.cli` does not load torch;
+  - importing any step module has no side effects;
   - an `IsolatedSteps` smoke test on a trivial function: exit codes, log content, a failure propagates.
-- Check: a reference run compared with the baseline: **identical**.
+- Check: a schizo run, compared with the reference: **every file the same**.
 
-### Phase 5: Analysis, diagnostics and evaluation tools
+### Phase 4: Analysis, diagnostics and evaluation tools
 - Move them into `analysis/`, `diagnostics/` and `evaluation/`, fix their imports, and replace hardcoded paths with CLI arguments.
 - If a tool cannot work with the current experiment layout, I show it to you and you decide whether to delete it.
 
-### Phase 6: Documentation
+### Phase 5: Documentation and `install.py`
+- `install.py`: remove the "export PYTHONPATH=." advice.
 - `START_HERE.md`: install, run, and `python -m deepsynth.<pkg>.<module> --help`.
 - Move the per-folder `*.md` files to `docs/modules/` and fix their stale commands.
 - Update the paths in `SCIENCE_NOTES.md` and `run.config.example.yaml`. Add a `CHANGES.md` entry.
 - Finalise `ARCHITECTURE.md`.
+- **Final check:** a schizo run, compared with the reference: **every file the same**.
 
 ## Verification
-- `pytest`: config, golden argv, step equivalence (with types), import rules
-  (no torch in `deepsynth.pipeline.cli`; a grep test that finds no `sys.path`/`PYTHONPATH`), process isolation, and the compare tool.
+- `pytest`: the compare tool, step equivalence (with types), import rules
+  (no torch in `deepsynth.pipeline.cli`; a grep test that finds no `sys.path`/`PYTHONPATH`), and process isolation.
 - `python run_pipeline.py --config <cfg> --dry-run --commands`: 19 steps, all checks OK, no path fallbacks.
-- `python -c "import deepsynth.evaluation.fidelity"` from the repo root without install, and from elsewhere after `pip install -e .`.
-- **End-to-end** after Phases 2 and 4: `python tests/reproducibility/compare_experiments.py experiments/<ref> experiments/<new>`
-  reports every file identical, or within the tolerance recorded in Phase 0.
+- `python -c "import deepsynth.evaluation.fidelity"` works from the repo root.
+- **End-to-end** after Phases 2, 3 and 5: `compare_experiments.py` reports every file the same as
+  `experiments/2026-10-22_schizo-engin`.

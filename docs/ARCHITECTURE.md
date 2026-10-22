@@ -48,10 +48,9 @@ plain Python calls, in `deepsynth/pipeline/method.py`.
 deepsynth/                         (repository root)
 ├── run_pipeline.py                the entry point: python run_pipeline.py --config my_run.config.yaml
 ├── run.config.example.yaml        every setting of a run (copy it, fill it in)
-├── install.py                     one-command setup (.venv, pinned packages, editable install)
-├── pyproject.toml                 makes `deepsynth` an installable package
+├── install.py                     one-command setup: .venv with the pinned packages (the only way to install)
 ├── requirements.txt / .lock       direct dependencies / every package pinned (what is installed)
-├── requirements-dev.txt           test tools (pytest), kept out of the lock file
+├── pytest.ini                     test settings (tests/ folder, repository root on the import path)
 ├── docs/                          this file, the refactor plan, one page per module (docs/modules/)
 ├── tests/                         pytest suite and the reproducibility comparison tool
 └── deepsynth/                     the code, one sub-package per part of the method
@@ -114,8 +113,8 @@ The `diffusion/` package:
   ```
   - Never use `sys.path.insert` or `PYTHONPATH`, and never import a file by its bare name (`from vae_tabular import ...`).
   - The two VAEs both have a `model.py`. With full module names they can never be confused.
-- **Imports work from the repository root without any setup.** Python puts the current folder on the path.
-  - After `pip install -e .` (done by `install.py`) they work from anywhere.
+- **Everything runs from the repository root, without any setup.** Python puts the current folder on the path.
+  - The project itself is never installed as a package: `install.py` only installs the pinned dependencies.
 - **Every `__init__.py` is empty.**
   - Importing `deepsynth.vae_cat` loads nothing else.
   - Each step then loads only the code it uses (see §5).
@@ -357,11 +356,15 @@ would change the results, so they stay exactly as they are:
 ## 11. Tests
 
 ```
-pip install -r requirements-dev.txt
 pytest
 ```
 
+`pytest` is part of the pinned environment that `install.py` builds.
+
 - **No patient data is needed.** The tests use `tests/fixtures/pipeline.config.yaml`, which has dummy paths.
-- **What they cover:** config validation, the arguments of every step (against a frozen copy of the
-  original command lines), the import rules, and the process isolation.
-- **Reference runs** (§9) are run by hand, because they need real data and take hours.
+- **What they cover:**
+  - the comparison tool;
+  - the arguments of every step, against a frozen copy of the original command lines in `tests/golden/`;
+  - the import rules;
+  - the process isolation.
+- **Reference runs** (§9) are run by hand, because they need real data and take time.

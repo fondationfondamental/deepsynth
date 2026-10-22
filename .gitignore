@@ -37,6 +37,10 @@ _data/
 *.ipynb
 !agg_results.ipynb
 
+# Test data is committed: a fake config and frozen command lines, no patient data
+!tests/fixtures/*.yaml
+!tests/golden/*.json
+
 # Old scratch folders
 configs/
 exps/

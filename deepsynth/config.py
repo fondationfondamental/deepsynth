@@ -538,6 +538,13 @@ def _validate(v: _Validator) -> None:
     v.integer("report.match_decimals", minimum=0)
     v.integer("report.seed", minimum=0)
 
+    # ---- privacy (exact matches, DCR/NNDR against a held-out baseline, membership-inference attack)
+    v.number("privacy.holdout_frac", minimum=0, maximum=0.99, min_open=True)
+    v.integer("privacy.n_shadow_splits", minimum=1)
+    v.integer("privacy.k_density", minimum=2)
+    v.integer("privacy.decimals", minimum=0)
+    v.integer("privacy.seed", minimum=0)
+
 
 def _leaves(node: dict, prefix: str = "") -> set[str]:
     """Dotted paths of all the values of a nested dict (an empty section counts as a value).

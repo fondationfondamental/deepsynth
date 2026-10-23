@@ -15,17 +15,14 @@ evaluation:
   covariance of a shared numeric encoding of the data, since there is no
   Inception network for tabular data).
 
-Expects two CSVs with the same columns:
-  --real       MissDiff-style CSV (row 0 = column types, sep=";"), e.g.
-               <run folder>/processed/dataset.csv
-  --synthetic  plain CSV with the same column names (sep=";"), e.g. the
-               output of generate_synthetic_tabpfn.py
+The pipeline step evaluate_fidelity compares the processed dataset (row 0 = column types) with the
+synthetic table of the experiment. It prints every score (they are in its log) and saves the scores
+of the fidelity table in diffusion/fidelity_scores.json, which the HTML report shows. Alone:
 
-Example:
-    python -m deepsynth.evaluation.fidelity --real <run folder>/processed/dataset.csv \
-        --synthetic <run folder>/diffusion/synthetic_data_full.csv
+    python -m deepsynth.evaluation.fidelity --config <run config> --experiment experiments/<folder>
 """
 
+import json
 import os
 
 import matplotlib
@@ -364,7 +361,8 @@ def evaluate_fidelity(cfg: Config, experiment: Experiment) -> None:
     """Compare the synthetic data with the real data: marginal, structural and global fidelity.
 
     The scores are printed (they are in the step's log); the correlation matrices (real, synthetic,
-    difference) and their heatmaps are saved in diffusion/.
+    difference) and their heatmaps are saved in diffusion/, and the scores of the fidelity table
+    in diffusion/fidelity_scores.json (see fidelity_table).
 
     Args:
         cfg (Config): The run config (not used: every input is a file of the experiment).
@@ -373,6 +371,7 @@ def evaluate_fidelity(cfg: Config, experiment: Experiment) -> None:
     real = experiment.dataset_csv
     synthetic = experiment.synthetic_csv
     out_dir = experiment.diffusion_dir
+    scores_json = experiment.fidelity_scores
 
     real, continuous_cols, ordinal_cols, nominal_cols = load_typed_real(real)
     categorical_cols = ordinal_cols + nominal_cols
@@ -397,6 +396,41 @@ def evaluate_fidelity(cfg: Config, experiment: Experiment) -> None:
     global_summary = global_fidelity(real, synth, continuous_cols, categorical_cols)
     for k, v in global_summary.items():
         print(f"{k}: {v}")
+
+    scores = fidelity_table(len(real), len(synth), marginal_summary, structural_summary, global_summary)
+    with open(scores_json, "w", encoding="utf-8") as f:
+        json.dump(scores, f, indent=2)
+    print(f"\nScores of the fidelity table saved to {scores_json}")
+
+
+def fidelity_table(n_real: int, n_synthetic: int, marginal_summary: pd.DataFrame,
+                   structural_summary: dict[str, float], global_summary: dict[str, float]) -> dict[str, float | int | None]:
+    """The scores of the fidelity table (shown by the report), from the three summaries of evaluate_fidelity.
+
+    Args:
+        n_real (int): Number of real rows.
+        n_synthetic (int): Number of synthetic rows.
+        marginal_summary (pd.DataFrame): Mean distance per column type (index "categorical", "continuous").
+        structural_summary (dict[str, float]): frobenius_norm and frobenius_norm_normalized.
+        global_summary (dict[str, float]): mmd2_rbf, frechet_distance and fid_n_components.
+
+    Returns:
+        dict[str, float | int | None]: The scores, unrounded (None for a column type the data does not have).
+    """
+    def mean_of(kind: str) -> float | None:
+        return float(marginal_summary.loc[kind, "mean"]) if kind in marginal_summary.index else None
+
+    return {
+        "real_rows": int(n_real),
+        "synthetic_rows": int(n_synthetic),
+        "categorical_jsd": mean_of("categorical"),        # mean over the categorical and ordinal columns
+        "continuous_wasserstein": mean_of("continuous"),   # mean over the continuous columns
+        "correlation_frobenius": float(structural_summary["frobenius_norm"]),
+        "correlation_frobenius_normalized": float(structural_summary["frobenius_norm_normalized"]),
+        "mmd2_rbf": float(global_summary["mmd2_rbf"]),
+        "frechet_distance": float(global_summary["frechet_distance"]),
+        "fid_n_components": int(global_summary["fid_n_components"]),
+    }
 
 
 if __name__ == "__main__":

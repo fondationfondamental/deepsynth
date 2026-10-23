@@ -24,16 +24,15 @@ data privacy evaluation:
   Attack AUC of 0.5 / advantage of 0 means no privacy leakage detected
   beyond chance.
 
-Expects the same CSV layout as fidelity_eval.py:
-  --real       MissDiff-style CSV (row 0 = column types, sep=";")
-  --synthetic  plain CSV with the same column names (sep=";")
+The pipeline step evaluate_privacy compares the processed dataset (row 0 = column types) with the
+synthetic table of the experiment, with the settings of the config's privacy section. It prints every
+score (they are in its log) and saves them in diffusion/privacy_scores.json, which the HTML report
+shows. Alone:
 
-Example:
-    python privacy_eval.py --real data/AllSZ_processed_test3.csv \
-        --synthetic data/AllSZ_synthetic_tabpfn.csv
+    python -m deepsynth.evaluation.privacy --config <run config> --experiment experiments/<folder>
 """
 
-import argparse
+import json
 
 import numpy as np
 import pandas as pd
@@ -43,7 +42,9 @@ from sklearn.model_selection import train_test_split
 from sklearn.neighbors import NearestNeighbors
 from sklearn.preprocessing import StandardScaler
 
+from deepsynth.config import Config
 from deepsynth.evaluation.fidelity import load_synthetic, load_typed_real
+from deepsynth.experiment import Experiment, run_from_command_line
 
 
 # ------------------------------------------------------------------ encoding --
@@ -185,23 +186,30 @@ def membership_inference_attack(train_ref_enc, holdout_enc, synth_enc, n_splits=
     }
 
 
-def main():
-    parser = argparse.ArgumentParser(description="Compute EMR, DCR/NNDR and shadow-model MIA privacy metrics")
-    parser.add_argument("--real", default="BP_processed.csv")
-    parser.add_argument("--synthetic", default="synthetic_tabpfn_typed.csv")
-    parser.add_argument("--holdout-frac", type=float, default=0.2, help="Fraction of --real held out as non-members for the DCR/NNDR baseline and MIA")
-    parser.add_argument("--n-shadow-splits", type=int, default=5, help="Number of random attack-train/test splits averaged for the MIA estimate")
-    parser.add_argument("--k-density", type=int, default=5)
-    parser.add_argument("--decimals", type=int, default=3, help="Rounding applied to continuous values before checking for exact matches")
-    parser.add_argument("--seed", type=int, default=0)
-    args = parser.parse_args()
+def evaluate_privacy(cfg: Config, experiment: Experiment) -> None:
+    """Privacy of the synthetic data: exact matches, DCR/NNDR against a held-out baseline, membership attack.
 
-    real, continuous_cols, ordinal_cols, nominal_cols = load_typed_real(args.real)
+    The scores are printed (they are in the step's log) and saved in diffusion/privacy_scores.json.
+
+    Args:
+        cfg (Config): The run config (privacy: holdout_frac, n_shadow_splits, k_density, decimals, seed).
+        experiment (Experiment): The experiment folder (reads the processed and the synthetic data).
+    """
+    real_csv = experiment.dataset_csv
+    synthetic_csv = experiment.synthetic_csv
+    scores_json = experiment.privacy_scores
+    holdout_frac = cfg.privacy.holdout_frac
+    n_shadow_splits = cfg.privacy.n_shadow_splits
+    k_density = cfg.privacy.k_density
+    decimals = cfg.privacy.decimals
+    seed = cfg.privacy.seed
+
+    real, continuous_cols, ordinal_cols, nominal_cols = load_typed_real(real_csv)
     categorical_cols = ordinal_cols + nominal_cols
-    synth = load_synthetic(args.synthetic, real.columns.tolist(), categorical_cols=categorical_cols)
+    synth = load_synthetic(synthetic_csv, real.columns.tolist(), categorical_cols=categorical_cols)
 
-    rng = np.random.RandomState(args.seed)
-    n_holdout = int(len(real) * args.holdout_frac)
+    rng = np.random.RandomState(seed)
+    n_holdout = int(len(real) * holdout_frac)
     idx = rng.permutation(len(real))
     holdout_idx, train_idx = idx[:n_holdout], idx[n_holdout:]
     train_ref = real.iloc[train_idx].reset_index(drop=True)
@@ -210,7 +218,7 @@ def main():
     print(f"Real: {len(real)} rows -> {len(train_ref)} reference / {len(holdout)} holdout | Synthetic: {len(synth)} rows")
 
     print("\n=== Exact Match Rate ===")
-    emr = exact_match_rate(train_ref, synth, continuous_cols, categorical_cols, decimals=args.decimals)
+    emr = exact_match_rate(train_ref, synth, continuous_cols, categorical_cols, decimals=decimals)
     print(f"EMR: {emr:.4%} of synthetic records exactly reproduce a reference real record")
 
     print("\n=== Distance to Closest Record / NNDR ===")
@@ -232,11 +240,29 @@ def main():
     print("\n=== Membership inference attack (single-shadow-model) ===")
     mia = membership_inference_attack(
         train_enc, holdout_enc, synth_enc,
-        n_splits=args.n_shadow_splits, k_density=args.k_density, seed=args.seed,
+        n_splits=n_shadow_splits, k_density=k_density, seed=seed,
     )
     for k, v in mia.items():
         print(f"{k}: {v:.4f}")
 
+    scores = {
+        "reference_rows": len(train_ref),
+        "holdout_rows": len(holdout),
+        "synthetic_rows": len(synth),
+        "exact_match_rate": float(emr),
+        "close_to_real_share": closer_share,       # synthetic records closer than the 5th-percentile holdout DCR
+        "dcr_synthetic_median": float(np.median(dcr_synth)),
+        "dcr_synthetic_p5": float(np.percentile(dcr_synth, 5)),
+        "dcr_holdout_median": float(np.median(dcr_holdout)),
+        "dcr_holdout_p5": float(np.percentile(dcr_holdout, 5)),
+        "nndr_synthetic_median": float(np.median(nndr_synth)),
+        "nndr_holdout_median": float(np.median(nndr_holdout)),
+        **mia,
+    }
+    with open(scores_json, "w", encoding="utf-8") as f:
+        json.dump(scores, f, indent=2)
+    print(f"\nPrivacy scores saved to {scores_json}")
+
 
 if __name__ == "__main__":
-    main()
+    run_from_command_line(evaluate_privacy)

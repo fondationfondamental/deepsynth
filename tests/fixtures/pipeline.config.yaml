@@ -232,3 +232,10 @@ report:
   discriminator_folds: 5      # cross-validation folds of the real-vs-synthetic classifier
   match_decimals: 3           # rows count as identical when equal after rounding to this many decimals
   seed: 42                    # random seed of the scores (samples of variables, half splits, folds)
+
+privacy:                      # privacy of the synthetic data (step evaluate_privacy; shown in the report)
+  holdout_frac: 0.2           # share of the real patients held out: non-members of the attack, and the DCR baseline
+  n_shadow_splits: 5          # train/test splits of the membership-inference attack, averaged
+  k_density: 5                # nearest synthetic records used for the attacker's local-density feature
+  decimals: 3                 # continuous values are rounded to this many decimals before looking for exact matches
+  seed: 0                     # random seed of the held-out split and of the attack

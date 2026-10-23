@@ -50,6 +50,7 @@ from __future__ import annotations
 import base64
 import html
 import io
+import json
 import warnings
 
 import numpy as np
@@ -823,6 +824,80 @@ def _pct(x: float) -> str:
     return f"{100 * x:.1f}%"
 
 
+def _number(x: float | int | None, fmt: str) -> str:
+    """A score as text, "n/a" when the data has no value for it (e.g. no categorical column).
+
+    Args:
+        x (float | int | None): The score.
+        fmt (str): Its format, e.g. ".3f".
+
+    Returns:
+        str: The formatted score.
+    """
+    return "n/a" if x is None else format(x, fmt)
+
+
+def _evaluation_section_html(fidelity: dict, privacy: dict) -> str:
+    """The 'Fidelity and privacy' section: the scores of the two evaluation steps, for this run.
+
+    The numbers are the ones the evaluation steps saved (diffusion/fidelity_scores.json and
+    diffusion/privacy_scores.json, see evaluate_fidelity and evaluate_privacy): they are exactly the
+    numbers of those steps' logs, only rounded here.
+
+    Args:
+        fidelity (dict): The scores of evaluate_fidelity (see deepsynth.evaluation.fidelity.fidelity_table).
+        privacy (dict): The scores of evaluate_privacy.
+
+    Returns:
+        str: The HTML of the section.
+    """
+    def row(label: str, hint: str, value: str) -> str:
+        return f"<tr><td>{label}<div class='hint'>{hint}</div></td><td class='num'>{value}</td></tr>"
+
+    fidelity_rows = "".join([
+        row("Synthetic rows", f"real rows: {fidelity['real_rows']:,}", f"{fidelity['synthetic_rows']:,}"),
+        row("Categorical JSD &darr;", "Jensen-Shannon divergence of the category shares, mean over the categorical "
+            "and ordinal variables", _number(fidelity["categorical_jsd"], ".3f")),
+        row("Continuous Wasserstein &darr;", "Wasserstein distance, mean over the continuous variables",
+            _number(fidelity["continuous_wasserstein"], ".3f")),
+        row("Correlation Frobenius (norm.) &darr;", "Frobenius norm of the difference of the association matrices, "
+            "divided by the square root of their number of cells", _number(fidelity["correlation_frobenius_normalized"], ".3f")),
+        row("MMD<sup>2</sup> (RBF) &darr;", "maximum mean discrepancy, unbiased, RBF kernel",
+            _number(fidelity["mmd2_rbf"], ".4f")),
+        row("Fréchet distance &darr;", f"on a PCA ({fidelity['fid_n_components']} components) of the encoded rows",
+            _number(fidelity["frechet_distance"], ".3f")),
+    ])
+    privacy_rows = "".join([
+        row("Exact-match rate (%) &darr;", "synthetic records equal to a reference record",
+            _number(100 * privacy["exact_match_rate"], ".2f")),
+        row("Records unusually close to real (%) &darr;", "synthetic records closer to the reference set than the "
+            "5th-percentile held-out distance", _number(100 * privacy["close_to_real_share"], ".3f")),
+        row("DCR synthetic&rarr;ref (median)", "distance to the closest reference record",
+            _number(privacy["dcr_synthetic_median"], ".2f")),
+        row("DCR holdout&rarr;ref (median, baseline)", "the same for the held-out real records",
+            _number(privacy["dcr_holdout_median"], ".2f")),
+        row("NNDR synthetic (median)", "closest / second-closest reference distance",
+            _number(privacy["nndr_synthetic_median"], ".4f")),
+        row("MIA-AUC (&rarr; 0.5)", "membership-inference attack, mean AUC", _number(privacy["attack_auc_mean"], ".4f")),
+        row("Attacker advantage (&rarr; 0)", "2 &times; (AUC &minus; 0.5)", _number(privacy["attacker_advantage"], ".4f")),
+    ])
+    return f"""
+  <section id="evaluation">
+    <h2>Fidelity and privacy</h2>
+    <h3>Fidelity of the synthetic data (lower is better for all distributional metrics, &darr;)</h3>
+    <table class="scores"><thead><tr><th>Metric</th><th>This run</th></tr></thead><tbody>{fidelity_rows}</tbody></table>
+    <h3>Privacy of the synthetic data</h3>
+    <table class="scores"><thead><tr><th>Metric</th><th>This run</th></tr></thead><tbody>{privacy_rows}</tbody></table>
+    <p class="note">Exact-match rate and the share of records unusually close to a real record should approach 0;
+    membership-inference AUC should approach 0.5 and attacker advantage 0. The real data is split into a reference set
+    ({privacy['reference_rows']:,} records) and a held-out set ({privacy['holdout_rows']:,} records); DCR is reported
+    against the reference set for the synthetic data and for the held-out records (baseline): a synthetic DCR on par
+    with or above the baseline indicates no memorisation. Computed by the steps evaluate_fidelity and evaluate_privacy;
+    the exact values are in diffusion/fidelity_scores.json and diffusion/privacy_scores.json.</p>
+  </section>
+"""
+
+
 def _scores_section_html(scores: dict, n_bins: int) -> str:
     """The 'Global scores' section: accuracy, similarity and distances, each next to its reference."""
     full, half_s, half_r = scores["full"], scores["half_synth"], scores["half_real"]
@@ -904,6 +979,7 @@ def generate_html_report(
     min_unique_numeric: int = 8,
     score_settings: dict | None = None,
     column_types: dict | None = None,
+    evaluation_scores: dict | None = None,
 ) -> str:
     """
     Builds a self-contained HTML page (images inlined, a few lines of JavaScript for sorting and
@@ -928,6 +1004,9 @@ def generate_html_report(
     `score_settings`: dict with n_bins, max_pairs, max_triples, folds, decimals and seed (see
     deepsynth/report/global_scores.py). If given, a "Global scores" section is added (accuracy, similarity,
     distances, each next to a real-vs-real reference); if None, that section is left out.
+
+    `evaluation_scores`: dict with "fidelity" and "privacy", the scores saved by the evaluation steps. If
+    given, a "Fidelity and privacy" section shows them; if None, that section is left out.
 
     Any failure stops the function: no variable or section is skipped silently.
     Returns the output_path written.
@@ -1071,6 +1150,10 @@ def generate_html_report(
         ] + kpis
         scores_html = _scores_section_html(scores, score_settings["n_bins"])
         scores_nav = '<a href="#scores">Global scores</a>'
+    evaluation_html, evaluation_nav = "", ""
+    if evaluation_scores is not None:
+        evaluation_html = _evaluation_section_html(evaluation_scores["fidelity"], evaluation_scores["privacy"])
+        evaluation_nav = '<a href="#evaluation">Fidelity and privacy</a>'
     kpi_html = "".join(f'<div class="kpi"><div class="v">{v}</div><div class="l">{l}</div></div>' for v, l in kpis)
 
     page = f"""<!DOCTYPE html>
@@ -1086,6 +1169,7 @@ def generate_html_report(
   <div class="brand">{html.escape(title)}</div>
   <nav>
     <a href="#summary">Summary</a>
+    {evaluation_nav}
     {scores_nav}
     <a href="#variables">Variables</a>
     <a href="#distributions">Distributions</a>
@@ -1103,6 +1187,7 @@ def generate_html_report(
     <p class="sub">Does the synthetic table look like the real one? Distance 0 means identical distributions.</p>
     <div class="kpis">{kpi_html}</div>
   </section>
+{evaluation_html}
 {scores_html}
   <section id="variables">
     <h2>Variables, ranked by distance</h2>
@@ -1189,19 +1274,22 @@ def read_report_inputs(real_csv: str, synthetic_csv: str, patient_id_name: str
 
 
 def write_report(cfg: Config, experiment: Experiment) -> None:
-    """Write the HTML report: distributions, correlations and global scores, real vs synthetic.
+    """Write the HTML report: fidelity and privacy, distributions, correlations and global scores.
 
     Args:
         cfg (Config): The run config (report, input.patient_id_name).
-        experiment (Experiment): The experiment folder (reads the processed and the synthetic data,
-            writes diffusion/report.html).
+        experiment (Experiment): The experiment folder (reads the processed and the synthetic data and
+            the scores saved by evaluate_fidelity and evaluate_privacy, writes diffusion/report.html).
 
     Raises:
         ValueError: If the inputs are not as expected (see read_report_inputs).
+        FileNotFoundError: If evaluate_fidelity or evaluate_privacy has not run on this experiment.
     """
     real = experiment.dataset_csv
     synthetic = experiment.synthetic_csv
     output = experiment.report_html
+    fidelity_json = experiment.fidelity_scores
+    privacy_json = experiment.privacy_scores
     patient_id_name = cfg.input.patient_id_name
     r = cfg.report
     corr_threshold = r.corr_threshold
@@ -1215,6 +1303,10 @@ def write_report(cfg: Config, experiment: Experiment) -> None:
     match_decimals = r.match_decimals
     seed = r.seed
 
+    with open(fidelity_json, encoding="utf-8") as f:
+        fidelity = json.load(f)                   # saved by evaluate_fidelity
+    with open(privacy_json, encoding="utf-8") as f:
+        privacy = json.load(f)                    # saved by evaluate_privacy
     real, syn, column_types = read_report_inputs(real, synthetic, patient_id_name)
 
     generate_html_report(
@@ -1232,6 +1324,7 @@ def write_report(cfg: Config, experiment: Experiment) -> None:
             "max_triples": accuracy_max_triples, "folds": discriminator_folds,
             "decimals": match_decimals, "seed": seed,
         },
+        evaluation_scores={"fidelity": fidelity, "privacy": privacy},
     )
 
 

@@ -93,18 +93,19 @@ A few numbers stay in the code on purpose, because they are not experiment setti
 
 ## Pipeline stages (in order)
 
-1. `prepare_processed`: preprocessing (see below)
-2. `vae_cat_search` / `vae_cat_train` / `vae_cat_decode`: VAE for categorical + ordinal variables (hyperparameter search, several training runs, reconstruction check)
-3. `vae_continue_search` / `_train` / `_decode`: same for continuous variables
-4. `copy_latents`: extract the latents of both VAEs
-5. `train_fusion`: train the cross-attention layer that merges the two latent spaces
-6. `encode_nocross` / `reconstruct_nocross`: baseline without cross-attention
-7. `encode_joint_latents` / `reconstruct_joint_latents`: joint latents with fusion, and reconstruction check
-8. `prepare_conditions`: conditioning variables for the diffusion model
-9. `diffusion_search` / `diffusion_run`: hyperparameter search, then train and sample the diffusion model
-10. `decode_joint_latents`: decode synthetic latents into the final CSV
-11. `evaluate_synthetic`: fidelity evaluation of the synthetic data (metrics, correlation heatmaps)
-12. `report_synthetic`: `diffusion/report.html`, a self-contained HTML report with global scores (accuracy of the binned distributions of single variables, pairs and triples; similarity: discriminator AUC, MMD, Fréchet distance; distances: identical rows, closest-record distance, nearest-neighbour ratio; each next to a real-vs-real reference), the distribution of every variable (real vs synthetic) and the correlation matrices, with a scatter plot (real vs synthetic) for each pair whose correlation is not preserved (`report` block of the config). It reads the processed dataset and `synthetic_data_full.csv`, so it can also be run alone on an existing run folder: `python scripts/analysis/generate_report.py --help`.
+The 20 steps of `run_pipeline.py`, in 6 blocks:
+
+1. `build_dataset`: preprocessing (see below)
+2. `search_categorical_vae` / `train_categorical_vae` / `check_categorical_vae`: VAE for categorical + ordinal variables (hyperparameter search, several training runs, reconstruction check)
+3. `search_continuous_vae` / `train_continuous_vae` / `check_continuous_vae`: the same for continuous variables
+4. `copy_latents`, `train_fusion`, `encode_baseline` / `check_baseline`, `encode_with_fusion` / `check_fusion`: the cross-attention fusion of the two latent spaces, and a baseline without fusion, each with a reconstruction check
+5. `prepare_conditions`, `search_diffusion`, `run_diffusion`, `decode_synthetic`: conditioning variables, hyperparameter search, training and sampling of the diffusion model, then the synthetic table
+6. Evaluation and report:
+   - `evaluate_fidelity`: marginal (JSD, Wasserstein), structural (correlation Frobenius norm) and global (MMD, Fréchet distance) fidelity; scores saved in `diffusion/fidelity_scores.json`
+   - `evaluate_privacy`: exact matches, distance to the closest record and NNDR against a held-out real baseline, membership-inference attack (`privacy` block of the config); scores saved in `diffusion/privacy_scores.json`
+   - `write_report`: `diffusion/report.html`, a self-contained HTML report. It shows the fidelity and privacy scores of the two steps above, its own global scores (accuracy of the binned distributions of single variables, pairs and triples; discriminator AUC; identical rows and distances, each next to a real-vs-real reference), the distribution of every variable (real vs synthetic) and the correlation matrices, with a scatter plot for each pair whose correlation is not preserved (`report` block of the config).
+
+Any step can run alone on an existing experiment folder, e.g. `python -m deepsynth.report.generate --config my_run.config.yaml --experiment experiments/<folder>`.
 
 How the models work (details in the `.md` next to each script folder):
 

@@ -241,3 +241,33 @@ reads 2.7 % of the cells of the processed schizo dataset 1–2 rounding steps of
 4.4e-16; e.g. `0.9300361275672913` is read as `0.9300361275672911`). `astype(np.float64)` reads them exactly. The effect
 on the scores is negligible. **Decide:** keep `pd.to_numeric` (results identical to the earlier runs), or read exactly in
 both places (the evaluation step's outputs then change in their last digits).
+
+### 19. The exact-match rate cannot count a patient who has an empty cell
+**What the code does.** `exact_match_rate` (`deepsynth/evaluation/privacy.py`) counts the synthetic patients whose values
+are all equal to those of a real patient. An empty cell is never counted as equal to another empty cell, so a patient
+with at least one empty cell is never counted, even when every filled value and every empty cell is the same. Example:
+three real patients, two of them with an empty "sleep" answer; synthetic data = an exact copy of the three; the rate is
+33 % instead of 100 %. Every real schizo patient has at least one empty cell, so the rate is 0 % for any synthetic data.
+The reported 0.00 % (Table 6) therefore does not show that no patient was copied.
+
+**Why it matters.** It is the metric that should detect copied patients. Open question: should two patients with the
+same filled values and the same empty cells count as a copy (empty cells are frequent, so the same missingness pattern
+can also occur by chance)?
+
+**Decide:** keep the metric as it is (as in the paper), or count empty cells as equal (the report's "identical rows"
+already does), or report both.
+
+### 20. The report has two distance-to-closest-record baselines
+**What the code does.** The report shows two sets of distance scores:
+- "Fidelity and privacy" (step `evaluate_privacy`): the real data is split into a reference set (80 %) and a held-out
+  set (20 %, `privacy.holdout_frac`). DCR and NNDR of the synthetic records are measured against the reference set, and
+  the baseline is the held-out real records against the same reference set;
+- "Global scores", distances (`deepsynth/report/global_scores.py`): DCR and NNDR of the synthetic records against all
+  real records, and the baseline is each real record against the nearest *other* real record.
+
+Both use the same numeric encoding, but not the same reference set or baseline, so their values differ (schizo: DCR
+synthetic median 7.92 against the reference set, and a different value against all real records).
+
+**Why it matters.** Two DCR numbers with different meanings in the same report can confuse a reader.
+
+**Decide:** keep both (with their definitions in the report), or keep only the held-out baseline (the one in the paper).

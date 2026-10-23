@@ -31,6 +31,8 @@ import torch.nn.functional as F
 from torch.utils.data import Dataset, DataLoader, random_split
 from torch.distributions import Normal, MultivariateNormal
 
+from deepsynth.utils import output
+
 # ---------------------------------------------------------------------------
 # 1. Transformer encoder
 # ---------------------------------------------------------------------------
@@ -843,7 +845,8 @@ def train_vae(
     val_loss_history = []
     beta_history = []
 
-    for epoch in range(epochs):
+    bar = output.progress_bar(range(epochs))                           # progress bar: terminal only
+    for epoch in bar:
         # Training pass
         model.train()
         train_loss = 0.0
@@ -1037,8 +1040,10 @@ def train_vae(
         ssim_str = f" | ssim={ssim_val.item():.4f}" if corr_ssim_weight > 0.0 else ""
         print(
             f"Epoch {epoch+1}/{epochs} | beta={beta:.5f} | KLD={epoch_kld:.4f} | train={train_loss:.4f} | val={val_loss:.4f} | rec_num={epoch_rec_num:.4f} | rec_cat={epoch_rec_cat:.4f} | rec_ord={epoch_rec_ord:.4f} | latent_var={latent_variance:.4f} | latent_indep={latent_independence:.4f}"
-            + ssim_str
+            + ssim_str,
+            file=output.log,                                            # the epoch line: log only
         )
+        bar.set_postfix_str(f"beta={beta:.4f} KLD={epoch_kld:.3f} train={train_loss:.3f} val={val_loss:.3f}")
 
         # Early stopping and checkpointing
         if val_loss < best_val_loss:
@@ -1052,8 +1057,10 @@ def train_vae(
         else:
             wait += 1
             if wait >= patience:
+                bar.close()
                 print("Early stopping triggered")
                 break
+    bar.close()
 
     # Save loss history to file for plotting
     history = {

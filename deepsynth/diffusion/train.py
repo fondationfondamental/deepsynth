@@ -19,6 +19,7 @@ from deepsynth.diffusion.utils import get_model, make_dataset, update_ema
 import deepsynth.external.tab_ddpm_lib as lib
 import json
 import pandas as pd
+from deepsynth.utils import output
 
 
 class Trainer:
@@ -146,6 +147,7 @@ class Trainer:
         curr_corr_loss = 0.0
 
         curr_count = 0
+        bar = output.progress_bar(total=self.steps)                           # progress bar: terminal only
         while step < self.steps:
             x, y = next(self.train_iter)
             # For multi-conditional training, y is already a tensor of shape (B, n_cond)
@@ -168,8 +170,10 @@ class Trainer:
                 closs = np.around(curr_corr_loss / curr_count, 4)
                 if (step + 1) % self.print_every == 0:
                     print(
-                        f"Step {(step + 1)}/{self.steps} MLoss: {mloss} GLoss: {gloss} CLoss: {closs} Sum: {mloss + gloss + self.correlation_weight * closs}"
+                        f"Step {(step + 1)}/{self.steps} MLoss: {mloss} GLoss: {gloss} CLoss: {closs} Sum: {mloss + gloss + self.correlation_weight * closs}",
+                        file=output.log,                                # the step line: log only
                     )
+                bar.set_postfix_str(f"GLoss={gloss} CLoss={closs}")
                 self.loss_history.loc[len(self.loss_history)] = [
                     step + 1,
                     mloss,
@@ -188,6 +192,8 @@ class Trainer:
             )
 
             step += 1
+            bar.update(1)
+        bar.close()
 
 
 def _prepare_latent_dataset_dir(

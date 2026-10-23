@@ -162,7 +162,12 @@ method. Each block says which config section it reads and which folder it writes
      `ERROR` line for the config and for the input. On an `ERROR` it stops (exit code 2) before creating anything;
   3. with `--dry-run`, list the 19 steps and stop;
   4. otherwise, create the experiment folder, save the config used, and run each step.
-- **Output:** each step's output goes to `logs/<step>.log` (`tail -f` to follow it); the console shows one line per step.
+- **Output** (`deepsynth/utils/output.py`): everything a step prints goes to the terminal and to `logs/<step>.log`,
+  with two exceptions:
+  - the trainings show a progress bar on the terminal only (`output.progress_bar(...)`, a tqdm bar 2 characters
+    narrower than the terminal, so that it never spills onto a new line);
+  - their epoch-by-epoch lines go to the log only (`print(..., file=output.log)`).
+  So the terminal stays short and the log keeps everything.
 
 ```
 python run_pipeline.py --config my_run.config.yaml [--set key=value] [--dry-run]

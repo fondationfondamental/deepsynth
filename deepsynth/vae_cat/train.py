@@ -25,15 +25,13 @@ Output files (in output_dir, and results_csv):
 """
 import json
 import os
-import sys
 import numpy as np
 import pandas as pd
 import torch
-import re
-from io import StringIO
 
 from deepsynth.vae_cat.model import encode_dataset_and_save, train_vae
 from deepsynth.vae_cat.search import evaluate_model
+from deepsynth.utils.vae_runs import recorded_beta
 from deepsynth.config import Config, as_dict
 from deepsynth.experiment import Experiment, run_from_command_line
 
@@ -213,77 +211,39 @@ def train_categorical_vae(cfg: Config, experiment: Experiment) -> None:
         seed = training["first_seed"] + run_idx
         set_seed(seed)
 
-        class OutputCapture:
-            """Tee stdout to both the terminal and an in-memory buffer.
-
-            This allows us to let training progress messages appear while also
-            being able to extract the final beta value from training log lines.
-            """
-
-            def __init__(self):
-                self.original_stdout = sys.stdout
-                self.captured_output = StringIO()
-
-            def write(self, text):
-                self.original_stdout.write(text)
-                self.original_stdout.flush()
-                self.captured_output.write(text)
-
-            def flush(self):
-                self.original_stdout.flush()
-                self.captured_output.flush()
-
-        output_capture = OutputCapture()
-        sys.stdout = output_capture
-
-        try:
-            # Train the VAE for this run; the model is returned for evaluation
-            model = train_vae(
-                X_cat=X_cat,
-                X_ord=X_ord,
-                cat_cardinalities=cat_cardinalities,
-                ord_cardinalities=ord_cardinalities,
-                cond_cat_indices=cond_cat_indices,
-                cond_cardinalities_aux=cond_cardinalities_aux,
-                aux_weight=aux_weight,
-                out_prefix=f"{output_dir}/vae_run{run_idx + 1}",
-                batch_size=best_cfg["batch_size"],
-                epochs=best_cfg["epochs"],
-                z_dim=best_cfg["z_dim"],
-                val_ratio=training["val_ratio"],
-                patience=training["patience"],
-                beta_init=training["beta_init"],
-                beta_min=training["beta_min"],
-                beta_max=best_cfg["beta_max"],
-                target_kld=best_cfg["target_kld"],
-                Kp=best_cfg["Kp"],
-                Ki=best_cfg["Ki"],
-                hidden_dim=best_cfg["hidden_dim"],
-                emb_dim=best_cfg["emb_dim"],
-                corr_ssim_weight=best_cfg["corr_ssim_weight"],
-                learning_rate=training["learning_rate"],
-                weight_decay=training["weight_decay"],
-                grad_clip=training["grad_clip"],
-                mask_weight=training["mask_weight"],
-                ssim_mask_threshold=training["ssim_mask_threshold"],
-                ssim_alpha=training["ssim_alpha"],
-                ssim_min_batch=training["ssim_min_batch"],
-            )
-        finally:
-            # Always restore stdout even if training raises an exception
-            sys.stdout = output_capture.original_stdout
-
-        # ------------------------------------------------------------------
-        # Parse the final beta value from the captured training logs.
-        # ------------------------------------------------------------------
-        beta_final = None
-        output_lines = output_capture.captured_output.getvalue().split("\n")
-        for line in reversed(output_lines):
-            if "beta=" in line and "Epoch" in line:
-                match = re.search(r"beta=(\d+\.\d+)", line)
-                if match:
-                    beta_final = float(match.group(1))
-                    break
+        # Train the VAE for this run; the model is returned for evaluation, with its final beta
+        model, beta = train_vae(
+            X_cat=X_cat,
+            X_ord=X_ord,
+            cat_cardinalities=cat_cardinalities,
+            ord_cardinalities=ord_cardinalities,
+            cond_cat_indices=cond_cat_indices,
+            cond_cardinalities_aux=cond_cardinalities_aux,
+            aux_weight=aux_weight,
+            out_prefix=f"{output_dir}/vae_run{run_idx + 1}",
+            batch_size=best_cfg["batch_size"],
+            epochs=best_cfg["epochs"],
+            z_dim=best_cfg["z_dim"],
+            val_ratio=training["val_ratio"],
+            patience=training["patience"],
+            beta_init=training["beta_init"],
+            beta_min=training["beta_min"],
+            beta_max=best_cfg["beta_max"],
+            target_kld=best_cfg["target_kld"],
+            Kp=best_cfg["Kp"],
+            Ki=best_cfg["Ki"],
+            hidden_dim=best_cfg["hidden_dim"],
+            emb_dim=best_cfg["emb_dim"],
+            corr_ssim_weight=best_cfg["corr_ssim_weight"],
+            learning_rate=training["learning_rate"],
+            weight_decay=training["weight_decay"],
+            grad_clip=training["grad_clip"],
+            mask_weight=training["mask_weight"],
+            ssim_mask_threshold=training["ssim_mask_threshold"],
+            ssim_alpha=training["ssim_alpha"],
+            ssim_min_batch=training["ssim_min_batch"],
+        )
+        beta_final = recorded_beta(beta)
 
         # ------------------------------------------------------------------
         # Model evaluation

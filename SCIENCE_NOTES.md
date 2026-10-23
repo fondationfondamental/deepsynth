@@ -192,3 +192,23 @@ explicitly (`deepsynth/vae_continue/decode.py`).
 effect today; it would matter if ordinal columns were given to it.
 
 **Decide:** make `decoding.sample_ords` apply to both decoders, or remove the option from the continuous decoder.
+
+### 16. The β validity test uses β rounded to 5 decimals
+**What the code does.** After each VAE training (search and final runs), the final β is rounded to 5 decimals
+(`recorded_beta` in `deepsynth/utils/vae_runs.py`), the precision of the epoch lines in the log. That rounded value is
+compared with the limits (`beta_valid_min < β < beta_max`, which gives `beta_ok`) and written to the metrics CSVs.
+The refactoring keeps this rounding, so results stay identical.
+
+**Why it matters.** Only for a β within 0.000005 of a limit: the rounded value can then fall on the other side of it,
+and a run can be counted valid or not depending on the rounding. Rare, but it can change which run is selected.
+
+**Decide:** keep the 5-decimal value, or compare the exact β (results may then differ slightly from earlier runs).
+
+### 17. The categorical VAE training crashes if its validation loss is never finite
+**What the code does.** `train_vae` in `deepsynth/vae_cat/model.py` sets `best_epoch` only when the validation loss
+improves. If the training diverges from the first epoch (validation loss NaN, e.g. with a very large learning rate),
+it never improves, and the training stops with `UnboundLocalError: best_epoch` instead of a clear message.
+
+**Why it matters.** Only with settings that make the training diverge; the current configs do not.
+
+**Decide:** report a diverging training with a clear error (or skip that configuration in the search).

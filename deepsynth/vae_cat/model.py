@@ -29,6 +29,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 from torch.utils.data import Dataset, DataLoader, random_split
 
+from deepsynth.utils import output
+
 # ---------------------------------------------------------------------------
 # 1. Encoder backbone
 # ---------------------------------------------------------------------------
@@ -959,7 +961,8 @@ def train_vae(
         device (str): Torch device string ("cuda" or "cpu").
 
     Returns:
-        nn.Module: Trained TabVAE loaded with the best validation checkpoint.
+        tuple[nn.Module, float]: The trained TabVAE loaded with the best validation checkpoint,
+            and the beta of the last epoch.
     """
 
     if cond_cat_indices and aux_weight is None:
@@ -993,7 +996,8 @@ def train_vae(
     beta = beta_init
     I_term = 0.0
 
-    for epoch in range(epochs):
+    bar = output.progress_bar(range(epochs))                           # progress bar: terminal only
+    for epoch in bar:
         # Training pass
         model.train()
         train_loss = 0.0
@@ -1153,8 +1157,10 @@ def train_vae(
             f"Epoch {epoch+1}/{epochs} | beta={beta:.5f} | KLD={epoch_kld:.4f} | "
             f"train={train_loss:.4f} | val={val_loss:.4f} | "
             f"latent_var={latent_variance:.4f} | latent_indep={latent_independence:.4f}"
-            + ssim_str
+            + ssim_str,
+            file=output.log,                                            # the epoch line: log only
         )
+        bar.set_postfix_str(f"beta={beta:.4f} KLD={epoch_kld:.3f} train={train_loss:.3f} val={val_loss:.3f}")
 
         # Early stopping and checkpointing
         if val_loss < best_val_loss:
@@ -1165,12 +1171,14 @@ def train_vae(
         else:
             wait += 1
             if wait >= patience:
+                bar.close()
                 print("Early stopping triggered")
                 break
+    bar.close()
 
     model.load_state_dict(torch.load(f"{out_prefix}_vae.pth"))
     print(f"Best epoch: {best_epoch+1}")
-    return model
+    return model, beta
 
 
 def encode_dataset_and_save(

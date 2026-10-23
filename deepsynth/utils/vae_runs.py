@@ -33,6 +33,21 @@ def select_best_run(metrics_csv):
     return int(best["run"]), best["latents_file"]
 
 
+def recorded_beta(beta: float) -> float:
+    """The final beta of a training as the pipeline records and checks it: rounded to 5 decimals.
+
+    5 decimals is the precision of the epoch lines in the log (beta=0.03078). This rounded value is
+    compared with the beta limits (beta_ok) and written to the metrics CSVs (see SCIENCE_NOTES.md §16).
+
+    Args:
+        beta (float): The beta of the last epoch, as returned by train_vae.
+
+    Returns:
+        float: beta rounded to 5 decimals.
+    """
+    return float(f"{beta:.5f}")
+
+
 def checkpoint_of(run, model_dir):
     """Path of the checkpoint of a run: <model_dir>/vae_run<run>_vae.pth (must exist)."""
     path = os.path.join(model_dir, f"vae_run{run}_vae.pth")

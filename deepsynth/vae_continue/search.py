@@ -30,11 +30,8 @@ Module structure:
 import json
 import os
 import random
-import re
-import sys
 import tempfile
 from dataclasses import dataclass
-from io import StringIO
 
 import numpy as np
 import pandas as pd
@@ -42,6 +39,7 @@ import torch
 from torch.utils.data import DataLoader, random_split
 
 from deepsynth.vae_continue.model import TabularDataset, train_vae, vae_loss
+from deepsynth.utils.vae_runs import recorded_beta
 
 from deepsynth.evaluation.fidelity import marginal_fidelity, mixed_association_matrix
 from deepsynth.utils.search_grid import SEARCH_KEYS
@@ -380,69 +378,38 @@ def train_and_eval(
     if seed is not None:
         _set_seed(seed)
 
-    class OutputCapture:
-        """Tee stdout to both the terminal and an in-memory buffer."""
-
-        def __init__(self):
-            self.original_stdout = sys.stdout
-            self.captured_output = StringIO()
-
-        def write(self, text):
-            self.original_stdout.write(text)
-            self.original_stdout.flush()
-            self.captured_output.write(text)
-
-        def flush(self):
-            self.original_stdout.flush()
-            self.captured_output.flush()
-
     # train_vae saves and reloads its best epoch through out_prefix: keep that file in a
     # temporary folder so nothing is written into the repository
     tmp_dir = tempfile.TemporaryDirectory()
-    output_capture = OutputCapture()
-    sys.stdout = output_capture
-
-    try:
-        model, *_ = train_vae(
-            X_num=X_num,
-            out_prefix=os.path.join(tmp_dir.name, "vae"),
-            batch_size=cfg.batch_size,
-            epochs=cfg.epochs,
-            z_dim=cfg.z_dim,
-            val_ratio=training["val_ratio"],
-            patience=training["patience"],
-            beta_init=training["beta_init"],
-            beta_min=training["beta_min"],
-            beta_max=cfg.beta_max,
-            target_kld=cfg.target_kld,
-            Kp=cfg.Kp,
-            Ki=cfg.Ki,
-            hidden_dim=cfg.hidden_dim,
-            device=device,
-            corr_ssim_weight=cfg.corr_ssim_weight,
-            n_gmm_components=training["gmm_components"],
-            learning_rate=training["learning_rate"],
-            weight_decay=training["weight_decay"],
-            grad_clip=training["grad_clip"],
-            mask_weight=training["mask_weight"],
-            ssim_mask_threshold=training["ssim_mask_threshold"],
-            ssim_alpha=training["ssim_alpha"],
-            ssim_min_batch=training["ssim_min_batch"],
-            mean_anchor_weight=training["mean_anchor_weight"],
-            gumbel_tau=training["gumbel_tau"],
-        )
-    finally:
-        sys.stdout = output_capture.original_stdout
-
-    # Parse the final β from the training log
-    beta_final = None
-    output_lines = output_capture.captured_output.getvalue().split("\n")
-    for line in reversed(output_lines):
-        if "beta=" in line and "Epoch" in line:
-            match = re.search(r"beta=(\d+\.\d+)", line)
-            if match:
-                beta_final = float(match.group(1))
-                break
+    model, _, _, beta, *_ = train_vae(
+        X_num=X_num,
+        out_prefix=os.path.join(tmp_dir.name, "vae"),
+        batch_size=cfg.batch_size,
+        epochs=cfg.epochs,
+        z_dim=cfg.z_dim,
+        val_ratio=training["val_ratio"],
+        patience=training["patience"],
+        beta_init=training["beta_init"],
+        beta_min=training["beta_min"],
+        beta_max=cfg.beta_max,
+        target_kld=cfg.target_kld,
+        Kp=cfg.Kp,
+        Ki=cfg.Ki,
+        hidden_dim=cfg.hidden_dim,
+        device=device,
+        corr_ssim_weight=cfg.corr_ssim_weight,
+        n_gmm_components=training["gmm_components"],
+        learning_rate=training["learning_rate"],
+        weight_decay=training["weight_decay"],
+        grad_clip=training["grad_clip"],
+        mask_weight=training["mask_weight"],
+        ssim_mask_threshold=training["ssim_mask_threshold"],
+        ssim_alpha=training["ssim_alpha"],
+        ssim_min_batch=training["ssim_min_batch"],
+        mean_anchor_weight=training["mean_anchor_weight"],
+        gumbel_tau=training["gumbel_tau"],
+    )
+    beta_final = recorded_beta(beta)
 
     tmp_dir.cleanup()
 

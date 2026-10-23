@@ -37,6 +37,7 @@ import torch.nn.functional as F
 import torch.optim as optim
 from pathlib import Path
 from torch.utils.data import DataLoader, TensorDataset
+from deepsynth.utils import output
 from deepsynth.fusion.cross_attention import LatentFusion, decode_cat_features, decode_cont_features
 
 from deepsynth.vae_cat.model import TabVAE as TabVAE_cat
@@ -312,7 +313,8 @@ def train_fusion(cfg: Config, experiment: Experiment) -> None:
     best_loss = float("inf")
     best_state = None
     fusion.train()
-    for epoch in range(epochs):
+    bar = output.progress_bar(range(epochs))                           # progress bar: terminal only
+    for epoch in bar:
         total_loss = 0.0
         for batch_cat, batch_cont in dataloader:
             batch_cat  = batch_cat.to(device)
@@ -345,7 +347,10 @@ def train_fusion(cfg: Config, experiment: Experiment) -> None:
             best_loss = avg_loss
             best_state = copy.deepcopy(fusion.state_dict())
         if (epoch + 1) % 10 == 0 or epoch == 0:
-            print(f"  Epoch {epoch+1}/{epochs} - Loss: {avg_loss:.6f}  (best: {best_loss:.6f})")
+            print(f"  Epoch {epoch+1}/{epochs} - Loss: {avg_loss:.6f}  (best: {best_loss:.6f})",
+                  file=output.log)                                      # the epoch line: log only
+        bar.set_postfix_str(f"loss={avg_loss:.6f} best={best_loss:.6f}")
+    bar.close()
 
     # Restaurer les poids du meilleur epoch
     if best_state is not None:

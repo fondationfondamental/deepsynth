@@ -265,9 +265,9 @@ Check:
 - **Final check:** a schizo run, compared with the reference: **every file the same**.
 
 ## Verification
-- `pytest`: the compare tool, step equivalence (with types), import rules
-  (no torch in `deepsynth.pipeline.cli`; a grep test that finds no `sys.path`/`PYTHONPATH`), and process isolation.
-- `python run_pipeline.py --config <cfg> --dry-run --commands`: 19 steps, all checks OK, no path fallbacks.
+- `pytest`: the compare tool, the step inputs (with types), the import rules (importing `run_pipeline.py` loads no
+  step and no torch; no `sys.path`/`PYTHONPATH`), process isolation, and the input checks with the dry-run output.
+- `python run_pipeline.py --config <cfg> --dry-run`: config and input `OK`, then the 19 steps.
 - `python -c "import deepsynth.evaluation.fidelity"` works from the repo root.
 - **End-to-end** after Phases 2, 3 and 5: `compare_experiments.py` reports every file the same as
   `experiments/2026-10-22_schizo-engin`.

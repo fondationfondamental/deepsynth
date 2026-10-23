@@ -3,9 +3,11 @@
 Check the input files against the run config, before anything runs, so that a mistake fails in
 seconds instead of after hours of training. Nothing is executed and no patient data is printed.
 
-    check_input(cfg)   the names row, the type row, the patient id, the visit table and the
-                       conditioning columns of the input files. Returns (errors, warnings);
-                       errors stop the run.
+    check_input(cfg)                            the names row, the type row, the patient id, the visit
+                                                table and the conditioning columns of the input files.
+                                                Returns (errors, warnings); errors stop the run.
+    describe_checks(cfg, errors, warnings)      the input of the run and the result of the checks,
+                                                one OK / ERROR line each (printed by run_pipeline.py).
 """
 
 import csv
@@ -218,3 +220,40 @@ def check_input(cfg: Config) -> tuple[list[str], list[str]]:
     else:
         _check_tables(cfg, errors, warnings)
     return errors, warnings
+
+
+def describe_checks(cfg: Config, errors: list[str], warnings: list[str]) -> str:
+    """The input of the run and the result of the checks, in a few readable lines.
+
+    The config line is always OK: an invalid config already stopped the run in load_config.
+
+    Args:
+        cfg (Config): The run config.
+        errors (list[str]): The errors of check_input.
+        warnings (list[str]): The warnings of check_input.
+
+    Returns:
+        str: The lines to print, e.g. "  OK     input       files match the config (0 warnings)".
+    """
+    inp = cfg.input
+    if inp.mode == "single":
+        source = f"single CSV  {inp.csv}"
+    else:
+        visit = ("no visit filter" if inp.visit is None
+                 else f"visit kept: {inp.visit.column} == {inp.visit.value}, listed in {inp.visit.table}")
+        source = f"folder of tables  {inp.dir}  ({visit})"
+    lines = [
+        f"Input        : {source}  (patient id: {inp.patient_id_prefix}*)",
+        f"Conditioning : {', '.join(cfg.conditioning.columns) or 'none'}",
+        "",
+        "Verification",
+        "  OK     config      every key is present and valid",
+    ]
+    if errors:
+        lines.append(f"  ERROR  input       {len(errors)} problem{'s' if len(errors) != 1 else ''}:")
+        lines += [f"           - {e}" for e in errors]
+    else:
+        lines.append(f"  OK     input       files match the config "
+                     f"({len(warnings)} warning{'s' if len(warnings) != 1 else ''})")
+    lines += [f"           - warning: {w}" for w in warnings]
+    return "\n".join(lines)

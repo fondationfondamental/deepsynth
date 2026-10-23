@@ -95,17 +95,16 @@ class Experiment:
                     "joint_latents", "joint_latents_nocross", "diffusion/search", "diffusion/run"):
             (self.root / sub).mkdir(parents=True, exist_ok=True)
 
-    def log(self, index: int, step: Callable) -> str:
-        """The log file of a step, e.g. logs/02_train_categorical_vae.log.
+    def log(self, step: Callable) -> str:
+        """The log file of a step, e.g. logs/train_categorical_vae.log.
 
         Args:
-            index (int): Position of the step in the pipeline.
             step (Callable): The step function.
 
         Returns:
             str: The path of its log file.
         """
-        return str(self.root / "logs" / f"{index:02d}_{step.__name__}.log")
+        return str(self.root / "logs" / f"{step.__name__}.log")
 
     def vaes(self) -> dict[str, str]:
         """The four files that locate both trained VAEs (several steps need them).

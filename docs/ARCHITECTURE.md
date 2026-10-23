@@ -130,25 +130,26 @@ The `diffusion/` package:
 
 ## 4. How the pipeline runs
 
-The whole pipeline is `run_pipeline.py`: a list of 19 plain Python functions, run in order.
+The whole pipeline is `run_pipeline.py`: the 19 steps called one after the other, in blocks that follow the
+method. Each block says which config section it reads and which folder it writes:
 
 ```python
-pipeline = [
-    build_dataset,                                                          # raw tables -> processed dataset
-    search_categorical_vae, train_categorical_vae, check_categorical_vae,  # categorical/ordinal VAE
-    search_continuous_vae, train_continuous_vae, check_continuous_vae,     # continuous VAE
-    copy_latents, train_fusion,                                             # cross-attention fusion
-    encode_baseline, check_baseline,                                        # baseline without fusion
-    encode_with_fusion, check_fusion,                                       # joint latents with fusion
-    prepare_conditions, search_diffusion, run_diffusion, decode_synthetic,  # conditional diffusion
-    evaluate_fidelity, write_report,                                        # evaluation and report
-]
+    # ---- 1. Preprocessing: raw tables -> one encoded dataset
+    #      config: input, preprocessing    writes: processed/
+    run_step(build_dataset, cfg, experiment, args.dry_run)
 
-cfg = load_config(args.config, args.set)          # the validated config
-experiment = Experiment.new(cfg.run.name)          # experiments/<date>_<name>/
-for i, step in enumerate(pipeline):
-    run_in_fresh_process(step, cfg, experiment, log_path=experiment.log(i, step))
+    # ---- 2. Categorical/ordinal VAE: search its settings, train it (several seeds), check it rebuilds the data
+    #      config: vae.categorical_*, conditioning    writes: vae_cat/
+    run_step(search_categorical_vae, cfg, experiment, args.dry_run)
+    run_step(train_categorical_vae, cfg, experiment, args.dry_run)
+    run_step(check_categorical_vae, cfg, experiment, args.dry_run)
+
+    ...   # 3. continuous VAE, 4. fusion, 5. diffusion, 6. evaluation and report
 ```
+
+`run_step(step, cfg, experiment, dry_run)` calls `run_in_fresh_process(step, cfg, experiment, log_path=...)`; with
+`--dry-run` it only prints the step. `run_pipeline.py` has three small functions before `main()`: `parse_args`,
+`prepare_experiment` (config, input check, verification, folder) and `run_step`.
 
 - **Every step is a function `fn(cfg, experiment)`:**
   - `cfg` is the validated run config (`deepsynth/config.py`);
@@ -157,10 +158,11 @@ for i, step in enumerate(pipeline):
 - **Each step reads what it needs itself, in its first lines,** then does its work.
 - **What `run_pipeline.py` does, in order:**
   1. read the config, which stops with every problem listed if it is invalid;
-  2. check the input files (`deepsynth/preprocessing/check_input.py`);
+  2. check the input files (`deepsynth/preprocessing/check_input.py`), and print the verification: one `OK` or
+     `ERROR` line for the config and for the input. On an `ERROR` it stops (exit code 2) before creating anything;
   3. with `--dry-run`, list the 19 steps and stop;
   4. otherwise, create the experiment folder, save the config used, and run each step.
-- **Output:** each step's output goes to `logs/NN_<step>.log` (`tail -f` to follow it); the console shows one line per step.
+- **Output:** each step's output goes to `logs/<step>.log` (`tail -f` to follow it); the console shows one line per step.
 
 ```
 python run_pipeline.py --config my_run.config.yaml [--set key=value] [--dry-run]
@@ -332,10 +334,11 @@ would change the results, so they stay exactly as they are:
 
 1. Write the step as a function `fn(cfg, experiment)` (§6), in the package of its part of the method.
    If it needs new files, name them in `deepsynth/experiment.py`.
-2. Add it at its place in the list of `run_pipeline.py`.
+2. Add a `run_step(step, cfg, experiment, args.dry_run)` line at its place in the blocks of `run_pipeline.py`.
 3. If it needs new settings, add them to `run.config.example.yaml` and validate them in `config.py`.
    Every key is required.
-4. Run `python run_pipeline.py --config ... --dry-run` (it checks the call against the signature), then `pytest`.
+4. Run `python run_pipeline.py --config ... --dry-run` (the checks and the list of steps), then `pytest`
+   (`tests/test_step_inputs.py` checks what each step reads from `cfg` and `experiment`).
 
 ---
 

@@ -30,33 +30,31 @@ python run_pipeline.py --config my_run.config.yaml --dry-run
 ```
 It executes nothing and creates no folder. It takes seconds, so a mistake does not cost hours of training. It prints:
 
-1. **The run**: name, input, conditioning columns and the main settings.
-2. **Verification**, one line per check, each `OK`, `WARN` or `ERROR`:
+1. **The run**: the experiment folder, the input and the conditioning columns.
+2. **Verification**, one line per check, each `OK` or `ERROR`:
    - `config`: every key is present and valid. A bad config is reported on its own, all problems together.
    - `input`: the files match the config (names row, type row, patient id column, visit table, conditioning columns).
-   - `stages`: each stage script exists, every argument the pipeline gives it exists, every required argument is given.
-   - `defaults`: `OK` if no script argument falls back to a built-in path. If not, `WARN` and a list explains each one: a script that reads its own default path may silently use an old file.
-3. **The stages**: number, name and what each does.
+     Its warnings are listed under it.
+3. **The steps**, in order: name and what each does.
 
-`ERROR` means a real run would stop before starting. The exit code is then 2, and 0 otherwise. With `--commands` it also prints the exact command of each stage.
+`ERROR` means a real run would stop before starting: the steps are not listed and the exit code is 2 (0 otherwise).
+A real run prints the same verification first, and stops there on an `ERROR`.
 
 Example (shortened):
 ```
-Run          : my-run  ->  experiments/2026-10-21_my-run/
+Experiment   : experiments/2026-10-21_my-run/  (not created)
 Input        : single CSV  data/my_data.csv  (patient id: id*)
 Conditioning : sex, arm
 
 Verification
   OK     config      every key is present and valid
-  OK     input       files match the config (0 warning(s))
-  OK     stages      15 scripts found, every argument given exists, every required argument is given
-  OK     defaults    no argument falls back to a default path
+  OK     input       files match the config (0 warnings)
 
- #  Stage              What it does
- 0  prepare_processed  raw data -> encoded numbers (processed/)
- 1  vae_cat_search     search the settings of the categorical VAE
- ...
-19 stages. Dry run: nothing was executed, no folder was created.
+  build_dataset            Build the processed dataset from the raw tables (encoded CSV, JSON legend, quantile transformers).
+  search_categorical_vae   Search the settings of the categorical/ordinal VAE, phase by phase, and save the best configuration.
+  ...
+
+Dry run: nothing was executed, no folder was created.
 ```
 
 ## Run

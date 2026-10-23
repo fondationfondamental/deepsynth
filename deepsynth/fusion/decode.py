@@ -223,7 +223,8 @@ def decode_joint_latents(
 
     # Decode the cat/ord block
     print("\n[5/6] Decoding cat/ord latents")
-    run_in_fresh_process(decode_categorical_latents, dict(
+    run_in_fresh_process(
+        decode_categorical_latents,
         checkpoint=vae_cat_checkpoint,
         latents=temp_cat_latents,
         processed=processed_csv,
@@ -234,11 +235,12 @@ def decode_joint_latents(
         cat_temp=cat_temp,
         ord_temp=ord_temp,
         seed=seed,
-    ))
+    )
 
     # Decode the continuous block
     print("\n[6/6] Decoding continuous latents...")
-    run_in_fresh_process(decode_continuous_latents, dict(
+    run_in_fresh_process(
+        decode_continuous_latents,
         latents=temp_cont_latents,
         checkpoint=vae_cont_checkpoint,
         processed_csv=processed_csv,
@@ -247,7 +249,7 @@ def decode_joint_latents(
         cat_temp=cat_temp,
         ord_temp=ord_temp,
         seed=seed,
-    ))
+    )
 
     # Step 7: merge the two decoded DataFrames column-wise
     print("\n[7/7] Merging decoded data")
@@ -287,12 +289,13 @@ def decode_joint_latents(
         if not metadata_json or not quantile_transformers_pkl:
             raise ValueError("decoded_out_csv needs metadata_json and quantile_transformers_pkl")
         print(f"\n[8/8] Decoding to human-readable values")
-        run_in_fresh_process(decode_dataset, dict(
+        run_in_fresh_process(
+            decode_dataset,
             input_csv=out_csv,
             output_csv=decoded_out_csv,
             metadata_json=metadata_json,
             quantile_transformers_pkl=quantile_transformers_pkl,
-        ))
+        )
         print(f"   - {decoded_out_csv}")
 
     return df_full

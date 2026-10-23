@@ -79,6 +79,23 @@ def test_step_modules_have_no_argparse() -> None:
     assert [str(p.relative_to(ROOT)) for p in files if "argparse" in _imports(p)] == []
 
 
+def test_nested_fresh_process_calls_name_every_argument() -> None:
+    """Inside deepsynth/, run_in_fresh_process gets the function, then only named arguments.
+
+    The helpers it starts take keyword-only arguments: a positional argument (such as a dict
+    of arguments) would only fail when the pipeline reaches that call.
+    """
+    calls, offenders = 0, []
+    for p in SOURCES:
+        for n in ast.walk(ast.parse(p.read_text(encoding="utf-8"))):
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "run_in_fresh_process":
+                calls += 1
+                if len(n.args) != 1 or isinstance(n.args[0], ast.Starred):
+                    offenders.append(f"{p.relative_to(ROOT)}:{n.lineno}")
+    assert calls > 0                                    # the check found the calls it is meant to check
+    assert offenders == []
+
+
 @pytest.mark.parametrize("module", STEP_MODULES)
 def test_every_step_is_fn_cfg_experiment(module: str) -> None:
     """Every step function takes exactly (cfg, experiment), and its module can run it alone.

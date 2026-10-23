@@ -102,7 +102,7 @@ def _tables_input(folder: Path) -> dict:
     """A folder of tables with two visits per patient and a visit table (input.mode tables, as bipolar).
 
     Visit 2 is kept (input.visit of the fixture: visits.csv, id_visit == 2, key column visitnum). The
-    rows of visit 1 hold other values. The ids are numbers, as the visit filter of build_dataset requires.
+    rows of visit 1 hold other values. The patient ids are text ("P0000"), so they are compared as text.
 
     Args:
         folder (Path): Where to write the tables.
@@ -112,7 +112,7 @@ def _tables_input(folder: Path) -> dict:
     """
     tables = folder / "tables"
     tables.mkdir()
-    ids = [str(1000 + i) for i in range(N_PATIENTS)]          # numeric: the visit filter needs numeric ids
+    ids = [f"P{i:04d}" for i in range(N_PATIENTS)]            # text ids (numeric ids: tests/test_visit_filter.py)
     visits = {"usubjid": ("", ids + ids), "visitnum": ("", ["1"] * N_PATIENTS + ["2"] * N_PATIENTS),
               "id_visit": ("", ["1"] * N_PATIENTS + ["2"] * N_PATIENTS)}
     _write_csv(tables / "visits.csv", visits, with_types=False)

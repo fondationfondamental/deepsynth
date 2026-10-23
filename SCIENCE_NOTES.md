@@ -265,8 +265,10 @@ already does), or report both.
 - "Global scores", distances (`deepsynth/report/global_scores.py`): DCR and NNDR of the synthetic records against all
   real records, and the baseline is each real record against the nearest *other* real record.
 
-Both use the same numeric encoding, but not the same reference set or baseline, so their values differ (schizo: DCR
-synthetic median 7.92 against the reference set, and a different value against all real records).
+They differ in their reference set, their baseline and their encoding: the privacy step fits its standardisation and
+its categories on the real data only (`encode_pool`), the report's distances on the real and synthetic data together
+(`_encode_numeric`). So their values differ (schizo: DCR synthetic median 7.92 against the reference set, and a
+different value against all real records).
 
 **Why it matters.** Two DCR numbers with different meanings in the same report can confuse a reader.
 

@@ -273,15 +273,32 @@ def load_allowed_visits(visites_path: str, keys: _Keys, visit_column: str, visit
     return dict(zip(v0[keys.patient_id].astype(str), v0[keys.visit_key].astype(str)))
 
 
+def _as_key(values: pd.Series) -> pd.Series:
+    """Patient ids or visit keys, made comparable with those of the visit table.
+
+    All numbers: converted to whole numbers ("1001", "1001.0" and 1001 are the same patient).
+    Otherwise (e.g. "P0001", "V2"): kept as text, and compared as text.
+
+    Args:
+        values (pd.Series): The ids or visit keys of one table.
+
+    Returns:
+        pd.Series: The values to compare.
+    """
+    if type(values.iloc[0]) != str:
+        return values
+    if pd.to_numeric(values, errors="coerce").notna().all():
+        return values.astype(float).astype(int)
+    return values
+
+
 def keep_selected_visit(df: pd.DataFrame, allowed: dict, keys: _Keys) -> pd.DataFrame:
     """Keep only the row whose visit key matches the selected visit of each patient."""
-    if type(df[keys.patient_id].iloc[0]) == str:
-        df[keys.patient_id] = df[keys.patient_id].astype(float).astype(int)
+    df[keys.patient_id] = _as_key(df[keys.patient_id])
     if keys.visit_key not in df.columns:
             return df
-    if type(df[keys.visit_key].iloc[0]) == str:
-        df[keys.visit_key] = df[keys.visit_key].astype(float).astype(int)
-    
+    df[keys.visit_key] = _as_key(df[keys.visit_key])
+
     df = df.copy()
     df["_allowed_vn"] = df[keys.patient_id].astype(str).map(allowed)
     df = df[df[keys.visit_key].astype(str) == df["_allowed_vn"]]

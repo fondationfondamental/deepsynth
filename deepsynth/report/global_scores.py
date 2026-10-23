@@ -190,8 +190,8 @@ def similarity_scores(a: pd.DataFrame, b: pd.DataFrame, types: dict[str, str], f
         dict[str, float]: discriminator_auc, mmd and frechet.
     """
     a, b, continuous, categorical = evaluation_view(a, b, types)
+    xa, xb = _encode(a, b, continuous, categorical)              # first: it refuses a too-wide encoding
     fidelity = global_fidelity(a, b, continuous, categorical)
-    xa, xb = _encode(a, b, continuous, categorical)
 
     z = np.vstack([xa, xb])
     y = np.r_[np.zeros(len(xa)), np.ones(len(xb))]

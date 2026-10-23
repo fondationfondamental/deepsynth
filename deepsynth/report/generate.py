@@ -1255,14 +1255,17 @@ def read_report_inputs(real_csv: str, synthetic_csv: str, patient_id_name: str
             synthetic table misses columns of the real dataset.
     """
     raw = pd.read_csv(real_csv, low_memory=False)
+    if patient_id_name not in raw.columns:
+        raise ValueError(f"{real_csv}: no column named '{patient_id_name}' (patient_id_name)")
     type_row = raw.iloc[0]                        # row 0 of the processed dataset: the type of each column
-    # every column must be numeric; parsed with pd.to_numeric like the evaluation step (load_typed_real):
-    # astype(float) rounds some values to the neighbouring float, and the scores would differ in the last digit
-    real = raw.iloc[1:].apply(pd.to_numeric)
+    # every column but the patient id (any text, e.g. "P0001") must be numeric; parsed with pd.to_numeric like
+    # the evaluation step (load_typed_real): astype(float) rounds some values to the neighbouring float, and
+    # the scores would differ in the last digit
+    real = raw.iloc[1:].copy()
+    values = [c for c in real.columns if c != patient_id_name]
+    real[values] = real[values].apply(pd.to_numeric)
     syn = pd.read_csv(synthetic_csv, low_memory=False)
 
-    if patient_id_name not in real.columns:
-        raise ValueError(f"{real_csv}: no column named '{patient_id_name}' (patient_id_name)")
     column_types = {c: str(type_row[c]) for c in real.columns if c != patient_id_name}
     bad = {c: t for c, t in column_types.items() if t not in ("continue", "ord", "cat")}
     if bad:

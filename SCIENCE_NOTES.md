@@ -212,3 +212,32 @@ it never improves, and the training stops with `UnboundLocalError: best_epoch` i
 **Why it matters.** Only with settings that make the training diverge; the current configs do not.
 
 **Decide:** report a diverging training with a clear error (or skip that configuration in the search).
+
+### 18. The HTML report and the evaluation step give different MMD and Fréchet distances
+**What the code does.** The evaluation step (`deepsynth/evaluation/fidelity.py`, printed in its log) and the HTML
+report (`deepsynth/report/global_scores.py`) use the same MMD and Fréchet formulas, but the report loads and encodes
+the data its own way. Three differences:
+- the report does not turn the missing code `-1` of the categorical/ordinal columns into "missing" before the one-hot
+  encoding, so the "missing" column appears twice and every missing value counts double. About 39 % of the categorical
+  cells are missing in schizo, so the effect is large: Fréchet 5.76 in the report, 4.77 in the evaluation step;
+- it orders the one-hot columns differently (categorical and ordinal mixed), which changes the PCA under the Fréchet
+  distance slightly (4.77228 instead of 4.77174 with the missing code fixed);
+- it computes the RBF bandwidth of the MMD with its own copy of the formula (differs in the 16th digit).
+
+`-1` really is missing: the raw schizo file never contains the value -1 (checked), `build_dataset` writes -1 for an
+empty raw cell, and the decoders write -1 where the VAE's missingness head decides a value is missing.
+
+**Why it matters.** The paper and the report must show the same numbers, computed one way. The report's MMD, Fréchet
+and distance scores (closest record, NNDR) are inflated by the doubled missing column.
+
+**Done.** The report now calls the evaluation step's own `global_fidelity`, on data prepared the same way
+(`evaluation_view` in `deepsynth/report/global_scores.py`: -1 becomes missing, same column order) and parsed the same
+way (`pd.to_numeric`, in `read_report_inputs`). Its "all rows" MMD and Fréchet are exactly the evaluation step's (schizo:
+0.004160770707328343 and 4.771744417424295 in both). The half-sample columns, the discriminator AUC and the distance
+scores use the same preparation and encoding, so they changed too; the accuracy scores did not.
+
+**Still open: how the numbers are read from the CSV.** `pd.to_numeric`, used by the evaluation step and now by the report,
+reads 2.7 % of the cells of the processed schizo dataset 1–2 rounding steps off the value written in the file (at most
+4.4e-16; e.g. `0.9300361275672913` is read as `0.9300361275672911`). `astype(np.float64)` reads them exactly. The effect
+on the scores is negligible. **Decide:** keep `pd.to_numeric` (results identical to the earlier runs), or read exactly in
+both places (the evaluation step's outputs then change in their last digits).

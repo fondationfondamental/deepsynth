@@ -44,6 +44,24 @@ from sklearn.metrics.pairwise import rbf_kernel
 from sklearn.preprocessing import StandardScaler
 
 
+def mark_missing(df: pd.DataFrame, categorical_cols: list[str]) -> pd.DataFrame:
+    """Turn the missing-value code -1 of the categorical/ordinal columns into NaN (in place).
+
+    -1 is how the encoded CSVs store a missing category (an empty raw cell, or a value the
+    decoder generated as missing). Every score must see it as missing, not as a category.
+
+    Args:
+        df (pd.DataFrame): The data (changed in place).
+        categorical_cols (list[str]): Its categorical and ordinal columns.
+
+    Returns:
+        pd.DataFrame: The same data frame.
+    """
+    for c in categorical_cols:
+        df[c] = pd.to_numeric(df[c], errors="coerce").where(lambda s: s != -1, np.nan)
+    return df
+
+
 def load_typed_real(path):
     df = pd.read_csv(path, low_memory=False)
     metadata = df.iloc[0]
@@ -59,8 +77,7 @@ def load_typed_real(path):
 
     for c in continuous_cols:
         data[c] = pd.to_numeric(data[c], errors="coerce")
-    for c in categorical_cols:
-        data[c] = pd.to_numeric(data[c], errors="coerce").where(lambda s: s != -1, np.nan)
+    mark_missing(data, categorical_cols)
 
     return data, continuous_cols, ordinal_cols, nominal_cols
 
@@ -87,8 +104,7 @@ def load_synthetic(path, columns, categorical_cols=None):
     # category" — which manufactures a large artificial JSD on exactly the
     # columns with the highest missingness, unrelated to actual fidelity.
     if categorical_cols:
-        for c in categorical_cols:
-            df[c] = pd.to_numeric(df[c], errors="coerce").where(lambda s: s != -1, np.nan)
+        mark_missing(df, categorical_cols)
 
     return df
 

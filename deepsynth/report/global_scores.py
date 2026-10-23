@@ -4,6 +4,8 @@ Accuracy   : 1 - total variation distance between the binned distributions of th
              synthetic data, for single variables, pairs of variables and triples of variables.
 Similarity : cross-validated AUC of a classifier that tries to tell real rows from synthetic ones
              (0.5 = it cannot), MMD and a Frechet distance on a numeric encoding of the rows.
+             MMD and Frechet are computed by the evaluation step's own global_fidelity, on the data
+             prepared as that step prepares it, so the report and the step's log show the same numbers.
 Distances  : share of synthetic rows identical to a real row, distance to the closest real record
              (DCR) and nearest-neighbour distance ratio (NNDR), each against the same measure
              between a real record and the other real records.
@@ -27,10 +29,9 @@ import numpy as np
 import pandas as pd
 from sklearn.ensemble import HistGradientBoostingClassifier
 from sklearn.model_selection import StratifiedKFold, cross_val_score
-from sklearn.metrics.pairwise import euclidean_distances
 from sklearn.neighbors import NearestNeighbors
 
-from deepsynth.evaluation.fidelity import _encode_numeric, frechet_distance, mmd_rbf
+from deepsynth.evaluation.fidelity import _encode_numeric, global_fidelity, mark_missing
 
 _DIRECT_COUNT_LIMIT = 2_000_000     # up to this many joint cells, counts are taken directly (no sorting)
 _MAX_ENCODED_WIDTH = 5_000          # most columns of the numeric encoding of the rows (memory guard)
@@ -117,18 +118,46 @@ def accuracy_scores(codes_a: np.ndarray, codes_b: np.ndarray, sizes: np.ndarray,
 # Numeric encoding of the rows (similarity and distances)
 # ---------------------------------------------------------------------------
 
-def _encode(a: pd.DataFrame, b: pd.DataFrame, kinds: dict[str, str]) -> tuple[np.ndarray, np.ndarray]:
-    """Numeric encoding of two tables: numeric columns standardised, other columns one-hot.
+def evaluation_view(a: pd.DataFrame, b: pd.DataFrame, types: dict[str, str]
+                    ) -> tuple[pd.DataFrame, pd.DataFrame, list[str], list[str]]:
+    """Two tables prepared as the evaluation step prepares them (deepsynth/evaluation/fidelity.py).
 
-    Category values are rounded first, so a column that holds codes cannot spread into thousands of
-    one-hot columns because of tiny differences. The encoding must stay below _MAX_ENCODED_WIDTH columns.
+    The missing code -1 of the categorical/ordinal columns becomes NaN, and the column lists are in
+    the evaluation step's order: continuous, then ordinal, then categorical columns, each in table order.
+
+    Args:
+        a (pd.DataFrame): First table.
+        b (pd.DataFrame): Second table (same columns).
+        types (dict[str, str]): Column -> "continue", "ord" or "cat".
+
+    Returns:
+        tuple[pd.DataFrame, pd.DataFrame, list[str], list[str]]: The two prepared copies, the continuous
+            columns and the categorical (ordinal + nominal) columns.
     """
-    continuous = [c for c in a.columns if kinds[c] == "numeric"]
-    categorical = [c for c in a.columns if kinds[c] != "numeric"]
-    a, b = a.copy(), b.copy()
-    for c in categorical:
-        a[c] = pd.to_numeric(a[c], errors="coerce").round()
-        b[c] = pd.to_numeric(b[c], errors="coerce").round()
+    continuous = [c for c in a.columns if types[c] == "continue"]
+    categorical = [c for c in a.columns if types[c] == "ord"] + [c for c in a.columns if types[c] == "cat"]
+    return (mark_missing(a.copy(), categorical), mark_missing(b.copy(), categorical), continuous, categorical)
+
+
+def _encode(a: pd.DataFrame, b: pd.DataFrame, continuous: list[str], categorical: list[str]
+            ) -> tuple[np.ndarray, np.ndarray]:
+    """The evaluation step's numeric encoding of two prepared tables (see evaluation_view).
+
+    Continuous columns are standardised and categorical columns one-hot, with one column for missing.
+    The encoding must stay below _MAX_ENCODED_WIDTH columns.
+
+    Args:
+        a (pd.DataFrame): First prepared table.
+        b (pd.DataFrame): Second prepared table.
+        continuous (list[str]): Its continuous columns.
+        categorical (list[str]): Its categorical (ordinal + nominal) columns.
+
+    Returns:
+        tuple[np.ndarray, np.ndarray]: The encoded rows of a and of b.
+
+    Raises:
+        ValueError: If the encoding would be wider than _MAX_ENCODED_WIDTH columns.
+    """
     widths = {c: len(set(a[c].dropna().unique()) | set(b[c].dropna().unique())) + 1 for c in categorical}
     width = len(continuous) + sum(widths.values())
     if width > _MAX_ENCODED_WIDTH:
@@ -141,25 +170,28 @@ def _encode(a: pd.DataFrame, b: pd.DataFrame, kinds: dict[str, str]) -> tuple[np
     return _encode_numeric(a, b, continuous, categorical)
 
 
-def _median_gamma(xa: np.ndarray, xb: np.ndarray) -> float:
-    """RBF bandwidth from the median squared distance of up to 1000 pooled rows (as in evaluation/fidelity.py, but
-    without building a rows x rows x columns array)."""
-    z = np.vstack([xa, xb])
-    idx = np.random.RandomState(0).choice(len(z), size=min(len(z), 1000), replace=False)
-    sq = euclidean_distances(z[idx], squared=True)
-    np.fill_diagonal(sq, 0.0)
-    positive = sq[sq > 0]
-    median = float(np.median(positive)) if positive.size else 1.0
-    return 1.0 / median if median > 0 else 1.0
-
-
 # ---------------------------------------------------------------------------
 # Similarity
 # ---------------------------------------------------------------------------
 
-def similarity_scores(a: pd.DataFrame, b: pd.DataFrame, kinds: dict[str, str], folds: int, seed: int) -> dict[str, float]:
-    """Discriminator AUC (cross-validated), MMD (RBF) and Frechet distance between two tables."""
-    xa, xb = _encode(a, b, kinds)
+def similarity_scores(a: pd.DataFrame, b: pd.DataFrame, types: dict[str, str], folds: int, seed: int) -> dict[str, float]:
+    """Discriminator AUC (cross-validated), MMD (RBF) and Frechet distance between two tables.
+
+    MMD and Frechet come from the evaluation step's own global_fidelity, so they are exactly its numbers.
+
+    Args:
+        a (pd.DataFrame): First table.
+        b (pd.DataFrame): Second table (same columns).
+        types (dict[str, str]): Column -> "continue", "ord" or "cat".
+        folds (int): Folds of the discriminator's cross-validation.
+        seed (int): Seed of the discriminator and of its folds.
+
+    Returns:
+        dict[str, float]: discriminator_auc, mmd and frechet.
+    """
+    a, b, continuous, categorical = evaluation_view(a, b, types)
+    fidelity = global_fidelity(a, b, continuous, categorical)
+    xa, xb = _encode(a, b, continuous, categorical)
 
     z = np.vstack([xa, xb])
     y = np.r_[np.zeros(len(xa)), np.ones(len(xb))]
@@ -167,8 +199,7 @@ def similarity_scores(a: pd.DataFrame, b: pd.DataFrame, kinds: dict[str, str], f
         HistGradientBoostingClassifier(random_state=seed), z, y,
         cv=StratifiedKFold(folds, shuffle=True, random_state=seed), scoring="roc_auc",
     ).mean()
-    fid, _ = frechet_distance(xa, xb)
-    return {"discriminator_auc": float(auc), "mmd": float(mmd_rbf(xa, xb, gamma=_median_gamma(xa, xb))), "frechet": float(fid)}
+    return {"discriminator_auc": float(auc), "mmd": fidelity["mmd2_rbf"], "frechet": fidelity["frechet_distance"]}
 
 
 # ---------------------------------------------------------------------------
@@ -180,9 +211,22 @@ def _row_hashes(df: pd.DataFrame, decimals: int) -> np.ndarray:
     return pd.util.hash_pandas_object(rounded, index=False).to_numpy()
 
 
-def distance_scores(real: pd.DataFrame, synth: pd.DataFrame, kinds: dict[str, str], decimals: int) -> dict[str, float]:
-    """Synthetic -> real against real -> other real: identical rows, closest-record distance, NNDR."""
-    xr, xs = _encode(real, synth, kinds)
+def distance_scores(real: pd.DataFrame, synth: pd.DataFrame, types: dict[str, str], decimals: int) -> dict[str, float]:
+    """Synthetic -> real against real -> other real: identical rows, closest-record distance, NNDR.
+
+    The distances use the evaluation step's encoding (see evaluation_view); identical rows are found
+    on the tables as they are.
+
+    Args:
+        real (pd.DataFrame): The real table.
+        synth (pd.DataFrame): The synthetic table (same columns).
+        types (dict[str, str]): Column -> "continue", "ord" or "cat".
+        decimals (int): Decimals kept when looking for identical rows.
+
+    Returns:
+        dict[str, float]: The shares of identical rows, and the DCR and NNDR summaries.
+    """
+    xr, xs = _encode(*evaluation_view(real, synth, types))
 
     nn = NearestNeighbors(n_neighbors=3).fit(xr)
     d_syn, _ = nn.kneighbors(xs, n_neighbors=2)
@@ -213,7 +257,7 @@ def distance_scores(real: pd.DataFrame, synth: pd.DataFrame, kinds: dict[str, st
 def compute_global_scores(
     real: pd.DataFrame,
     synth: pd.DataFrame,
-    kinds: dict[str, str],
+    types: dict[str, str],
     *,
     n_bins: int,
     max_pairs: int,
@@ -222,10 +266,16 @@ def compute_global_scores(
     decimals: int,
     seed: int,
 ) -> dict:
-    """Accuracy, similarity and distance scores of `synth` against `real` (same columns, `kinds` per column).
+    """Accuracy, similarity and distance scores of `synth` against `real` (same columns).
+
+    `types` gives each column's type: "continue", "ord" or "cat" (row 0 of the processed dataset).
 
     Returns {"full", "half_synth", "half_real"} (accuracy + similarity scores), "distances", and the sizes.
     """
+    bad = {c: types.get(c) for c in real.columns if types.get(c) not in ("continue", "ord", "cat")}
+    if bad:
+        raise ValueError(f"Every column needs the type 'continue', 'ord' or 'cat'; got {dict(list(bad.items())[:5])}")
+    kinds = {c: ("numeric" if types[c] == "continue" else "categorical") for c in real.columns}
     columns = list(real.columns)
     if list(synth.columns) != columns:
         synth = synth[columns]
@@ -254,14 +304,14 @@ def compute_global_scores(
     def compare(a: pd.DataFrame, b: pd.DataFrame) -> dict[str, float]:
         codes_a, codes_b, sizes = build_codes(a, b, kinds, n_bins)
         out = accuracy_scores(codes_a, codes_b, sizes, pairs, triples)
-        out.update(similarity_scores(a, b, kinds, folds, seed))
+        out.update(similarity_scores(a, b, types, folds, seed))
         return out
 
     return {
         "full": compare(real, synth),
         "half_synth": compare(real_a, synth_half),
         "half_real": compare(real_a, real_b),
-        "distances": distance_scores(real, synth, kinds, decimals),
+        "distances": distance_scores(real, synth, types, decimals),
         "sizes": {"real": len(real), "synthetic": len(synth), "half": half,
                   "variables": p, "pairs": len(pairs), "triples": len(triples)},
     }

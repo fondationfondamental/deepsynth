@@ -965,9 +965,11 @@ def generate_html_report(
 
     scores = None
     if score_settings is not None:
-        scores = compute_global_scores(
-            df_real[columns], df_synth[columns], {i["col"]: i["kind"] for i in infos}, **score_settings
-        )
+        # the scores need each column's type ("continue", "ord" or "cat"); without column_types,
+        # the guessed kind of each column stands in (numeric -> continue, other -> cat)
+        types = ({c: column_types[c] for c in columns} if column_types is not None
+                 else {i["col"]: ("continue" if i["kind"] == "numeric" else "cat") for i in infos})
+        scores = compute_global_scores(df_real[columns], df_synth[columns], types, **score_settings)
 
     card_html = []
     for i in infos:
@@ -1150,6 +1152,42 @@ def generate_html_report(
     return output_path
 
 
+def read_report_inputs(real_csv: str, synthetic_csv: str, patient_id_name: str
+                       ) -> tuple[pd.DataFrame, pd.DataFrame, dict[str, str]]:
+    """Read the processed dataset (type row first) and the synthetic table for the report.
+
+    Args:
+        real_csv (str): The processed dataset; row 0 holds each column's type.
+        synthetic_csv (str): The synthetic table.
+        patient_id_name (str): The patient-id column of the processed dataset.
+
+    Returns:
+        tuple[pd.DataFrame, pd.DataFrame, dict[str, str]]: The real data, the synthetic data, and the
+            type of every column except the patient id ("continue", "ord" or "cat").
+
+    Raises:
+        ValueError: If the real dataset has no patient-id column or unknown column types, or the
+            synthetic table misses columns of the real dataset.
+    """
+    raw = pd.read_csv(real_csv, low_memory=False)
+    type_row = raw.iloc[0]                        # row 0 of the processed dataset: the type of each column
+    # every column must be numeric; parsed with pd.to_numeric like the evaluation step (load_typed_real):
+    # astype(float) rounds some values to the neighbouring float, and the scores would differ in the last digit
+    real = raw.iloc[1:].apply(pd.to_numeric)
+    syn = pd.read_csv(synthetic_csv, low_memory=False)
+
+    if patient_id_name not in real.columns:
+        raise ValueError(f"{real_csv}: no column named '{patient_id_name}' (patient_id_name)")
+    column_types = {c: str(type_row[c]) for c in real.columns if c != patient_id_name}
+    bad = {c: t for c, t in column_types.items() if t not in ("continue", "ord", "cat")}
+    if bad:
+        raise ValueError(f"{real_csv}: unknown column types in row 0: {dict(list(bad.items())[:5])}")
+    missing = [c for c in real.columns if c != patient_id_name and c not in syn.columns]
+    if missing:
+        raise ValueError(f"{synthetic_csv} is missing columns of the real dataset: {missing}")
+    return real, syn, column_types
+
+
 def write_report(cfg: Config, experiment: Experiment) -> None:
     """Write the HTML report: distributions, correlations and global scores, real vs synthetic.
 
@@ -1159,8 +1197,7 @@ def write_report(cfg: Config, experiment: Experiment) -> None:
             writes diffusion/report.html).
 
     Raises:
-        ValueError: If the real dataset has no patient-id column or unknown column types, or the
-            synthetic table misses columns of the real dataset.
+        ValueError: If the inputs are not as expected (see read_report_inputs).
     """
     real = experiment.dataset_csv
     synthetic = experiment.synthetic_csv
@@ -1178,20 +1215,7 @@ def write_report(cfg: Config, experiment: Experiment) -> None:
     match_decimals = r.match_decimals
     seed = r.seed
 
-    real = pd.read_csv(real, low_memory=False)
-    type_row = real.iloc[0]                       # row 0 of the processed dataset: the type of each column
-    real = real.iloc[1:].astype(np.float64)       # every column must be numeric
-    syn = pd.read_csv(synthetic, low_memory=False)
-
-    if patient_id_name not in real.columns:
-        raise ValueError(f"{real}: no column named '{patient_id_name}' (patient_id_name)")
-    column_types = {c: str(type_row[c]) for c in real.columns if c != patient_id_name}
-    bad = {c: t for c, t in column_types.items() if t not in ("continue", "ord", "cat")}
-    if bad:
-        raise ValueError(f"{real}: unknown column types in row 0: {dict(list(bad.items())[:5])}")
-    missing = [c for c in real.columns if c != patient_id_name and c not in syn.columns]
-    if missing:
-        raise ValueError(f"{synthetic} is missing columns of the real dataset: {missing}")
+    real, syn, column_types = read_report_inputs(real, synthetic, patient_id_name)
 
     generate_html_report(
         df_real=real,

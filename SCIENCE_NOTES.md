@@ -321,3 +321,45 @@ differ from the values decoded at generation, the fusion is tuned on other value
 
 **Decide:** keep it, or give the decoder masks of 1 in the fusion too (as at generation). That changes the fusion
 training and every later result.
+
+### 23. A missing conditioning value is treated as "no condition"
+**What the code does.** In `prepare_conditions` (`deepsynth/diffusion/conditions.py:103`), a missing conditioning
+value (empty cell or negative code) gets the token `c`, where `c` is the number of categories of that column. Each
+column has one embedding per token, and index `c` is also that column's "no condition" token
+(`deepsynth/diffusion/tab_ddpm/modules.py:529-531`): the conditioning dropout in training (`diffusion.p_uncond`, all
+the columns of a patient at once, `modules.py:558-565`) and the unconditional pass of classifier-free guidance
+(`deepsynth/diffusion/tab_ddpm/gaussian_multinomial_diffsuion.py:1090`) use it. So a patient whose sex is missing
+is, for the model, conditioned on its arm only, with "no condition" for sex. At generation the conditions are drawn
+from the training patients, so some generated rows carry this token for a column: they are generated without
+condition on that column.
+
+**Why it matters.** "Unknown sex" and "no condition on sex" share one embedding: the model cannot tell a patient
+whose sex is unknown from one whose sex was hidden for the guidance, and the unconditional side of the guidance is
+learned partly from patients with a missing value.
+
+**Decide:** keep it, or give "missing" its own token, separate from "no condition" (that changes the conditions,
+the training and every later result).
+
+### 24. The generated latents are corrected several times after sampling
+**What the code does.** After the reverse diffusion, the generated latents go through:
+1. a clip to `[diffusion.clip_low, diffusion.clip_high]` (`deepsynth/diffusion/sample.py:288`);
+2. a rescaling of every dimension to the mean and std of the training latents ("moment matching",
+   `deepsynth/diffusion/sample.py:96-108`), applied after the clip, so values can leave the clip range again;
+3. at decoding, the 1.5x rule on the std of each block (`deepsynth/fusion/decode.py:170-195`);
+4. in the continuous decoder, a rescaling to std 1 when the std is above 1.2 (`deepsynth/vae_continue/decode.py`).
+
+Inside the chain, the predicted clean latent is also clamped to a range fixed in the code ([-6, 6] with `x0`),
+independent of the config.
+
+**What it does to the search score.** The score adds `diffusion.score_latent_weight * (mean |mean| + mean |std - 1|)`
+of the generated latents. After step 2 these statistics are fixed by the training latents, not by the candidate. In
+the reference schizo search, all 5 candidates have exactly the same values (`latent_mean_abs` 0.008911,
+`latent_std_abs_err` 0.006686, i.e. 0.00312 of each score): this term never changes the ranking, and the candidates
+are ranked by the decoded-data terms only.
+
+**Why it matters.** The synthetic data's marginal scale per latent dimension is imposed after sampling rather than
+learned, and the score's latent term, meant as a guardrail against drifting latents, cannot detect a drift that
+step 2 has already corrected.
+
+**Decide:** keep these corrections (and drop or keep the latent term of the score), or remove some of them and
+compute the latent term before the rescaling. Either changes the search and every later result.

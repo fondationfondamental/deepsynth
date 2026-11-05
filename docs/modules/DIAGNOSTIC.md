@@ -1,129 +1,40 @@
-# Diagnostic
+# Diagnostic tools: `deepsynth/diagnostics/`
 
-This folder contains some diagnostic scripts designed to evaluate the quality of the synthetic data generation pipeline:
+Stand-alone analysis tools, written during an earlier version of the project, to look for where the quality of the
+synthetic data degrades (VAE, latents, diffusion, decoding). **They are not part of the pipeline**, and
+`run_pipeline.py` never runs them.
 
-**VAE → Latent Diffusion → Decoding → Rescaling**
+How they work:
+- Each tool is a plain script: it runs as soon as it is launched, and has no command line.
+- It reads fixed file paths written at its top. These paths come from that earlier version (`data/AllSZ_...csv`,
+  `exp/vae/...`, `exp/diffusion/...`, `exp/Face_BP/...`), not from the experiment folders of the current pipeline.
+- To use one: edit the paths at its top to the files of an experiment folder, then run it from the repository root,
+  in the activated `.venv`:
 
-The scripts focus on identifying where potential degradation may occur:
-- in the VAE latent space,
-- during diffusion sampling,
-- during decoding,
-- or in the final synthetic tabular data.
+```bash
+python -m deepsynth.diagnostics.<tool>      # e.g. python -m deepsynth.diagnostics.cluster
+```
 
----
+Several tools compare the real data with **"VAE synthetic data"** (`exp/vae/synth_vae_best_encoded.csv`), a table
+made by the single VAE of that earlier version. The current pipeline, with its two VAEs, writes no such table, so
+these tools cannot be used on a current experiment without being adapted.
 
-# Purpose
+## The tools
 
-These diagnostics help assess:
+| Tool | What it analyses | With a current experiment |
+|---|---|---|
+| `analyse_vae_improvements.py` | real vs "VAE synthetic" vs diffusion synthetic: variance preservation, Wasserstein distance per variable, correlations | needs a "VAE synthetic" table: no current equivalent |
+| `complete_diagnostic.py` | the latents of the single VAE and of the diffusion, then the decoded data (Wasserstein, variances, correlations within each multi-item scale) | needs a "VAE synthetic" table and one VAE latent file (there are now two VAEs) |
+| `correlation_preservation_analysis.py` | correlation structure: real vs "VAE synthetic" vs diffusion synthetic (strong correlations, largest losses, overall similarity) | needs a "VAE synthetic" table |
+| `diffusion_reconstruction_diagnostic.py` | whether the diffusion degrades the decoded data compared with the VAE alone (Wasserstein, correlations, variances) | needs a "VAE synthetic" table |
+| `latent_distribution_comparison.py` | generated latents vs VAE latents (mean, variance, percentiles, extreme values) | looks for a file `sampled_latents*.npy` under `exp/diffusion/run`; the current generated latents are `diffusion/run/X_num_train.npy`, and the VAE latents are in two files |
+| `vae_latent_distribution_analysis.py` | one latent file against the prior N(0, I): statistics, variance per dimension, skewness, kurtosis, extreme values | works with any latent file, e.g. `vae_cat/trained_model/latents/latents_run<k>.npy`, after editing its path |
+| `diagnose_correlations_pipeline.py` | the correlations step by step: real data, the reconstruction of each VAE, both together, the joint latents, the synthetic data | every input exists in an experiment folder (`processed/dataset.csv`, `vae_cat/reconstructed_cat.csv`, `vae_continue/reconstructed_cont.csv`, `joint_latents/latents_joint.npy`, `diffusion/synthetic_data_full.csv`), after editing its 5 paths and its output folder |
+| `cluster.py` | groups of strongly correlated variables (Spearman \|r\| > 0.8, as a graph) | `processed/dataset.csv`, after editing its path |
+| `correlation.py` | the Spearman correlation heatmap of a processed dataset (interactive, Plotly) | `processed/dataset.csv`, after editing its path |
+| `correlation_latent.py` | the correlations between the variables of a processed dataset and the dimensions of a latent file | a processed dataset and a latent file, after editing the two paths |
+| `latent_distribution.py` | mean, std and approximate KL of each latent dimension, against N(0, 1) | any latent file, after editing `PATH` and `OUTPUT_DIR` |
+| `comparaison.py` | an HTML report, real vs synthetic: descriptive statistics, histograms, statistical tests, correlations, PCA | needs an HTML template `data-tabular.html`, which is not in the repository |
 
-- Distribution fidelity relative to real data  
-- Variance preservation  
-- Correlation structure preservation  
-- Latent space calibration  
-- Reconstruction quality after diffusion  
-- Potential bottlenecks in the VAE or diffusion components
-
-The scripts are meant for **analysis and debugging**.
-
----
-
-# Folder Contents
-
-## 1. `analyse_vae_ameliorations.py`
-
-Compares **real data**, **VAE synthetic data**, and **diffusion synthetic data** to identify where the VAE loses information and where diffusion improves results.
-
-### Includes
-- Variance preservation analysis  
-- Wasserstein distance comparisons  
-- Variables most improved by diffusion  
-- Variables already well modeled by VAE  
-- Correlation structure preservation diagnostics
-
-### Use when
-- Evaluating VAE weaknesses  
-- Measuring how much diffusion compensates for them  
-- Deciding whether improving the VAE is worth it
-
----
-
-## 2. `correlation_preservation_analysis.py`
-
-Dedicated analysis of correlation preservation.
-
-### Includes
-- Full correlation matrix comparison
-- Strong correlation preservation
-- Largest pairwise correlation losses
-- Global correlation matrix similarity
-
-### Use when
-- Validating multivariate dependency preservation
-- Checking whether synthetic data keeps variable relationships
-
-
----
-
-## 3. `complete_diagnostic.py`
-
-End-to-end diagnostic of:
-- latent distributions
-- decoded synthetic data
-- Wasserstein reconstruction quality
-- variable variances
-- intra-scale correlations
-
-### Use when
-- Performing full pipeline diagnostics
-- Looking for degradation after rescaling
-- Evaluating overall synthetic data quality
-
-
----
-
-## 4. `latent_distribution_comparison.py`
-
-Compares sampled diffusion latents against original VAE latents.
-
-### Includes
-- Mean / variance comparisons
-- Percentiles
-- Extreme value analysis
-- Latent variance ratio diagnostics
-
-### Use when
-- Debugging diffusion sampling behavior
-- Investigating latent variance explosions or collapse
-
-
----
-
-## 5. `diffusion_reconstruction_diagnostic.py`
-
-Focused diagnostic of diffusion reconstruction quality.
-
-### Includes
-- Variable-level Wasserstein distances
-- Multi-item scale correlation preservation
-- Variance preservation checks
-
-### Use when
-- Evaluating whether diffusion degrades decoded outputs
-- Comparing VAE reconstruction vs diffusion reconstruction
-
-
----
-
-## 6. `vae_latent_distribution_analysis.py`
-
-Analyzes the structure of the VAE latent space itself.
-
-### Includes
-- Global latent distribution statistics
-- Per-dimension variance diagnostics
-- Skewness / kurtosis
-- Extreme latent value detection
-
-### Use when
-- Verifying whether latent space matches Gaussian prior assumptions
-- Diagnosing whether problems originate in the VAE itself
+The scores used by the pipeline itself (fidelity, privacy, the HTML report) are not computed by these tools: see the
+steps `evaluate_fidelity`, `evaluate_privacy` and `write_report` in `START_HERE.md`.

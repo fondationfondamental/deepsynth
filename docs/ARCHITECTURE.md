@@ -3,11 +3,6 @@
 How the code of this repository is organised, how the pipeline runs, and what protects the
 reproducibility of the results. Read this before changing the code or adding a step.
 
-> **Status (October 2026): refactor in progress** ([REFACTOR_PLAN.md](REFACTOR_PLAN.md)).
-> - Done: the `deepsynth/` package and the pure-Python pipeline described here.
-> - Still to do: the analysis and diagnostic tools (their hard-coded paths), and the documentation
->   pages in `docs/modules/`, `START_HERE.md` and `install.py`.
-
 ---
 
 ## 1. The method in one picture

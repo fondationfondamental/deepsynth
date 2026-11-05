@@ -2,6 +2,22 @@
 
 DeepSynth generates synthetic clinical tabular data: 2 VAEs (categorical / continuous) -> fusion -> latent diffusion -> decode.
 
+## Documentation
+
+This page explains how to install, configure and run the pipeline. The detailed documentation of the code and of
+each part of the method is in the `docs/` folder:
+
+- `docs/ARCHITECTURE.md`: how the code is organised (the `deepsynth/` package) and how the pipeline runs.
+- `docs/modules/`: one page per part of the method, with its files, its steps, its settings and what the code does:
+  - `PREPROCESSING.md`: from the raw CSV files to the processed dataset;
+  - `VAE_CAT.md`: the categorical/ordinal VAE;
+  - `VAE_CONT.md`: the continuous VAE;
+  - `JOINT_PIPELINE.md`: the fusion of the two latent spaces, and the decoding back to a table;
+  - `CROSS_ATTENTION.md`: the fusion module (`LatentFusion`) itself;
+  - `DIFFUSION.md`: the conditional diffusion model;
+  - `DIAGNOSTIC.md`: the stand-alone analysis tools.
+- `SCIENCE_NOTES.md` (at the root): the open scientific questions, to decide.
+
 ## Install
 
 ```bash
@@ -199,5 +215,4 @@ A few numbers stay in the code on purpose, because they are not experiment setti
 ## Notes
 
 - `SCIENCE_NOTES.md`: open scientific questions (for example, there is no holdout of patients from the training, so privacy cannot be tested the standard way).
-- `docs/ARCHITECTURE.md`: how the code is organised and how the pipeline runs.
-- `docs/modules/`: one page per part of the method (preprocessing, the two VAEs, fusion, diffusion, diagnostics).
+- The detailed documentation: see [Documentation](#documentation) at the top of this page.

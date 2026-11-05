@@ -1,7 +1,7 @@
 import pandas as pd
 import plotly.express as px
 
-# --- Lecture du CSV ---
+# --- Read the CSV ---
 raw = pd.read_csv("data/AllSZ_processed.csv", sep=",", encoding="utf-8-sig", low_memory=False)
 
 columns = raw.columns.astype(str).str.strip().str.lower()
@@ -17,11 +17,11 @@ numeric_cols = df_processed.columns[metadata.isin(["continue", "ord", "cat"])]
 df_numeric = df_processed[numeric_cols].apply(pd.to_numeric, errors="coerce")
 
 
-# minimum 10 valeurs et au moins 2 différentes
+# at least 10 values, and at least 2 different ones
 df_numeric = df_numeric.loc[:, df_numeric.count() > 10]
 df_numeric = df_numeric.loc[:, df_numeric.nunique() > 1]
 
-# Corrélation Spearman
+# Spearman correlation
 df_numeric.columns = df_numeric.columns.astype(str)
 corr_matrix = df_numeric.corr(method="spearman")
 

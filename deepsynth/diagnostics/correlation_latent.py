@@ -2,7 +2,7 @@ import pandas as pd
 import numpy as np
 import plotly.express as px
 
-# --- Lecture du CSV ---
+# --- Read the CSV ---
 raw = pd.read_csv("data/AllSZ_processed.csv", sep=",", encoding="utf-8-sig", low_memory=False)
 
 columns = raw.columns.astype(str).str.strip().str.lower()
@@ -26,10 +26,10 @@ fig1 = px.imshow(
     color_continuous_scale="RdBu_r",
     aspect="auto"
 )
-fig1.update_layout(title="Correlation heatmap (réelles)", width=1000, height=900)
+fig1.update_layout(title="Correlation heatmap (real)", width=1000, height=900)
 fig1.show()
 
-# Charger l'espace latent
+# Load the latent space
 Z = np.load("data/AllSZ_latents_run4.npy")
 df_latent = pd.DataFrame(Z, columns=[f"z{i}" for i in range(Z.shape[1])])
 
@@ -43,7 +43,7 @@ fig2 = px.imshow(
 fig2.update_layout(title="Correlation heatmap (latent space)", width=1000, height=900)
 fig2.show()
 
-# Corrélation variables réelles ↔ latent
+# Correlation between the real variables and the latent dimensions
 df_combined = pd.DataFrame(
     np.concatenate([df_numeric.to_numpy(), Z], axis=1),
     columns=list(df_numeric.columns) + [f"z{i}" for i in range(Z.shape[1])]

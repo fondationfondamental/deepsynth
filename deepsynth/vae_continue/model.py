@@ -555,13 +555,13 @@ def ssim_correlation_loss_cont(
     C_hat  = _norm(num_mu).T  @ _norm(num_mu)  / num_mu.shape[0]
     C_real = _norm(x_num_clean).T @ _norm(x_num_clean) / x_num_clean.shape[0]
 
-    # L1 masquée globale (avant tout tri — capture toutes les corrélations)
+    # Global masked L1 (before any reordering: captures every correlation)
     mask = (C_real.abs() > mask_threshold).float()
     if mask.sum() < 4:
         return torch.tensor(0.0, device=device)
     l1 = (mask * (C_hat - C_real).abs()).sum() / (mask.sum() + 1e-8)
 
-    # SSIM sur matrices triées par clustering hiérarchique
+    # SSIM on the matrices reordered by hierarchical clustering
     order = _cluster_order(C_real)
     C_real_s = C_real[order][:, order]
     C_hat_s  = C_hat[order][:, order]
@@ -925,7 +925,7 @@ def train_vae(
         epoch_rec_ord /= train_samples
 
         if epoch >= epochs - 10:
-            pass  # beta ne change plus
+            pass  # beta does not change any more
         else:
             e = epoch_kld - target_kld
             P_term = Kp * e

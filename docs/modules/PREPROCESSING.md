@@ -1,49 +1,60 @@
-# 📚 Documentation for preprocessing folder `scripts/preprocessing`
+# Preprocessing: `deepsynth/preprocessing/`
 
-## 🎯 Overview
+The first step of the pipeline, `build_dataset`. It turns the raw CSV files into the encoded dataset the two VAEs
+are trained on, and keeps what is needed to turn encoded data back into the original units and labels.
 
-This folder turns the raw CSV data into the encoded and normalized dataset used for VAE training, and back.
-
----
-
-## 📂 Structure of files
+## Files
 
 ```
-scripts/preprocessing/
-├── build_dataset.py           # processed dataset from a single CSV or a folder of tables (pipeline stage prepare_processed)
-└── decode_dataset.py          # processed (encoded) data back to the original units and labels
+deepsynth/preprocessing/
+├── build_dataset.py     the step build_dataset: raw CSV files -> processed/ of the experiment
+├── check_input.py       the checks of the input files against the config (dry run, and start of every run)
+├── decode_dataset.py    encoded table -> original units and labels (used by the step decode_synthetic)
+└── add_type_row.py      a separate tool, not used by the pipeline: copies the type row of a processed
+                         dataset onto another CSV with the same column names
 ```
 
----
+## Input
 
-## 📄 Detailed script descriptions
+One CSV with one row per patient (`input.mode: single`), or a folder of CSV files with one visit kept per patient
+(`input.mode: tables`). In every file: row 1 = column names, row 2 = types (`cat`, `ord`, `continue`, `heure`),
+then the data. The format, with examples: [START_HERE.md, Input data](../../START_HERE.md#input-data).
 
-### **`build_dataset.py`**
+## What `build_dataset` does, in order
 
-**Goal** : Build the processed dataset. This is the script the pipeline runs (stage `prepare_processed`); in the pipeline its arguments come from the `input:` and `preprocessing:` sections of the run config.
+1. **Read** the CSV, or every table of the folder, keeping the patient id and the typed columns. Columns with more
+   than `preprocessing.max_missing` missing values are dropped (in tables mode, table by table).
+2. **Tables mode:** keep the selected visit of each patient (`input.visit`), then join the tables on the patient id
+   (a patient missing from one table is dropped). In both modes the rows are then sorted by patient id.
+3. **Continuous columns** (`continue`): a leading `<` is removed (`<5` -> 5), the values are clipped to the
+   percentiles `preprocessing.clip_percentiles`, then quantile-transformed to a normal distribution
+   (`preprocessing.quantile_transformer.n_quantiles` and `.seed`). Missing values stay missing.
+4. **Time columns** (`heure`): each becomes two columns, `<name>_sin` and `<name>_cos`, quantile-transformed like
+   the continuous columns.
+5. **Categorical and ordinal columns** (`cat`, `ord`): a column where one value is more than `preprocessing.max_dominance`
+   of its non-missing values is dropped; the others are encoded as integer codes (0, 1, 2, ...). Missing = `-1`.
 
-**Usage** (normally through `python run_pipeline.py --config ...`):
+## Outputs, in `processed/` of the experiment
+
+- `dataset.csv`: row 0 = the type of each column, then one row per patient. Columns in this order: patient id
+  (`input.patient_id_name`), continuous, time (`_sin`, `_cos`), categorical, ordinal.
+- `metadata.json`: the lists of continuous, ordinal, categorical and time columns, and for each categorical or
+  ordinal column its legend (code -> original value; `-1` = missing).
+- `quantile_transformers.pkl`: the fitted quantile transformer of each continuous and time column.
+
+`decode_dataset` uses `metadata.json` and `quantile_transformers.pkl` to turn the synthetic table back into the
+original units and labels (`diffusion/synthetic_data_decoded.csv`).
+
+## How to run it
+
+In the pipeline: `python run_pipeline.py --config my_run.config.yaml` (it is the first step).
+
+Alone, on an existing experiment folder (for example to try other preprocessing settings):
+
 ```bash
-# one merged CSV
-python scripts/preprocessing/build_dataset.py --mode single --input_csv data.csv --patient_id_prefix usubjid ...
-# a folder of per-table CSVs
-python scripts/preprocessing/build_dataset.py --mode tables --data_dir tables/ --patient_id_prefix usubjid \
-    --visit_table visits.csv --visit_column id_visit --visit_value 2 --visit_key_prefix visitnum ...
+python -m deepsynth.preprocessing.build_dataset --config my_run.config.yaml --experiment experiments/<folder>
+python -m deepsynth.preprocessing.build_dataset --config my_run.config.yaml --experiment experiments/<folder> \
+       --set preprocessing.max_missing=0.9
 ```
-Run it with `--help` for the full list (thresholds, clipping, quantile transformer, outputs).
 
-**Input** : every CSV has row 1 = names, row 2 = types (`cat`, `ord`, `continue`, `heure`), then the patients.
-- `single`: one merged CSV, one row per patient.
-- `tables`: every `*.csv` of the folder. One visit per patient is kept using the visit table, then the tables are inner-joined on the patient id (patients missing from a table are dropped). Tables with no typed column are skipped.
-
-**Process** : keep typed columns, drop columns above `--max_missing`, clip and quantile-transform continuous columns, drop cat/ord columns above `--max_dominance` and integer-encode the rest, encode `heure` as sin/cos.
-
-**Output** : the processed CSV (row 1 = types), a JSON legend and the fitted quantile transformers.
-
----
-
-### **`decode_dataset.py`**
-
-**Goal** : Turn an encoded table (integer category codes, quantile-normalized continuous values) back into the original units and labels, using the JSON legend and the quantile transformers written by `build_dataset.py`. The pipeline runs it at the end of the decoding of the synthetic data (`synthetic_data_decoded.csv`).
-
-**Usage** : run it with `--help` for its arguments (input CSV, output CSV, metadata JSON, quantile transformers).
+`--set` changes one setting of the config for this run only.

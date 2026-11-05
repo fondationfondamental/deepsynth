@@ -1,220 +1,130 @@
-# Documentation — `scripts/joint_pipeline`
+# Fusion of the two latent spaces: `deepsynth/fusion/`
 
-## Overview
+The link between the two VAEs and the diffusion model. The latents of the categorical/ordinal VAE and of the
+continuous VAE are normalised, **enriched with each other** by a cross-attention module (`LatentFusion`), then
+concatenated into one joint latent per patient: the data the diffusion model learns. A baseline without the fusion
+(the two latent spaces side by side) is built and checked too. After the diffusion, the generated joint latents are
+split and decoded by the two VAEs back into a table.
 
-This folder implements the joint latent space stage of the DeepSynth pipeline.
-It bridges the two VAE encoders (cat/ord and continuous) and the downstream diffusion model.
-
-The core idea is to **enrich** each VAE latent space with cross-modal information before
-concatenating them into a single joint representation for diffusion training and sampling.
-
----
-
-## File structure
+## Files
 
 ```
-scripts/joint_pipeline/
-├── cross_attention.py       # LatentFusion: bidirectional cross-attention module
-├── train_fusion.py          # Train LatentFusion on the real cross-correlation target
-├── encode_joint_latents.py  # Encode, fuse, and concatenate cat/ord + continuous latents
-└── decode_joint_latents.py  # Split and decode joint latents back into tabular columns
+deepsynth/fusion/
+├── cross_attention.py   LatentFusion (the module and its loss), and the decoding used by its loss
+├── train.py             the step train_fusion
+├── encode.py            encode_joint_latents, and the steps copy_latents, encode_baseline, encode_with_fusion
+└── decode.py            decode_joint_latents, and the steps check_baseline, check_fusion, decode_synthetic
 ```
 
----
+The fusion module itself (tokens, attention, loss): [CROSS_ATTENTION.md](CROSS_ATTENTION.md).
 
-## Execution order
-
-```
-vae_cat_train  +  vae_continue_train
-    → copy_latents              (copy best latent arrays, no fusion)
-    → train_fusion              (train LatentFusion cross-attention module)
-    → encode_joint_latents      (apply fusion, normalise, concatenate → latents_joint.npy)
-    → [diffusion stages]
-    → decode_joint_latents      (split → decode each block as subprocess → merge CSV)
-```
-
----
-
-## Script descriptions
-
-### `cross_attention.py`
-
-Defines `LatentFusion`, the bidirectional cross-attention fusion module.
-
-Each latent vector (cat/ord and continuous) is projected into a sequence of small feature
-tokens. The two token sequences then **attend to each other** via cross-attention:
-continuous tokens attend to cat tokens, and cat tokens attend to continuous tokens.
-A mean-pool over tokens followed by a residual output projection then updates each
-latent in-place.
+## Steps, in order
 
 ```
-z_cat  (B, d_cat)   →  in_proj  →  (B, n_tok_cat,  d_tok)  +  feat_emb
-z_cont (B, d_cont)  →  in_proj  →  (B, n_tok_cont, d_tok)  +  feat_emb
-
-cont tokens  attend to  cat tokens   →  delta_cont  →  z_cont + delta_cont
-cat  tokens  attend to  cont tokens  →  delta_cat   →  z_cat  + delta_cat
+copy_latents         ->  joint_latents/          the two VAEs' latents, normalised and concatenated (no fusion)
+train_fusion         ->  joint_latents/          fusion_checkpoint.pth, fusion_config.json
+encode_baseline      ->  joint_latents_nocross/  the joint latents without fusion (the baseline)
+check_baseline       ->  joint_latents_nocross/reconstructed_nocross.csv
+encode_with_fusion   ->  joint_latents/          the joint latents with the trained fusion (used by the diffusion)
+check_fusion         ->  joint_latents/reconstructed_joint.csv
+   [diffusion]
+decode_synthetic     ->  diffusion/synthetic_data_full.csv, diffusion/synthetic_data_decoded.csv
 ```
 
-**Key design choices:**
+They run in the pipeline (`python run_pipeline.py --config my_run.config.yaml`), or alone on an existing
+experiment folder. `train.py` has one step; `encode.py` and `decode.py` have three, so the step is named:
 
-| Parameter | Value | Role |
-|-----------|-------|------|
-| `d_tok` | config `fusion.token_dim` (32 in the original setting, = hidden_dim//4) | Token dimension, kept small to avoid overparameterising `in_proj` |
-| `max_tokens` | config `fusion.max_tokens` (32) | Hard cap on tokens per modality: with more features, several share a token |
-| `n_tok_cat/cont` | min(n_features, max_tokens) | One token per feature, capped; saved in the checkpoint |
-| `out_proj` init | zeros | Identity at the start of training; fusion is learned incrementally |
-
-**Loss (during training):**
-```
-MSE(C_batch, C_real)  +  0.05 * MSE(z_enriched, z_original)
-```
-- `C_real`: true cross-correlation matrix between cat/ord and continuous features,
-  computed once before training by decoding all real latents through the frozen VAEs. It has one
-  row per categorical column and per ordinal column (`n_cat + n_ord`), and one column per
-  continuous column. The decoding is done in one shared function (`decode_cat_features` in
-  `cross_attention.py`) used for both `C_real` and the per-batch table, and the run stops if the
-  number of decoded columns is not `n_cat + n_ord`. There is no fallback loss: if a decoder or
-  `C_real` is missing, the run stops.
-- The reconstruction regulariser (weight 0.05) prevents latent collapse.
-
----
-
-### `train_fusion.py`
-
-Trains the `LatentFusion` module.
-
-**Training loop:**
-
-1. Load and normalise the cat/ord and continuous latent arrays (same normalisation as
-   `encode_joint_latents.py` so that encoded fusion weights are compatible).
-2. Load both frozen VAE decoders from their best checkpoints (selected automatically).
-3. Decode **all real latents** to feature space to compute `C_real` once.
-4. Train `LatentFusion` with Adam + cosine annealing LR for 300 epochs:
-   - gradient clipping at `fusion.grad_clip`
-   - best checkpoint saved across all epochs
-5. Save `fusion_checkpoint.pth` and `fusion_config.json`.
-
-**Hyperparameters (as used in the pipeline):**
-
-| Parameter | Value | Role |
-|-----------|-------|------|
-| `--nhead` | (required, config `fusion.nhead`) | Attention heads of the cross-attention |
-| `--hidden_dim` | (required, config `fusion.hidden_dim`) | FFN width in LatentFusion |
-| `--token_dim` | (required, config `fusion.token_dim`) | Width of one feature token |
-| `--max_tokens` | (required, config `fusion.max_tokens`) | Cap on tokens per side |
-| `--epochs` | (required, config `fusion.epochs`) | Training length |
-| `--batch_size` | (required, config `fusion.batch_size`) | Mini-batch size |
-| `--lr` | (required, config `fusion.lr`) | Initial LR |
-| `--lr_final_ratio` | (required, config `fusion.lr_final_ratio`) | LR at the end of the cosine decay = lr x this |
-| `--grad_clip` | (required, config `fusion.grad_clip`) | Gradient-norm clipping |
-| `--loss_recon_weight` | (required, config `fusion.loss_recon_weight`) | Weight of the reconstruction regulariser |
-| `--dropout` | (required, config `fusion.dropout`) | Dropout in attention and FFN |
-
-The values used in the original setting are in `run.config.example.yaml`. None is built into the code,
-and the encode step rebuilds the fusion from the sizes stored in its checkpoint (no fallback).
-
-**Outputs:**
-- `exp/joint_latents/fusion_checkpoint.pth` — trained weights + architecture metadata
-- `exp/joint_latents/fusion_config.json` — architecture parameters for reconstruction
-
-**Usage:**
 ```bash
-PYTHONPATH=. python scripts/joint_pipeline/train_fusion.py \
-    --cat_latents  exp/joint_latents/latents_cat.npy \
-    --cont_latents exp/joint_latents/latents_cont.npy \
-    --output_dir   exp/joint_latents \
-    --nhead 4 --hidden_dim 128 --token_dim 32 --max_tokens 32 --dropout 0.1 \
-    --epochs 300 --batch_size 256 --lr 3e-4 --lr_final_ratio 0.05 --grad_clip 1.0 --loss_recon_weight 0.05 \
-    --vae_cat_metrics  exp/vae_cat/run_metrics.csv \
-    --vae_cont_metrics exp/vae_continue/run_metrics.csv
+python -m deepsynth.fusion.train  --config my_run.config.yaml --experiment experiments/<folder>
+python -m deepsynth.fusion.encode encode_baseline --config my_run.config.yaml --experiment experiments/<folder>
+python -m deepsynth.fusion.decode decode_synthetic --config my_run.config.yaml --experiment experiments/<folder>
 ```
 
----
+Settings: `fusion.*` (the module and its training) and `decoding.*` (the decoding of the synthetic data).
 
-### `encode_joint_latents.py`
+## Which VAE run
 
-Combines the best cat/ord and continuous latent arrays into a single joint representation.
+Every step uses the same run of each VAE: the lowest score among the runs whose β converged (`beta_ok`), read
+from `vae_cat/run_metrics.csv` and `vae_continue/run_metrics.csv` (`deepsynth/utils/vae_runs.py`). Its latents
+are always decoded with its own checkpoint.
 
-**Steps:**
-1. Select the best checkpoint for each VAE from its metrics CSV (`beta_ok=True`, lowest score).
-2. Copy the matching `.npy` latent arrays into `out_dir`.
-3. Normalise each latent array to mean=0, std=1 per dimension.
-4. Optionally apply the trained `LatentFusion` module.
-5. Concatenate along the feature dimension and save.
+## Encoding (`encode.py`, `encode_joint_latents`)
 
-The normalisation statistics (`cat_mean`, `cat_std`, `cont_mean`, `cont_std`) are stored
-in `joint_config.json` and used by `decode_joint_latents.py` to reverse the transform
-before passing latents to the VAE decoders.
+1. Take the latents of the chosen run of each VAE (copied as `latents_cat.npy` and `latents_cont.npy`).
+2. Normalise each to mean 0 and std 1 per dimension. The means and stds are saved in `joint_config.json` (a
+   dimension with std below 1e-8 keeps std 1).
+3. With the fusion (`encode_with_fusion` only): rebuild `LatentFusion` with the sizes stored in its checkpoint
+   (the step stops if one is missing) and apply it to the normalised latents. The enriched latents are not
+   normalised again.
+4. Concatenate the two blocks: `latents_joint.npy`, of width `z_dim_cat + z_dim_cont`.
 
-**Output files:**
+`copy_latents` and `encode_baseline` do the same without step 3, in `joint_latents/` and
+`joint_latents_nocross/`. `encode_with_fusion` then writes `joint_latents/` again: its `latents_joint.npy` and
+`joint_config.json` replace those of `copy_latents`.
 
-| File | Shape | Description |
-|------|-------|-------------|
-| `latents_cat.npy` | (N, z_dim_cat) | Cat/ord VAE latents |
-| `latents_cont.npy` | (N, z_dim_cont) | Continuous VAE latents |
-| `latents_joint.npy` | (N, z_dim_cat + z_dim_cont) | Fused, normalised joint latents |
-| `joint_config.json` | — | Dimensions, checkpoint paths, normalisation stats |
+Files of a folder:
 
-**CLI flags:**
+| File | Shape | Content |
+|---|---|---|
+| `latents_cat.npy` | (N, z_dim_cat) | the categorical/ordinal VAE's latents |
+| `latents_cont.npy` | (N, z_dim_cont) | the continuous VAE's latents |
+| `latents_joint.npy` | (N, z_dim_cat + z_dim_cont) | the joint latents (normalised; enriched in `joint_latents/`) |
+| `joint_config.json` | | the sizes, the chosen runs, the normalisation statistics, the fusion settings |
 
-| Flag | Default | Role |
-|------|---------|------|
-| `--use_cross_attention` | True | Apply LatentFusion before concatenation |
-| `--no_cross_attention` | — | Skip fusion (simple concatenation) |
-| `--no_normalize` | — | Keep raw VAE latents (skip per-dim normalisation) |
-| `--fusion_checkpoint` | None | Path to trained fusion weights |
+## Training the fusion (`train.py`, step `train_fusion`)
 
----
+1. Load the two latent arrays of `joint_latents/` and normalise them as in the encoding.
+2. Load the two VAEs of the chosen runs, frozen (`deepsynth/utils/vae_rebuild.py`, strict loading).
+3. Compute `C_real` once: decode all real latents with the frozen VAEs, then take the correlation between each
+   categorical/ordinal column (rows) and each continuous column (columns).
+4. Train `LatentFusion` (seed `fusion.seed`, shuffled batches of `fusion.batch_size`): Adam with learning rate
+   `fusion.lr`, cosine decay to `fusion.lr * fusion.lr_final_ratio` over `fusion.epochs` epochs, gradient norm
+   clipped to `fusion.grad_clip`. The loss is in [CROSS_ATTENTION.md](CROSS_ATTENTION.md).
+5. Keep the weights of the epoch with the lowest average training loss (there is no validation set), and save
+   `fusion_checkpoint.pth` (the weights and every size needed to rebuild the module) and `fusion_config.json`.
 
-### `decode_joint_latents.py`
+| Setting | Role |
+|---|---|
+| `fusion.token_dim` | width of a token |
+| `fusion.max_tokens` | most tokens per side: `n_tok = min(number of columns, max_tokens)` |
+| `fusion.nhead` | attention heads (must divide `token_dim` and `hidden_dim`) |
+| `fusion.hidden_dim` | width of the feed-forward layer after each attention |
+| `fusion.dropout` | dropout in the attention and the feed-forward layer |
+| `fusion.epochs`, `fusion.batch_size`, `fusion.lr`, `fusion.lr_final_ratio`, `fusion.grad_clip` | the training |
+| `fusion.loss_recon_weight` | weight of the term that keeps the enriched latents close to the originals |
+| `fusion.seed` | random seed of the training |
 
-Reverses the encoding: splits joint diffusion latents back into cat/ord and continuous
-blocks, decodes each with its own VAE, then merges the results into a single CSV.
+## Decoding (`decode.py`, `decode_joint_latents`)
 
-**Steps:**
-1. Load `joint_config.json` to recover `z_dim_cat` and `z_dim_cont`.
-2. Select the best checkpoint for each VAE.
-3. Split the joint latent matrix at the `z_dim_cat` boundary.
-4. Denormalise each block using the statistics stored in `joint_config.json`.
-   If the denormalised std exceeds 1.5× the training std, the latents are rescaled to
-   prevent the VAE decoder from extrapolating too far outside its training range.
-5. Save the split blocks to temporary `.npy` files.
-6. Decode the cat/ord block via `decode_latents_diffusion_cat.py` (subprocess).
-7. Decode the continuous block via `decode_latents_diffusion_cont.py` (subprocess).
-8. Merge the two decoded DataFrames column-wise and save to `out_csv`.
+1. Split the joint latents at `z_dim_cat` (read from `joint_config.json`).
+2. Undo the normalisation of each block with the statistics of `joint_config.json`. The fusion is not undone: the
+   VAEs decode the enriched latents, as in the fusion's training.
+3. If the std of a whole block, after this, is above 1.5 times the mean of its training stds per dimension, the
+   block is scaled down around its mean to that value (so the decoders are not pushed far outside their training
+   range).
+4. Decode the categorical/ordinal block (`decode_categorical_latents`, `deepsynth/vae_cat/decode.py`) and the
+   continuous block (`decode_continuous_latents`, `deepsynth/vae_continue/decode.py`), each in its own fresh
+   process: both decoders reseed the global random generators, and the diffusion search, which runs with one torch
+   thread, calls this decoding once per candidate (`deepsynth/utils/process.py`).
+5. Merge the two tables column by column. Their two parts are kept next to the output (`temp_synth_cat.csv`,
+   `temp_synth_cont.csv`).
+6. For `decode_synthetic` only: also write the table in the original units and labels
+   (`synthetic_data_decoded.csv`, `deepsynth/preprocessing/decode_dataset.py`).
 
-> Subprocesses are used to isolate the two VAE codebases, which may have conflicting
-> module-level state when imported together.
+The two checks (`check_baseline`, `check_fusion`) decode the real patients' joint latents: a reconstruction check
+of each folder. Their categorical/ordinal values are decoded without sampling (argmax, temperatures 1.0); the
+continuous decoder always draws its values from the mixtures (one component, then a value from its Gaussian), and
+draws the ordinal values too (`SCIENCE_NOTES.md`, §15). Seed: `decoding.seed`. `decode_synthetic` decodes the latents generated by the diffusion (`diffusion/run/X_num_train.npy`) with the
+sampling settings of `decoding.*` (`sample_cats`, `sample_ords`, `cat_temp`, `ord_temp`, `seed`).
 
----
+## Design choices
 
-## Key design choices
-
-### Why cross-attention with feature tokens?
-
-A plain MLP fusion (concat → MLP → split) treats the entire latent vector as a single
-opaque blob. By projecting each latent to **one token per feature**, the cross-attention
-mechanism can learn which specific cat/ord features are correlated with which specific
-continuous features — a more structured inductive bias.
-
-### Why target C_real instead of maximising |C|?
-
-Maximising the absolute cross-correlation (`-C.abs().mean()`) blindly creates correlations
-whether or not they exist in the real data. Targeting `C_real` (the true Pearson matrix)
-reinforces real correlations, suppresses spurious ones, and preserves marginal distributions.
-
-### Why out_proj initialised to zeros?
-
-The fusion module starts as an identity: `z_enriched = z + 0 = z`. Gradients then
-accumulate from a stable starting point, avoiding the instability of a randomly
-initialised residual correction. This is the same trick used in ResNets and LoRA.
-
-### Why normalise latents before concatenation?
-
-The two VAE latent spaces may have very different scales. Per-dimension normalisation
-(mean=0, std=1) ensures that neither modality dominates the diffusion model's input and
-that the normalisation can be perfectly inverted before decoding.
-
----
-
-*Last updated: 2026-06-24*
+- **Cross-attention between token sequences.** Each latent becomes a sequence of tokens with an identity
+  embedding, so the attention can relate parts of one latent to parts of the other, instead of mixing two whole
+  vectors in one opaque layer.
+- **A correlation target.** The fusion is trained to make the decoded cross-correlations match those of the real
+  data (`C_real`), not to make them as large as possible: correlations absent from the real data are not pushed up.
+- **Output projections initialised to zero.** At the start the module is the identity (`z + 0`), and the
+  enrichment is learned from there.
+- **Per-dimension normalisation.** The two VAEs' latent spaces have different scales; normalising each dimension
+  keeps one from dominating the diffusion model's input, and the statistics let the decoding undo it exactly.

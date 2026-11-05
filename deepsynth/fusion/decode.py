@@ -199,7 +199,7 @@ def decode_joint_latents(
             )
 
         # Debug: compare after denorm with original latents
-        print(f"\n[DEBUG] Cat latents APRÈS dénorm:")
+        print(f"\n[DEBUG] Cat latents AFTER denorm:")
         print(f"  mean={latents_cat.mean():.4f}, std={latents_cat.std():.4f}")
         print(f"  min={latents_cat.min():.4f}, max={latents_cat.max():.4f}")
     else:

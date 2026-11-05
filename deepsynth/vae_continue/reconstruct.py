@@ -245,8 +245,8 @@ def decode_latents(
                 f"Ord mask probs — min: {ord_probs.min():.4f} | max: {ord_probs.max():.4f} | mean: {ord_probs.mean():.4f}"
             )
 
-        # Option de génération des masks
-        mask_strategy = "calibrated"  # "bernoulli", "probabilistic", ou "calibrated"
+        # How the missing-value masks are generated
+        mask_strategy = "calibrated"  # "bernoulli", "probabilistic" or "calibrated"
 
         if mask_strategy == "calibrated":
             df_real = pd.read_csv(processed_path, low_memory=False)
@@ -256,7 +256,7 @@ def decode_latents(
             cat_probs_list = [torch.sigmoid(l) for l in cat_mask_logits]
             ord_probs_list = [torch.sigmoid(l) for l in ord_mask_logits]
 
-            # --- Numérique ---
+            # --- Numeric ---
             num_mask = np.ones(num_probs.cpu().numpy().shape, dtype=np.float32)
             for j, col in enumerate(continuous_cols):
                 if col in df_data.columns:
@@ -269,7 +269,7 @@ def decode_latents(
                 threshold = torch.quantile(col_probs, max(0.0, 1.0 - presence_rate))
                 num_mask[:, j] = (col_probs > threshold).float().cpu().numpy()
 
-            # --- Catégoriel ---
+            # --- Categorical ---
             if cat_probs_list:
                 cat_probs = torch.cat(cat_probs_list, dim=1)  # (N, n_cat)
                 cat_mask = np.ones(cat_probs.cpu().numpy().shape, dtype=np.float32)
@@ -304,7 +304,7 @@ def decode_latents(
                 ord_mask = np.ones((z.shape[0], 0), dtype=np.float32)
 
         elif mask_strategy == "probabilistic":
-            # Option A : Probabilités directes (plus doux, pas de forçage 0/1)
+            # Option A: the probabilities themselves (softer, not forced to 0/1)
             num_mask = torch.sigmoid(num_mask_logits).cpu().numpy()
             cat_mask = (
                 torch.sigmoid(torch.cat([logit for logit in cat_mask_logits], dim=1))
@@ -317,7 +317,7 @@ def decode_latents(
                 .numpy()
             )
         else:
-            # Bernoulli standard (forçage 0/1, taux variable)
+            # Standard Bernoulli draw (forced to 0/1, variable rate)
             num_mask = torch.bernoulli(torch.sigmoid(num_mask_logits)).cpu().numpy()
             cat_mask = (
                 torch.bernoulli(

@@ -20,8 +20,8 @@ import deepsynth.external.tab_ddpm_lib as lib
 from scipy.linalg import sqrtm
 
 
-# converti proba en catégorie
-# valeur avec la + grande proba devient 1 et les autres deviennent 0
+# turns probabilities into a category
+# the value with the highest probability becomes 1, the others 0
 def restore_correlations_gaussian_ot(source, target, reg=1e-3):
     """
     Restore correlations using Gaussian optimal transport.
@@ -413,7 +413,7 @@ def sample(
             "[WARNING] latent_stats.npz not found; keeping normalized latents after clipping."
         )
 
-    # Correlation restoration — après dénormalisation, sur les latents bruts
+    # Correlation restoration, after denormalisation, on the raw latents
     if correlation_restore and original_latents_path is not None:
         print("[INFO] Applying correlation restoration...")
         original_latents = np.load(original_latents_path)

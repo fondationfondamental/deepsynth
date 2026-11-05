@@ -1,26 +1,26 @@
 """
 diagnose_correlations_pipeline.py
 
-Pipeline de test des corrélations étape par étape.
+Step-by-step test of the correlations along the pipeline.
 
-Objectif : identifier à quelle étape les corrélations entre variables
-sont perdues dans la pipeline VAE → Latents → Diffusion → Décodage.
+Goal: find at which step the correlations between variables are lost in the
+pipeline VAE → latents → diffusion → decoding.
 
-Étapes testées :
-  0. Données réelles (baseline)
-  1. Reconstruction VAE cat/ord   (encode + decode)
-  2. Reconstruction VAE continue  (encode + decode)
-  3. Reconstruction VAE combinée  (cat + cont réunis)
-  4. Espace latent joint           (corrélations dans les 192 dims)
-  5. Données synthétiques finales  (après diffusion + décodage)
+Steps tested:
+  0. Real data (baseline)
+  1. Cat/ord VAE reconstruction     (encode + decode)
+  2. Continuous VAE reconstruction  (encode + decode)
+  3. Combined VAE reconstruction    (cat + cont together)
+  4. Joint latent space             (correlations between the 192 dims)
+  5. Final synthetic data           (after diffusion + decoding)
 
-Pour chaque étape :
-  - Matrice de corrélation Spearman
-  - Mean |r| hors-diagonale
-  - Nombre de paires fortement corrélées (|r| > 0.3 et > 0.5)
-  - Erreur de préservation : mean |r_synth - r_real|
-  - Corrélation entre matrices (similarité globale)
-  - Top 10 paires avec la plus grande perte de corrélation
+For each step:
+  - Spearman correlation matrix
+  - Mean |r| off the diagonal
+  - Number of strongly correlated pairs (|r| > 0.3 and > 0.5)
+  - Preservation error: mean |r_synth - r_real|
+  - Correlation between the matrices (overall similarity)
+  - Top 10 pairs with the largest loss of correlation
 """
 
 import numpy as np
@@ -140,29 +140,29 @@ def print_step(name, stats, top10=None):
     print(f"  {name}")
     print(f"{'='*60}")
     if stats is None:
-        print("  ⚠️  Pas assez de colonnes communes.")
+        print("  ⚠️  Not enough common columns.")
         return
-    print(f"  Colonnes communes      : {stats['n_cols']}")
-    print(f"  Mean |r| réel          : {stats['real_mean_abs_r']:.4f}")
-    print(f"  Mean |r| synthétique   : {stats['synth_mean_abs_r']:.4f}")
+    print(f"  Common columns         : {stats['n_cols']}")
+    print(f"  Mean |r| real          : {stats['real_mean_abs_r']:.4f}")
+    print(f"  Mean |r| synthetic     : {stats['synth_mean_abs_r']:.4f}")
     print(
-        f"  Mean |Δr|              : {stats['mean_delta']:.4f}  {'✅ bon' if stats['mean_delta'] < 0.05 else '⚠️ moyen' if stats['mean_delta'] < 0.10 else '❌ dégradé'}"
+        f"  Mean |Δr|              : {stats['mean_delta']:.4f}  {'✅ good' if stats['mean_delta'] < 0.05 else '⚠️ medium' if stats['mean_delta'] < 0.10 else '❌ degraded'}"
     )
     print(f"  Max  |Δr|              : {stats['max_delta']:.4f}")
     print(
-        f"  Corrélation matrices   : {stats['matrix_corr']:.4f}  {'✅' if stats['matrix_corr'] > 0.9 else '⚠️' if stats['matrix_corr'] > 0.7 else '❌'}"
+        f"  Matrix correlation     : {stats['matrix_corr']:.4f}  {'✅' if stats['matrix_corr'] > 0.9 else '⚠️' if stats['matrix_corr'] > 0.7 else '❌'}"
     )
     print(
-        f"  Paires fortes |r|>0.3  : réel={stats['strong_real_03']}, synth={stats['strong_synth_03']}"
+        f"  Strong pairs |r|>0.3   : real={stats['strong_real_03']}, synth={stats['strong_synth_03']}"
     )
     print(
-        f"  Paires fortes |r|>0.5  : réel={stats['strong_real_05']}, synth={stats['strong_synth_05']}"
+        f"  Strong pairs |r|>0.5   : real={stats['strong_real_05']}, synth={stats['strong_synth_05']}"
     )
     if top10:
-        print(f"\n  Top {len(top10)} paires avec la plus grande perte de corrélation:")
+        print(f"\n  Top {len(top10)} pairs with the largest loss of correlation:")
         for p in top10:
             print(
-                f"    {p['var1'][:22]:22s} <-> {p['var2'][:22]:22s}  réel={p['real_r']:+.3f}  synth={p['synth_r']:+.3f}  Δ={p['delta']:.3f}"
+                f"    {p['var1'][:22]:22s} <-> {p['var2'][:22]:22s}  real={p['real_r']:+.3f}  synth={p['synth_r']:+.3f}  Δ={p['delta']:.3f}"
             )
 
 
@@ -175,10 +175,10 @@ def save_heatmap(real_corr, synth_corr, common_cols, title, out_path):
     fig, axes = plt.subplots(1, 2, figsize=(18, 7))
     kw = dict(vmin=-1, vmax=1, cmap="RdBu_r", xticklabels=False, yticklabels=False)
     sns.heatmap(r.loc[cols, cols], ax=axes[0], **kw)
-    axes[0].set_title("Données réelles")
+    axes[0].set_title("Real data")
     sns.heatmap(s.loc[cols, cols], ax=axes[1], **kw)
     axes[1].set_title(title)
-    fig.suptitle(f"Matrices de corrélation Spearman ({n} vars)")
+    fig.suptitle(f"Spearman correlation matrices ({n} vars)")
     plt.tight_layout()
     plt.savefig(out_path, dpi=120)
     plt.close()
@@ -190,12 +190,12 @@ def save_scatter(r_vals, s_vals, title, out_path):
     ax.scatter(r_vals, s_vals, alpha=0.15, s=5, color="steelblue")
     lim = [-1, 1]
     ax.plot(lim, lim, "r--", lw=1)
-    ax.set_xlabel("r réel")
-    ax.set_ylabel("r synthétique")
+    ax.set_xlabel("r real")
+    ax.set_ylabel("r synthetic")
     ax.set_xlim(lim)
     ax.set_ylim(lim)
     mc = np.corrcoef(r_vals, s_vals)[0, 1]
-    ax.set_title(f"{title}\n(corrélation matrices = {mc:.3f})")
+    ax.set_title(f"{title}\n(matrix correlation = {mc:.3f})")
     plt.tight_layout()
     plt.savefig(out_path, dpi=120)
     plt.close()
@@ -205,10 +205,10 @@ def save_scatter(r_vals, s_vals, title, out_path):
 # LOAD DATA
 # ============================================================================
 
-print("Chargement des données...")
+print("Loading the data...")
 
 df_real = load_tabular(REAL_CSV, skip_meta=True)
-print(f"  Réel         : {df_real.shape}")
+print(f"  Real         : {df_real.shape}")
 
 df_recon_cat = load_tabular(RECON_CAT_CSV, skip_meta=False)
 print(f"  Recon cat    : {df_recon_cat.shape}")
@@ -217,7 +217,7 @@ df_recon_cont = load_tabular(RECON_CONT_CSV, skip_meta=False)
 print(f"  Recon cont   : {df_recon_cont.shape}")
 
 df_synth = load_tabular(SYNTH_CSV, skip_meta=False)
-print(f"  Synthétique  : {df_synth.shape}")
+print(f"  Synthetic    : {df_synth.shape}")
 
 latents_joint = np.load(LATENTS_JOINT)
 print(f"  Latents joint: {latents_joint.shape}")
@@ -227,15 +227,15 @@ print(f"  Latents joint: {latents_joint.shape}")
 # ============================================================================
 
 print("\n" + "=" * 60)
-print("  STEP 0 — Données réelles (baseline)")
+print("  STEP 0 — Real data (baseline)")
 print("=" * 60)
 
 real_corr = spearman_matrix(df_real)
 r_real_vals = upper_triangle(real_corr)
-print(f"  Variables analysées    : {len(df_real.columns)}")
+print(f"  Variables analysed     : {len(df_real.columns)}")
 print(f"  Mean |r|               : {np.abs(r_real_vals).mean():.4f}")
-print(f"  Paires fortes |r|>0.3  : {(np.abs(r_real_vals) > 0.3).sum()}")
-print(f"  Paires fortes |r|>0.5  : {(np.abs(r_real_vals) > 0.5).sum()}")
+print(f"  Strong pairs |r|>0.3   : {(np.abs(r_real_vals) > 0.3).sum()}")
+print(f"  Strong pairs |r|>0.5   : {(np.abs(r_real_vals) > 0.5).sum()}")
 
 # ============================================================================
 # STEP 1 – VAE CAT/ORD RECONSTRUCTION
@@ -244,7 +244,7 @@ print(f"  Paires fortes |r|>0.5  : {(np.abs(r_real_vals) > 0.5).sum()}")
 recon_cat_corr = spearman_matrix(df_recon_cat)
 stats1 = compare_to_real(real_corr, recon_cat_corr)
 top1 = top_losses(real_corr, recon_cat_corr, stats1["common_cols"]) if stats1 else []
-print_step("STEP 1 — Reconstruction VAE cat/ord", stats1, top1)
+print_step("STEP 1 — Cat/ord VAE reconstruction", stats1, top1)
 if stats1:
     save_heatmap(
         real_corr,
@@ -267,27 +267,27 @@ if stats1:
 recon_cont_corr = spearman_matrix(df_recon_cont)
 stats2 = compare_to_real(real_corr, recon_cont_corr)
 top2 = top_losses(real_corr, recon_cont_corr, stats2["common_cols"]) if stats2 else []
-print_step("STEP 2 — Reconstruction VAE continue", stats2, top2)
+print_step("STEP 2 — Continuous VAE reconstruction", stats2, top2)
 if stats2:
     save_heatmap(
         real_corr,
         recon_cont_corr,
         stats2["common_cols"],
-        "VAE continue recon",
+        "VAE continuous recon",
         f"{OUT_DIR}/step2_vae_cont_heatmap.png",
     )
     save_scatter(
         stats2["r_vals"],
         stats2["s_vals"],
-        "Step 2 – VAE continue",
+        "Step 2 – VAE continuous",
         f"{OUT_DIR}/step2_vae_cont_scatter.png",
     )
 
 # ============================================================================
-# STEP 3 – RECONSTRUCTION COMBINÉE (cat + cont fusionnés)
+# STEP 3 – COMBINED RECONSTRUCTION (cat + cont together)
 # ============================================================================
 
-# Merge les deux reconstructions sur les patients communs (par position)
+# Join the two reconstructions on the common patients (by position)
 common_recon_cols = df_recon_cat.columns.tolist() + df_recon_cont.columns.tolist()
 n_min = min(len(df_recon_cat), len(df_recon_cont))
 df_recon_all = pd.concat(
@@ -303,28 +303,28 @@ df_recon_all = df_recon_all.loc[:, ~df_recon_all.columns.duplicated()]
 recon_all_corr = spearman_matrix(df_recon_all)
 stats3 = compare_to_real(real_corr, recon_all_corr)
 top3 = top_losses(real_corr, recon_all_corr, stats3["common_cols"]) if stats3 else []
-print_step("STEP 3 — Reconstruction VAE combinée (cat + cont)", stats3, top3)
+print_step("STEP 3 — Combined VAE reconstruction (cat + cont)", stats3, top3)
 if stats3:
     save_heatmap(
         real_corr,
         recon_all_corr,
         stats3["common_cols"],
-        "VAE combiné recon",
+        "VAE combined recon",
         f"{OUT_DIR}/step3_vae_all_heatmap.png",
     )
     save_scatter(
         stats3["r_vals"],
         stats3["s_vals"],
-        "Step 3 – VAE combiné",
+        "Step 3 – VAE combined",
         f"{OUT_DIR}/step3_vae_all_scatter.png",
     )
 
 # ============================================================================
-# STEP 4 – ESPACE LATENT JOINT
+# STEP 4 – JOINT LATENT SPACE
 # ============================================================================
 
 print(f"\n{'='*60}")
-print(f"  STEP 4 — Espace latent joint ({latents_joint.shape[1]} dimensions)")
+print(f"  STEP 4 — Joint latent space ({latents_joint.shape[1]} dimensions)")
 print(f"{'='*60}")
 
 df_lat = pd.DataFrame(
@@ -332,12 +332,12 @@ df_lat = pd.DataFrame(
 )
 lat_corr = spearman_matrix(df_lat)
 lat_vals = upper_triangle(lat_corr)
-print(f"  Dimensions latentes    : {latents_joint.shape[1]}")
+print(f"  Latent dimensions      : {latents_joint.shape[1]}")
 print(
-    f"  Mean |r| entre dims    : {np.abs(lat_vals).mean():.4f}  {'✅ indépendantes' if np.abs(lat_vals).mean() < 0.1 else '⚠️ corrélées'}"
+    f"  Mean |r| between dims  : {np.abs(lat_vals).mean():.4f}  {'✅ independent' if np.abs(lat_vals).mean() < 0.1 else '⚠️ correlated'}"
 )
-print(f"  Paires fortement corrélées (|r|>0.3) : {(np.abs(lat_vals) > 0.3).sum()}")
-print(f"  Paires fortement corrélées (|r|>0.5) : {(np.abs(lat_vals) > 0.5).sum()}")
+print(f"  Strongly correlated pairs (|r|>0.3) : {(np.abs(lat_vals) > 0.3).sum()}")
+print(f"  Strongly correlated pairs (|r|>0.5) : {(np.abs(lat_vals) > 0.5).sum()}")
 
 # Heatmap latent
 fig, ax = plt.subplots(figsize=(10, 9))
@@ -350,85 +350,85 @@ sns.heatmap(
     yticklabels=False,
     ax=ax,
 )
-ax.set_title(f"Corrélations espace latent joint ({latents_joint.shape[1]} dims)")
+ax.set_title(f"Correlations of the joint latent space ({latents_joint.shape[1]} dims)")
 plt.tight_layout()
 plt.savefig(f"{OUT_DIR}/step4_latent_heatmap.png", dpi=120)
 plt.close()
 
 # Variance per dimension
 lat_var = np.var(latents_joint, axis=0)
-print(f"\n  Variance par dimension latente:")
+print(f"\n  Variance per latent dimension:")
 print(f"    Mean  : {lat_var.mean():.4f}")
-print(f"    Min   : {lat_var.min():.4f}  (dims mortes si ≈0)")
+print(f"    Min   : {lat_var.min():.4f}  (dead dims if ≈0)")
 print(f"    Max   : {lat_var.max():.4f}")
 print(
-    f"    Dims avec var < 0.01 : {(lat_var < 0.01).sum()} (dims potentiellement mortes)"
+    f"    Dims with var < 0.01 : {(lat_var < 0.01).sum()} (possibly dead dims)"
 )
 
 # ============================================================================
-# STEP 5 – DONNÉES SYNTHÉTIQUES FINALES
+# STEP 5 – FINAL SYNTHETIC DATA
 # ============================================================================
 
-# Diagnostic variance avant corrélation
+# Variance check before the correlations
 print(f"\n{'='*60}")
-print("  STEP 5 — Diagnostic variance données synthétiques")
+print("  STEP 5 — Variance check of the synthetic data")
 print(f"{'='*60}")
 synth_var = df_synth.var()
 n_constant = (synth_var < 1e-6).sum()
 n_low_var = (synth_var < 0.01).sum()
-print(f"  Variables avec variance ≈ 0 (< 1e-6) : {n_constant}")
-print(f"  Variables avec variance faible (< 0.01): {n_low_var}")
+print(f"  Variables with variance ≈ 0 (< 1e-6) : {n_constant}")
+print(f"  Variables with low variance (< 0.01) : {n_low_var}")
 if n_constant > 0:
-    print(f"  Variables constantes (top 20):")
+    print(f"  Constant variables (top 20):")
     for col in synth_var[synth_var < 1e-6].head(20).index:
         real_v = df_real[col].var() if col in df_real.columns else float("nan")
-        print(f"    {col:<40} var_synth={synth_var[col]:.2e}  var_réel={real_v:.4f}")
+        print(f"    {col:<40} var_synth={synth_var[col]:.2e}  var_real={real_v:.4f}")
 
 # Drop constant columns before computing correlation
 df_synth_noncst = df_synth.loc[:, synth_var >= 1e-6]
 print(
-    f"\n  Variables non-constantes retenues pour corrélation: {len(df_synth_noncst.columns)}"
+    f"\n  Non-constant variables kept for the correlations: {len(df_synth_noncst.columns)}"
 )
 
 synth_corr = spearman_matrix(df_synth_noncst)
 stats5 = compare_to_real(real_corr, synth_corr)
 top5 = top_losses(real_corr, synth_corr, stats5["common_cols"]) if stats5 else []
-print_step("STEP 5 — Données synthétiques finales (diffusion + décodage)", stats5, top5)
+print_step("STEP 5 — Final synthetic data (diffusion + decoding)", stats5, top5)
 if stats5:
     save_heatmap(
         real_corr,
         synth_corr,
         stats5["common_cols"],
-        "Synthétique final",
+        "Final synthetic",
         f"{OUT_DIR}/step5_synth_heatmap.png",
     )
     save_scatter(
         stats5["r_vals"],
         stats5["s_vals"],
-        "Step 5 – Synthétique final",
+        "Step 5 – Final synthetic",
         f"{OUT_DIR}/step5_synth_scatter.png",
     )
 
 # ============================================================================
-# RÉSUMÉ COMPARATIF
+# COMPARATIVE SUMMARY
 # ============================================================================
 
 print(f"\n{'='*60}")
-print("  RÉSUMÉ — Dégradation des corrélations par étape")
+print("  SUMMARY — Loss of correlation at each step")
 print(f"{'='*60}")
 
 steps = [
-    ("Réel (baseline)", None),
+    ("Real (baseline)", None),
     ("Step 1 – VAE cat/ord recon", stats1),
     ("Step 2 – VAE cont recon", stats2),
-    ("Step 3 – VAE combiné recon", stats3),
-    ("Step 5 – Synthétique final", stats5),
+    ("Step 3 – VAE combined recon", stats3),
+    ("Step 5 – Final synthetic", stats5),
 ]
 
-print(f"\n  {'Étape':<35} {'Mean |Δr|':>10} {'Mat. corr':>10} {'Fortes >0.5':>12}")
+print(f"\n  {'Step':<35} {'Mean |Δr|':>10} {'Mat. corr':>10} {'Strong >0.5':>12}")
 print(f"  {'-'*35} {'-'*10} {'-'*10} {'-'*12}")
 print(
-    f"  {'Réel (baseline)':<35} {'—':>10} {'1.0000':>10} {(np.abs(r_real_vals)>0.5).sum():>12}"
+    f"  {'Real (baseline)':<35} {'—':>10} {'1.0000':>10} {(np.abs(r_real_vals)>0.5).sum():>12}"
 )
 for name, s in steps[1:]:
     if s is None:
@@ -441,9 +441,9 @@ for name, s in steps[1:]:
             f"  {name:<35} {s['mean_delta']:>10.4f} {s['matrix_corr']:>10.4f} {flag}  {s['strong_synth_05']:>5}"
         )
 
-# Diagnostic de la source principale de dégradation
+# Diagnosis of the main source of the loss
 print(f"\n{'='*60}")
-print("  DIAGNOSTIC")
+print("  DIAGNOSIS")
 print(f"{'='*60}")
 
 delta_vae = stats3["mean_delta"] if stats3 else None
@@ -451,30 +451,30 @@ delta_synth = stats5["mean_delta"] if stats5 else None
 
 if delta_vae is not None and delta_synth is not None:
     if delta_vae > 0.07:
-        print("\n  ❌ Le VAE lui-même dégrade les corrélations")
+        print("\n  ❌ The VAE itself degrades the correlations")
         print(
-            "     → Piste : augmenter beta, ajouter une perte de corrélation dans la loss VAE"
+            "     → Lead: raise beta, add a correlation term to the VAE loss"
         )
-        print("     → Piste : augmenter la capacité du décodeur")
+        print("     → Lead: raise the capacity of the decoder")
     elif delta_synth > delta_vae + 0.03:
         print(
-            "\n  ⚠️  Le VAE préserve bien les corrélations mais la diffusion les dégrade"
+            "\n  ⚠️  The VAE preserves the correlations well, but the diffusion degrades them"
         )
         print(
-            "     → Piste : vérifier que les latents diffusion ont la même distribution que les latents VAE"
+            "     → Lead: check that the diffusion latents have the same distribution as the VAE latents"
         )
-        print("     → Piste : réduire le guidance scale, vérifier le scheduler")
-        print("     → Piste : ajouter une correlation loss dans le training diffusion")
+        print("     → Lead: lower the guidance scale, check the scheduler")
+        print("     → Lead: add a correlation loss to the diffusion training")
     else:
-        print("\n  ✅ La dégradation est faible à chaque étape (mean |Δr| < 0.07)")
+        print("\n  ✅ The loss is small at every step (mean |Δr| < 0.07)")
 
-    print(f"\n  Dégradation VAE seul   : {delta_vae:.4f}")
-    print(f"  Dégradation totale     : {delta_synth:.4f}")
+    print(f"\n  Loss from the VAE alone : {delta_vae:.4f}")
+    print(f"  Total loss              : {delta_synth:.4f}")
     added_by_diff = delta_synth - delta_vae if delta_synth > delta_vae else 0
-    print(f"  Dégradation ajoutée par la diffusion : {added_by_diff:.4f}")
+    print(f"  Loss added by the diffusion : {added_by_diff:.4f}")
 
-print(f"\n✓ Résultats sauvegardés dans : {OUT_DIR}/")
-print("  Figures générées :")
+print(f"\n✓ Results saved in: {OUT_DIR}/")
+print("  Figures:")
 for f in os.listdir(OUT_DIR):
     if f.endswith(".png"):
         print(f"    - {OUT_DIR}/{f}")

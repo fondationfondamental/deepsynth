@@ -71,7 +71,7 @@ class Trainer:
         self.print_every = 500
         self.ema_every = 1000
 
-    # diminue le learning rate au fil des itérations
+    # lowers the learning rate over the steps
     def _anneal_lr(self, step):
         """Anneal the learning rate.
 
@@ -83,7 +83,7 @@ class Trainer:
         for param_group in self.optimizer.param_groups:
             param_group["lr"] = lr
 
-    # bruite + essaie de reconstruire les données + calcul erreur + corrige modèle
+    # adds noise, tries to rebuild the data, computes the error, updates the model
     def _run_step(self, x, out_dict):
         """Run a single optimization step.
 
@@ -138,7 +138,7 @@ class Trainer:
 
         return loss_multi, loss_gauss, corr_loss
 
-    # boucle d'entraînement
+    # training loop
     def run_loop(self):
         """Run the training loop."""
         step = 0
@@ -186,7 +186,7 @@ class Trainer:
                 curr_loss_multi = 0.0
                 curr_corr_loss = 0.0
 
-            # moyenne glissante des poids
+            # moving average of the weights
             update_ema(
                 self.ema_model.parameters(), self.diffusion._denoise_fn.parameters()
             )

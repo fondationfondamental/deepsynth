@@ -273,3 +273,51 @@ different value against all real records).
 **Why it matters.** Two DCR numbers with different meanings in the same report can confuse a reader.
 
 **Decide:** keep both (with their definitions in the report), or keep only the held-out baseline (the one in the paper).
+
+### 21. The two VAEs' β controllers use opposite signs
+**What the code does.** Both VAEs adapt β after each epoch from the gap between the epoch's KLD and its target
+(`beta = clip(beta_min + Kp * e + I, beta_min, beta_max)`, with `I` accumulating `Ki * e`), but the error has
+opposite signs:
+- continuous VAE: `e = KLD - target_kld` (`deepsynth/vae_continue/model.py:930`). KLD above the target raises β,
+  which pulls the KLD back down: the KLD is driven toward its target;
+- categorical/ordinal VAE: `e = target_kld - KLD` (`deepsynth/vae_cat/model.py:1068`). KLD below the target raises β,
+  which pushes the KLD further down.
+
+Both are unchanged since before the refactoring (tag `v_leah`: `scripts/vae_cat/vae_tabular.py:1037`,
+`scripts/vae_continue/vae_tabular.py:891`).
+
+**What the reference schizo run shows** (`experiments/2026-10-22_schizo-engin`, final trainings):
+- continuous VAE, `target_kld` 1.5: the KLD rises to about 1.9 and β rises from 0.010 to 0.038, pulling it back
+  toward 1.5;
+- categorical VAE, `target_kld` 4.0: the KLD stays between about 0.3 and 0.75, far below the target, while β
+  rises steadily from 0.05 to about 0.16 (final β of the 3 runs: 0.157, 0.155, 0.170). With this sign, the
+  controller does not bring the KLD toward its target.
+
+**Why it matters.** The categorical VAE's β, its KLD and the validity rule (`beta_ok`, final β strictly between
+`beta_valid_min` and `beta_max`) all depend on this controller, so it affects which settings the search picks and
+which run is used.
+
+**Decide:** whether the categorical sign is intended (and what the controller is meant to do there), or whether it
+should be `e = KLD - target_kld` as in the continuous VAE. Changing it changes every result.
+
+### 22. The fusion decodes the continuous latents with "all values missing" masks
+**What the code does.** The continuous VAE's decoder takes the presence masks of the values as input, next to `z`
+(`deepsynth/vae_continue/model.py`, `_prepare_dec_input`). It receives different masks depending on where it is
+called:
+- during its own training: the real presence masks of the patients;
+- when synthetic or reconstructed data is generated (`deepsynth/vae_continue/decode.py:246`,
+  `deepsynth/vae_continue/reconstruct.py:218`): masks of 1 (every value observed);
+- in the fusion (`decode_cont_features` in `deepsynth/fusion/cross_attention.py`, used for the target `C_real` and
+  for each batch of the fusion loss): no mask is given, and the decoder then uses masks of 0, meaning every value
+  missing (`deepsynth/vae_continue/model.py:327-330`).
+
+So the continuous values from which the fusion's correlations are computed are decoded under a condition that the
+VAE never saw in training and that is not the one used to generate data. `C_real` and the batch correlations use
+the same condition, so they are consistent with each other. This is unchanged since before the refactoring
+(tag `v_leah`, `scripts/vae_continue/vae_tabular.py:327`).
+
+**Why it matters.** The fusion is trained to reproduce the cross-correlations of values decoded this way. If they
+differ from the values decoded at generation, the fusion is tuned on other values than the ones it affects.
+
+**Decide:** keep it, or give the decoder masks of 1 in the fusion too (as at generation). That changes the fusion
+training and every later result.

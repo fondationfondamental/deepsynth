@@ -56,14 +56,14 @@ def main():
         columns = next(reader)
         missing = [c for c in columns if c not in col_to_type]
         if missing:
-            print(f"Colonnes absentes de {args.reference} (type laissé vide) : {missing}")
+            print(f"Columns missing from {args.reference} (type left empty): {missing}")
 
         writer.writerow(columns)
         writer.writerow([col_to_type.get(c, "") for c in columns])
         for row in reader:
             writer.writerow(row)
 
-    print(f"Ligne de types ajoutée -> {args.output}")
+    print(f"Type row added -> {args.output}")
 
 
 if __name__ == "__main__":

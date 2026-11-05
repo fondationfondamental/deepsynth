@@ -37,8 +37,8 @@ def latent_transform_config(seed: int) -> dict:
     }
 
 
-# crée le modèle de diffusion qui va prédire les paramètres du bruit
-# reçoit xt et t et renvoie x0 ou bruit
+# builds the diffusion model that predicts the parameters of the noise
+# takes x_t and t, returns x_0 or the noise
 def get_model(
     model_name: str, model_params: dict, n_num_features: int, category_sizes: list
 ) -> object:
@@ -91,7 +91,7 @@ def concat_y_to_X(X: np.ndarray, y: np.ndarray) -> np.ndarray:
     return np.concatenate([y.reshape(-1, 1), X], axis=1)
 
 
-# prend données brutes et les transforme en données utilisables par le modèle
+# turns the raw data into data the model can use
 def make_dataset(
     data_path: str,
     T: lib.Transformations,

@@ -645,29 +645,29 @@ def ssim_correlation_loss(
     min_batch: int,
     questionnaire_groups=None,
 ) -> torch.Tensor:
-    """Loss SSIM sur la matrice de corrélation cat/ord.
+    """SSIM loss on the correlation matrix of the categorical/ordinal variables.
 
-    Étapes :
-      1. Convertit les logits en valeurs continues (valeur espérée).
-      2. Calcule la matrice de Pearson reconstruite C_hat et réelle C_real.
-      3. Masque binaire sur les régions où |C_real| > threshold → focalise
-         le gradient sur les paires vraiment corrélées.
-      4. L1 masqué + 1 − SSIM sur les régions masquées.
-      5. (optionnel) L1 sur les corrélations moyennes par bloc questionnaire
-         via convolution → ratio inter-questionnaire.
+    Steps:
+      1. Turn the logits into continuous values (expected values).
+      2. Compute the Pearson matrix of the reconstruction (C_hat) and of the real data (C_real).
+      3. Binary mask on the cells where |C_real| > threshold: the gradient focuses on the
+         pairs that are really correlated.
+      4. Masked L1 + 1 - SSIM on the masked matrices.
+      5. (optional) L1 on the mean correlations of each questionnaire block, for the
+         ratio between questionnaires.
 
     Args:
-        cat_logits       : liste de Tensors [B, cᵢ+1] (logits catégoriels).
-        ord_logits       : liste de Tensors [B, oᵢ] (logits ordinaux).
-        x_cat            : codes catégoriels réels [B, n_cat].
-        x_ord            : codes ordinaux réels [B, n_ord].
-        questionnaire_groups : liste de listes d'indices (features par questionnaire).
-        mask_threshold   : seuil |r| pour le masque binaire.
-        alpha            : poids L1 vs SSIM.
-        min_batch        : taille minimale de batch pour activer la loss.
+        cat_logits       : list of tensors [B, c_i + 1] (categorical logits).
+        ord_logits       : list of tensors [B, o_i] (ordinal logits).
+        x_cat            : real categorical codes [B, n_cat].
+        x_ord            : real ordinal codes [B, n_ord].
+        questionnaire_groups : list of lists of indices (the variables of each questionnaire).
+        mask_threshold   : |r| threshold of the binary mask.
+        alpha            : weight of the L1 term against the SSIM term.
+        min_batch        : smallest batch size for which the loss is computed.
 
     Returns:
-        Scalar tensor (0.0 si pas assez de features ou de samples).
+        Scalar tensor (0.0 if there are not enough variables or rows).
     """
     device = x_cat.device if x_cat.numel() > 0 else x_ord.device
     B = x_cat.shape[0] if x_cat.numel() > 0 else x_ord.shape[0]
@@ -675,12 +675,12 @@ def ssim_correlation_loss(
     if B < min_batch:
         return torch.tensor(0.0, device=device)
 
-    # --- Valeurs décodées continues [B, F] ---
+    # --- Decoded values, as continuous [B, F] ---
     x_hat = _logits_to_expected(cat_logits, ord_logits)
     if x_hat is None or x_hat.shape[1] < 2:
         return torch.tensor(0.0, device=device)
 
-    # --- Valeurs réelles continues [B, F] (codes as float) ---
+    # --- Real values, as continuous [B, F] (codes as float) ---
     real_parts = []
     if x_cat.numel() > 0:
         real_parts.append(x_cat.float())
@@ -688,23 +688,23 @@ def ssim_correlation_loss(
         real_parts.append(x_ord.float())
     x_real = torch.cat(real_parts, dim=1)
 
-    # --- Normalisation par feature ---
+    # --- Per-variable normalisation ---
     def _norm(x):
         return (x - x.mean(0)) / (x.std(0) + 1e-8)
 
     C_hat  = _norm(x_hat).T  @ _norm(x_hat)  / B   # [F, F]
     C_real = _norm(x_real).T @ _norm(x_real) / B    # [F, F]
 
-    # --- Masque binaire sur les régions corrélées ---
+    # --- Binary mask on the correlated cells ---
     mask = (C_real.abs() > mask_threshold).float()
     if mask.sum() < 4:
         return torch.tensor(0.0, device=device)
 
-    # --- L1 masqué ---
+    # --- Masked L1 ---
     n_active = mask.sum() + 1e-8
     l1 = (mask * (C_hat - C_real).abs()).sum() / n_active
 
-    # --- SSIM sur matrices masquées ---
+    # --- SSIM on the masked matrices ---
     F_size = C_real.shape[0]
     k_size = min(7, F_size if F_size % 2 == 1 else F_size - 1)
     kernel = _gaussian_kernel_2d(k_size, sigma=1.5, device=device)
@@ -713,7 +713,7 @@ def ssim_correlation_loss(
 
     loss = alpha * l1 + (1.0 - alpha) * ssim_loss
 
-    # --- Ratio inter-questionnaire via convolution par blocs ---
+    # --- Ratio between questionnaires, by blocks ---
     if questionnaire_groups is not None:
         loss = loss + 0.1 * _block_corr_loss(C_real, C_hat, questionnaire_groups)
 

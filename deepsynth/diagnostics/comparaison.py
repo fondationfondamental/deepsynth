@@ -1,5 +1,5 @@
 # ===============================
-# 1. Import des librairies
+# 1. Imports
 # ===============================
 
 import os
@@ -25,7 +25,7 @@ pca_section = ""
 summary_section = ""
 
 # ===============================
-# 2. Charger les données
+# 2. Load the data
 # ===============================
 
 real_path = "data/AllSZ_processed_test.csv" 
@@ -37,7 +37,7 @@ synthetic = pd.read_csv(synthetic_path)
 print("Real shape:", real.shape)
 print("Synthetic shape:", synthetic.shape)
 
-# garder seulement les colonnes communes
+# keep only the columns both tables have
 common_cols = list(set(real.columns).intersection(set(synthetic.columns)))
 
 real = real[common_cols]
@@ -45,7 +45,7 @@ synthetic = synthetic[common_cols]
 real = real.replace(-1, np.nan)
 
 # ===============================
-# 3. Séparer variables numériques
+# 3. Numeric variables
 # ===============================
 
 real_num = real.apply(pd.to_numeric, errors="coerce")
@@ -54,11 +54,11 @@ num_cols = [c for c in real_num.columns if real_num[c].notna().any() or syntheti
 real_num = real_num[num_cols]
 synthetic_num = synthetic_num[num_cols]
 
-print("Variables numériques:", len(num_cols))
+print("Numeric variables:", len(num_cols))
 
 
 # ===============================
-# 4. Statistiques descriptives
+# 4. Descriptive statistics
 # ===============================
 
 stats_real = real_num.apply(lambda s: s.dropna()).describe().T
@@ -79,7 +79,7 @@ stats_section = (
 
 
 # ===============================
-# 5. Histogrammes comparés
+# 5. Compared histograms
 # ===============================
 
 for col in num_cols:
@@ -101,7 +101,7 @@ for col in num_cols:
 
 
 # ===============================
-# 6. Tests statistiques
+# 6. Statistical tests
 # ===============================
 
 results = []
@@ -133,7 +133,7 @@ tests_section = (
 
 
 # ===============================
-# 7. Corrélations
+# 7. Correlations
 # ===============================
 
 plt.figure(figsize=(10,8))
@@ -202,7 +202,7 @@ pca_section = f"<h2>PCA</h2><img src='{pca_path}' class='img-fluid'>"
 
 
 # ===============================
-# 9. Résumé global
+# 9. Overall summary
 # ===============================
 
 avg_ks = results_df["KS_stat"].mean()

@@ -128,9 +128,9 @@ def main():
         fail("Installed, but the verification import failed.")
 
     activate = r".venv\Scripts\activate" if sys.platform == "win32" else "source .venv/bin/activate"
-    log("\nDone. To use the environment:")
+    log("\nDone. To use the environment (in every new terminal, from the repository root):")
     log(f"  {activate}")
-    log("  export PYTHONPATH=.")
+    log("  python -m pytest")
 
 
 if __name__ == "__main__":

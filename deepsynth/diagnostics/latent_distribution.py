@@ -31,13 +31,13 @@ def analyze_latents(latents):
 def plot_mu_sigma(mu_dim, sigma_dim, save_prefix, show=True):
     fig, axes = plt.subplots(1, 2, figsize=(10, 4))
     axes[0].hist(mu_dim, bins=BINS, color="#4C78A8", alpha=0.8)
-    axes[0].set_title("Distribution des μ (par dim)")
+    axes[0].set_title("Distribution of mu (per dimension)")
     axes[0].set_xlabel("μ")
     axes[0].set_ylabel("count")
     axes[0].grid(True, alpha=0.3)
 
     axes[1].hist(sigma_dim, bins=BINS, color="#F58518", alpha=0.8)
-    axes[1].set_title("Distribution des σ (par dim)")
+    axes[1].set_title("Distribution of sigma (per dimension)")
     axes[1].set_xlabel("σ")
     axes[1].set_ylabel("count")
     axes[1].grid(True, alpha=0.3)
@@ -51,10 +51,10 @@ def plot_mu_sigma(mu_dim, sigma_dim, save_prefix, show=True):
 def plot_kl(kl_per_dim, save_prefix, show=True):
     fig, ax = plt.subplots(figsize=(10, 4))
     ax.bar(np.arange(len(kl_per_dim)), kl_per_dim, color="#54A24B")
-    ax.axhline(THRESHOLD, color="#E45756", linestyle="--", label=f"seuil {THRESHOLD:.2f}")
-    ax.set_title("KL approx par dimension (vs N(0,1))")
+    ax.axhline(THRESHOLD, color="#E45756", linestyle="--", label=f"threshold {THRESHOLD:.2f}")
+    ax.set_title("Approximate KL per dimension (vs N(0,1))")
     ax.set_xlabel("dimension")
-    ax.set_ylabel("KL moyenne")
+    ax.set_ylabel("mean KL")
     ax.grid(True, axis="y", alpha=0.3)
     ax.legend(loc="best")
     fig.tight_layout()
@@ -87,4 +87,4 @@ if __name__ == "__main__":
         f"Saved: {SAVE_PREFIX}_mu_sigma.png, {SAVE_PREFIX}_kl_per_dim.png, "
         f"{SAVE_PREFIX}_mu_sigma.csv, {SAVE_PREFIX}_kl_per_dim.csv"
     )
-    print(f"Dimensions avec KL < {THRESHOLD}: {dead_dims}/{len(kl_per_dim)}")
+    print(f"Dimensions with KL < {THRESHOLD}: {dead_dims}/{len(kl_per_dim)}")

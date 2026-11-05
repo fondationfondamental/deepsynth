@@ -219,14 +219,14 @@ def train_fusion(cfg: Config, experiment: Experiment) -> None:
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     print(f"Using device: {device}")
 
-    # [1] Charger les latents bruts (espace VAE, non normalisés)
+    # [1] Load the raw latents (VAE space, not normalised)
     print("\n[1/5] Loading latents")
     latents_cat = np.load(cat_latents_path)
     latents_cont = np.load(cont_latents_path)
     print(f"  Cat/Ord  : {latents_cat.shape}")
     print(f"  Continue : {latents_cont.shape}")
 
-    # Normalisation par dimension (doit correspondre à fusion/encode.py)
+    # Per-dimension normalisation (must match fusion/encode.py)
     cat_mean = latents_cat.mean(axis=0, keepdims=True)
     cat_std  = latents_cat.std(axis=0, keepdims=True)
     cat_std  = np.where(cat_std < 1e-8, 1.0, cat_std)
@@ -273,12 +273,12 @@ def train_fusion(cfg: Config, experiment: Experiment) -> None:
     print(f"  C_real shape : {C_real.shape}")
     print(f"  |C_real| mean: {C_real.abs().mean().item():.4f}  max: {C_real.abs().max().item():.4f}")
 
-    # [4] Entraînement
+    # [4] Training
     print("\n[4/5] Training fusion module")
     d_cat  = z_cat_full.shape[1]
     d_cont = z_cont_full.shape[1]
 
-    # Nombre de features per-modality pour les tokens per-feature
+    # Number of columns per side, for the number of tokens
     import json as _json
     with open(vae_cat_train_config)  as _f: _cfg_cat  = _json.load(_f)
     with open(vae_cont_train_config) as _f: _cfg_cont = _json.load(_f)
@@ -352,7 +352,7 @@ def train_fusion(cfg: Config, experiment: Experiment) -> None:
         bar.set_postfix_str(f"loss={avg_loss:.6f} best={best_loss:.6f}")
     bar.close()
 
-    # Restaurer les poids du meilleur epoch
+    # Restore the weights of the best epoch
     if best_state is not None:
         fusion.load_state_dict(best_state)
         print(f"  Restored best weights (loss: {best_loss:.6f})")

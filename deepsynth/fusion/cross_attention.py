@@ -127,21 +127,21 @@ class LatentFusion(nn.Module):
         self.n_tok_cont = n_tok_cont
 
         assert hidden_dim % nhead == 0, (
-            f"hidden_dim ({hidden_dim}) doit être divisible par nhead ({nhead})"
+            f"hidden_dim ({hidden_dim}) must be divisible by nhead ({nhead})"
         )
         assert d_tok % nhead == 0, (
-            f"d_tok ({d_tok}) doit être divisible par nhead ({nhead})"
+            f"d_tok ({d_tok}) must be divisible by nhead ({nhead})"
         )
 
-        # z_latent → tokens  (expansion raisonnable : d_lat → n_tok * d_tok)
+        # latent -> tokens (a moderate expansion: d_latent -> n_tok * d_tok)
         self.in_proj_cont = nn.Linear(d_cont, self.n_tok_cont * d_tok)
         self.in_proj_cat  = nn.Linear(d_cat,  self.n_tok_cat  * d_tok)
 
-        # Embeddings d'identité per-token : le token i sait qu'il représente la feature i
+        # Identity embedding of each token: token i always gets the same learned vector
         self.feat_emb_cont = nn.Embedding(self.n_tok_cont, d_tok)
         self.feat_emb_cat  = nn.Embedding(self.n_tok_cat,  d_tok)
 
-        # Cross-attention bidirectionnelle (d_tok pour Q/K/V)
+        # Bidirectional cross-attention (d_tok for Q/K/V)
         self.attn_cont = nn.MultiheadAttention(d_tok, nhead, dropout=dropout, batch_first=True)
         self.attn_cat  = nn.MultiheadAttention(d_tok, nhead, dropout=dropout, batch_first=True)
 
@@ -168,7 +168,7 @@ class LatentFusion(nn.Module):
         self.out_proj_cont = nn.Linear(d_tok, d_cont)
         self.out_proj_cat  = nn.Linear(d_tok, d_cat)
 
-        # Init zéro → delta=0 au départ, identité parfaite
+        # Zero init: delta = 0 at the start, so the module starts as the exact identity
         nn.init.zeros_(self.out_proj_cont.weight)
         nn.init.zeros_(self.out_proj_cont.bias)
         nn.init.zeros_(self.out_proj_cat.weight)
@@ -198,21 +198,21 @@ class LatentFusion(nn.Module):
             + self.feat_emb_cat.weight.unsqueeze(0)
         )
 
-        # cont interroge cat : chaque token cont attend aux tokens cat
+        # cont queries cat: each continuous token attends to the categorical tokens
         attn_out, _ = self.attn_cont(
             self.norm_cont(tok_cont), tok_cat, tok_cat, need_weights=False
         )
         tok_cont = tok_cont + attn_out
         tok_cont = tok_cont + self.ff_cont(tok_cont)
 
-        # cat interroge cont : chaque token cat attend aux tokens cont
+        # cat queries cont: each categorical token attends to the continuous tokens (already updated above)
         attn_out, _ = self.attn_cat(
             self.norm_cat(tok_cat), tok_cont, tok_cont, need_weights=False
         )
         tok_cat = tok_cat + attn_out
         tok_cat = tok_cat + self.ff_cat(tok_cat)
 
-        # Mean-pool → delta résiduel
+        # Mean-pool -> residual delta
         delta_cont = self.out_proj_cont(tok_cont.mean(dim=1))
         delta_cat  = self.out_proj_cat(tok_cat.mean(dim=1))
 

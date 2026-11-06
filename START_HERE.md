@@ -161,7 +161,7 @@ Outputs (in `processed/`): the dataset (row 0 = the type of each column), a JSON
 
 ## Pipeline steps (in order)
 
-The 20 steps of `run_pipeline.py`, in 6 blocks:
+The 21 steps of `run_pipeline.py`, in 6 blocks:
 
 1. `build_dataset`: preprocessing (see [Input data](#input-data))
 2. `search_categorical_vae` / `train_categorical_vae` / `check_categorical_vae`: VAE for categorical + ordinal variables (hyperparameter search, several training runs, reconstruction check)
@@ -170,8 +170,9 @@ The 20 steps of `run_pipeline.py`, in 6 blocks:
 5. `prepare_conditions`, `search_diffusion`, `run_diffusion`, `decode_synthetic`: conditioning variables, hyperparameter search, training and sampling of the diffusion model, then the synthetic table
 6. Evaluation and report:
    - `evaluate_fidelity`: marginal (JSD, Wasserstein), structural (correlation Frobenius norm) and global (MMD, Fréchet distance) fidelity; scores saved in `diffusion/fidelity_scores.json`
+   - `evaluate_stages`: the same fidelity scores for the table of every stage (the checks of the two VAEs, of the baseline without fusion and of the fusion, then the synthetic table), to see which stage loses quality; scores saved in `diffusion/stage_scores.json`
    - `evaluate_privacy`: exact matches, distance to the closest record and NNDR against a held-out real baseline, membership-inference attack (`privacy` block of the config); scores saved in `diffusion/privacy_scores.json`
-   - `write_report`: `diffusion/report.html`, a self-contained HTML report. It shows the fidelity and privacy scores of the two steps above, its own global scores (accuracy of the binned distributions of single variables, pairs and triples; discriminator AUC; identical rows and distances, each next to a real-vs-real reference), the distribution of every variable (real vs synthetic) and the correlation matrices, with a scatter plot for each pair whose correlation is not preserved (`report` block of the config).
+   - `write_report`: `diffusion/report.html`, a self-contained HTML report. It shows the scores of the three steps above (fidelity and privacy, quality at each stage), its own global scores (accuracy of the binned distributions of single variables, pairs and triples; discriminator AUC; identical rows and distances, each next to a real-vs-real reference), the distribution of every variable (real vs synthetic) and the correlation matrices, with a scatter plot for each pair whose correlation is not preserved (`report` block of the config).
 
 Any step can run alone on an existing experiment folder, e.g. `python -m deepsynth.report.generate --config my_run.config.yaml --experiment experiments/<folder>`.
 

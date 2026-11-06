@@ -1,7 +1,8 @@
-"""The two evaluation steps save their scores, and the report shows exactly those scores.
+"""The three evaluation steps save their scores, and the report shows exactly those scores.
 
-Runs evaluate_fidelity, evaluate_privacy and write_report on a tiny experiment folder: a processed
-dataset (type row first, -1 = missing) and a synthetic table, both written for the test.
+Runs evaluate_fidelity, evaluate_stages, evaluate_privacy and write_report on a tiny experiment folder:
+a processed dataset (type row first, -1 = missing), the four tables the checks decode (the two VAE
+tables with a type row, as the checks write them) and a synthetic table, all written for the test.
 """
 
 import json
@@ -17,11 +18,13 @@ from deepsynth.config import Config, load_config
 from deepsynth.evaluation.fidelity import (evaluate_fidelity, global_fidelity, load_synthetic, load_typed_real,
                                            marginal_fidelity, structural_fidelity)
 from deepsynth.evaluation.privacy import evaluate_privacy
+from deepsynth.evaluation.stages import evaluate_stages
 from deepsynth.experiment import Experiment
-from deepsynth.report.generate import _evaluation_section_html, write_report
+from deepsynth.report.generate import _evaluation_section_html, _stages_section_html, write_report
 
 FIXTURE = Path(__file__).parent / "fixtures" / "pipeline.config.yaml"
 TYPES = {"patient_id": "", "age": "continue", "score": "continue", "sex": "cat", "site": "cat", "grade": "ord"}
+CONTINUOUS, CATEGORICAL = ["age", "score"], ["sex", "site", "grade"]
 
 
 def _table(rng: np.random.Generator, n: int) -> pd.DataFrame:
@@ -41,9 +44,21 @@ def _table(rng: np.random.Generator, n: int) -> pd.DataFrame:
     return df
 
 
+def _with_type_row(df: pd.DataFrame) -> pd.DataFrame:
+    """A table with the type of each column as its first row, as the two VAE checks write it.
+
+    Args:
+        df (pd.DataFrame): The table.
+
+    Returns:
+        pd.DataFrame: The type row, then the rows of the table.
+    """
+    return pd.concat([pd.DataFrame([{c: TYPES[c] for c in df.columns}]), df.astype(object)])
+
+
 @pytest.fixture
 def experiment(tmp_path: Path) -> Experiment:
-    """A tiny experiment folder with its processed dataset and its synthetic table.
+    """A tiny experiment folder with its processed dataset, the four tables of the checks and the synthetic table.
 
     Args:
         tmp_path (Path): Temporary folder (pytest fixture).
@@ -57,6 +72,10 @@ def experiment(tmp_path: Path) -> Experiment:
     real, synth = _table(rng, 60), _table(rng, 60)
     pd.concat([pd.DataFrame([TYPES]), real.astype(object)]).to_csv(exp.dataset_csv, index=False)
     synth.drop(columns="patient_id").to_csv(exp.synthetic_csv, index=False)
+    _with_type_row(_table(rng, 60)[CATEGORICAL]).to_csv(exp.vae_cat_reconstructed, index=False)
+    _with_type_row(_table(rng, 60)[CONTINUOUS]).to_csv(exp.vae_cont_reconstructed, index=False)
+    _table(rng, 60).drop(columns="patient_id").to_csv(exp.baseline_reconstructed, index=False)
+    _table(rng, 60).drop(columns="patient_id").to_csv(exp.joint_reconstructed, index=False)
     return exp
 
 
@@ -122,13 +141,14 @@ def test_evaluate_privacy_saves_its_scores_with_the_config_settings(experiment: 
 
 
 def test_the_report_shows_the_saved_scores(experiment: Experiment, cfg: Config) -> None:
-    """After the three steps, the report's 'Fidelity and privacy' tables show the saved scores.
+    """After the evaluation steps, the report's 'Fidelity and privacy' tables show the saved scores.
 
     Args:
         experiment (Experiment): The tiny experiment.
         cfg (Config): The config.
     """
     evaluate_fidelity(cfg, experiment)
+    evaluate_stages(cfg, experiment)
     evaluate_privacy(cfg, experiment)
     write_report(cfg, experiment)
     page = Path(experiment.report_html).read_text(encoding="utf-8")
@@ -144,6 +164,180 @@ def test_the_report_shows_the_saved_scores(experiment: Experiment, cfg: Config) 
         f"{privacy['nndr_synthetic_median']:.4f}", f"{privacy['attack_auc_mean']:.4f}",
         f"{privacy['attacker_advantage']:.4f}",
     ]
+
+
+def test_evaluate_stages_saves_one_row_per_stage(experiment: Experiment, cfg: Config) -> None:
+    """stage_scores.json holds the five stages in the order of the pipeline, with their tables and sizes.
+
+    Args:
+        experiment (Experiment): The tiny experiment.
+        cfg (Config): The config.
+    """
+    evaluate_stages(cfg, experiment)
+    saved = _read(experiment.stage_scores)
+    assert saved["real_rows"] == 60
+    assert [(s["stage"], s["table"], s["rows"]) for s in saved["stages"]] == [
+        ("Categorical VAE", "vae_cat/reconstructed_cat.csv", 60),            # the type row is not counted
+        ("Continuous VAE", "vae_continue/reconstructed_cont.csv", 60),
+        ("Both VAEs, no fusion", "joint_latents_nocross/reconstructed_nocross.csv", 60),
+        ("With fusion", "joint_latents/reconstructed_joint.csv", 60),
+        ("Final synthetic data", "diffusion/synthetic_data_full.csv", 60),
+    ]
+
+
+def test_the_final_stage_has_exactly_the_fidelity_scores(experiment: Experiment, cfg: Config) -> None:
+    """The last stage is the synthetic table: its scores are exactly those of evaluate_fidelity.
+
+    Args:
+        experiment (Experiment): The tiny experiment.
+        cfg (Config): The config.
+    """
+    evaluate_fidelity(cfg, experiment)
+    evaluate_stages(cfg, experiment)
+    fidelity, final = _read(experiment.fidelity_scores), _read(experiment.stage_scores)["stages"][-1]
+    assert final["rows"] == fidelity["synthetic_rows"]
+    for key in ("categorical_jsd", "continuous_wasserstein", "correlation_frobenius", "correlation_frobenius_normalized",
+                "mmd2_rbf", "frechet_distance", "fid_n_components"):
+        assert final[key] == fidelity[key], key
+
+
+def test_a_stage_with_every_column_has_the_scores_of_the_fidelity_functions(experiment: Experiment,
+                                                                            cfg: Config) -> None:
+    """The baseline table (every column, no type row) gets exactly the scores the fidelity functions give.
+
+    Args:
+        experiment (Experiment): The tiny experiment.
+        cfg (Config): The config.
+    """
+    evaluate_stages(cfg, experiment)
+    baseline = _read(experiment.stage_scores)["stages"][2]
+
+    real, continuous, ordinal, nominal = load_typed_real(experiment.dataset_csv)
+    table = load_synthetic(experiment.baseline_reconstructed, real.columns.tolist(), categorical_cols=ordinal + nominal)
+    _, marginal = marginal_fidelity(real, table, continuous, ordinal + nominal)
+    _, _, structural = structural_fidelity(real, table, continuous, ordinal, nominal)
+    global_ = global_fidelity(real, table, continuous, ordinal + nominal)
+    assert baseline["categorical_jsd"] == marginal.loc["categorical", "mean"]
+    assert baseline["continuous_wasserstein"] == marginal.loc["continuous", "mean"]
+    assert baseline["correlation_frobenius_normalized"] == structural["frobenius_norm_normalized"]
+    assert baseline["mmd2_rbf"] == global_["mmd2_rbf"] and baseline["frechet_distance"] == global_["frechet_distance"]
+
+
+@pytest.mark.parametrize("index, path, columns, score, other", [
+    (0, "vae_cat_reconstructed", CATEGORICAL, "categorical_jsd", "continuous_wasserstein"),
+    (1, "vae_cont_reconstructed", CONTINUOUS, "continuous_wasserstein", "categorical_jsd"),
+])
+def test_a_vae_table_gets_only_the_marginal_score_of_its_columns(experiment: Experiment, cfg: Config, index: int,
+                                                                 path: str, columns: list[str], score: str,
+                                                                 other: str) -> None:
+    """A VAE table (one column type, type row first) gets the marginal mean of its type, n/a for the rest.
+
+    Args:
+        experiment (Experiment): The tiny experiment.
+        cfg (Config): The config.
+        index (int): The position of the stage.
+        path (str): The Experiment attribute of its table.
+        columns (list[str]): The columns of the table.
+        score (str): The score it gets.
+        other (str): The marginal score of the other type, n/a.
+    """
+    evaluate_stages(cfg, experiment)
+    stage = _read(experiment.stage_scores)["stages"][index]
+
+    real, continuous, ordinal, nominal = load_typed_real(experiment.dataset_csv)
+    table = pd.read_csv(getattr(experiment, path)).iloc[1:].apply(pd.to_numeric)   # without its type row
+    categorical = [c for c in ordinal + nominal if c in columns]
+    table[categorical] = table[categorical].where(table[categorical] != -1)
+    _, marginal = marginal_fidelity(real, table, [c for c in continuous if c in columns], categorical)
+    assert stage[score] == marginal.loc[score.split("_")[0], "mean"]
+    assert stage[other] is None
+    for key in ("correlation_frobenius", "correlation_frobenius_normalized", "mmd2_rbf", "frechet_distance",
+                "fid_n_components"):
+        assert stage[key] is None, key
+
+
+def test_a_missing_table_is_named_with_the_step_that_writes_it(experiment: Experiment, cfg: Config) -> None:
+    """Without the table of a stage, the step stops before scoring anything, naming the file and its step.
+
+    Args:
+        experiment (Experiment): The tiny experiment.
+        cfg (Config): The config.
+    """
+    Path(experiment.joint_reconstructed).unlink()
+    with pytest.raises(FileNotFoundError, match="reconstructed_joint.csv not found: it is written by the step check_fusion"):
+        evaluate_stages(cfg, experiment)
+    assert not Path(experiment.stage_scores).exists()
+
+
+def test_a_table_with_only_some_columns_of_a_type_is_refused(experiment: Experiment, cfg: Config) -> None:
+    """A table missing one categorical column would give a mean over other columns: it is refused, naming the column.
+
+    Args:
+        experiment (Experiment): The tiny experiment.
+        cfg (Config): The config.
+    """
+    table = pd.read_csv(experiment.vae_cat_reconstructed)
+    table.drop(columns="site").to_csv(experiment.vae_cat_reconstructed, index=False)
+    with pytest.raises(ValueError, match="only some of the categorical/ordinal columns.*site"):
+        evaluate_stages(cfg, experiment)
+
+
+def test_a_table_with_no_column_of_the_real_data_is_refused(experiment: Experiment, cfg: Config) -> None:
+    """A table that holds none of the real columns cannot be scored.
+
+    Args:
+        experiment (Experiment): The tiny experiment.
+        cfg (Config): The config.
+    """
+    pd.DataFrame({"unknown": [1, 2, 3]}).to_csv(experiment.vae_cont_reconstructed, index=False)
+    with pytest.raises(ValueError, match="holds no column of the real data"):
+        evaluate_stages(cfg, experiment)
+
+
+def test_the_report_shows_the_stage_scores(experiment: Experiment, cfg: Config) -> None:
+    """After the evaluation steps, the report's 'Quality at each stage' table shows the saved scores, n/a where None.
+
+    Args:
+        experiment (Experiment): The tiny experiment.
+        cfg (Config): The config.
+    """
+    evaluate_fidelity(cfg, experiment)
+    evaluate_stages(cfg, experiment)
+    evaluate_privacy(cfg, experiment)
+    write_report(cfg, experiment)
+    page = Path(experiment.report_html).read_text(encoding="utf-8")
+    section = page[page.index('<section id="stages">'):page.index('<section id="variables">')]
+    cells = re.findall(r"<td class='num'>([^<]+)</td>", section)
+
+    def shown(x: float | None, fmt: str) -> str:
+        return "n/a" if x is None else format(x, fmt)
+
+    assert cells == [cell for s in _read(experiment.stage_scores)["stages"] for cell in (
+        f"{s['rows']:,}", shown(s["categorical_jsd"], ".3f"), shown(s["continuous_wasserstein"], ".3f"),
+        shown(s["correlation_frobenius_normalized"], ".3f"), shown(s["mmd2_rbf"], ".4f"),
+        shown(s["frechet_distance"], ".3f"))]
+    assert cells[:6] == ["60", cells[1], "n/a", "n/a", "n/a", "n/a"]   # the categorical VAE: JSD only
+
+
+def test_the_report_needs_the_stage_scores(experiment: Experiment, cfg: Config) -> None:
+    """Without stage_scores.json (evaluate_stages not run), the report stops and names the missing file.
+
+    Args:
+        experiment (Experiment): The tiny experiment.
+        cfg (Config): The config.
+    """
+    evaluate_fidelity(cfg, experiment)
+    evaluate_privacy(cfg, experiment)
+    with pytest.raises(FileNotFoundError, match="stage_scores.json"):
+        write_report(cfg, experiment)
+
+
+def test_a_stage_name_is_escaped_in_the_report() -> None:
+    """The stage and table names are shown as text, not read as HTML."""
+    stage = {"stage": "A <b>", "table": "x&y.csv", "rows": 3, "categorical_jsd": None, "continuous_wasserstein": 0.1,
+             "correlation_frobenius_normalized": None, "mmd2_rbf": None, "frechet_distance": None}
+    section = _stages_section_html({"real_rows": 3, "stages": [stage]})
+    assert "A &lt;b&gt;" in section and "x&amp;y.csv" in section
 
 
 def test_a_missing_score_is_shown_as_not_available() -> None:

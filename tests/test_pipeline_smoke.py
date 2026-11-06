@@ -2,7 +2,7 @@
 
 It runs the real run_pipeline.py, the way a user does, with tiny settings (a few epochs, one value
 per search grid, a few hundred diffusion steps), so a broken call, a missing name or a crash in any
-of the 20 steps fails here in about 30 seconds, not hours into a real run. It checks that it runs,
+of the 21 steps fails here in about 30 seconds, not hours into a real run. It checks that it runs,
 not the quality of the results. It runs with every pytest; to skip it: pytest -m "not slow".
 """
 
@@ -146,7 +146,7 @@ def _tiny_config(path: Path, input_section: dict) -> None:
 @pytest.mark.slow
 @pytest.mark.parametrize("make_input", [_single_input, _tables_input], ids=["single_csv", "tables_with_visits"])
 def test_the_whole_pipeline_runs_on_a_tiny_dataset(make_input: Callable[[Path], dict], tmp_path: Path) -> None:
-    """run_pipeline.py runs its 20 steps on fake data and writes the synthetic table, the scores and the report.
+    """run_pipeline.py runs its 21 steps on fake data and writes the synthetic table, the scores and the report.
 
     Args:
         make_input (Callable[[Path], dict]): Writes the fake input and gives the input section of the config.
@@ -163,11 +163,12 @@ def test_the_whole_pipeline_runs_on_a_tiny_dataset(make_input: Callable[[Path], 
     assert len(experiments) == 1
     exp = experiments[0]
     logs = sorted(p.stem for p in (exp / "logs").glob("*.log"))
-    assert len(logs) == 20, logs
+    assert len(logs) == 21, logs
     for name in ("synthetic_data_full.csv", "synthetic_data_decoded.csv", "fidelity_scores.json",
-                 "privacy_scores.json", "report.html"):
+                 "stage_scores.json", "privacy_scores.json", "report.html"):
         assert (exp / "diffusion" / name).is_file(), name
     processed = pd.read_csv(exp / "processed" / "dataset.csv", low_memory=False)
     assert len(processed) - 1 == N_PATIENTS                     # one row per patient (type row first): one visit kept
     assert len(pd.read_csv(exp / "diffusion" / "synthetic_data_full.csv")) == N_PATIENTS   # num_samples: real
-    assert "Fidelity and privacy" in (exp / "diffusion" / "report.html").read_text(encoding="utf-8")
+    report = (exp / "diffusion" / "report.html").read_text(encoding="utf-8")
+    assert "Fidelity and privacy" in report and "Quality at each stage" in report

@@ -31,7 +31,7 @@ categorical/ordinal VAE      continuous VAE                     │
       evaluation (fidelity and privacy scores) + HTML report
 ```
 
-The pipeline runs these as 20 steps, always in the same order. All of them are written out, as
+The pipeline runs these as 21 steps, always in the same order. All of them are written out, as
 plain Python functions, listed in `run_pipeline.py`.
 
 ---
@@ -55,7 +55,7 @@ deepsynth/                         (repository root)
     ├── vae_continue/   the continuous VAE: same files
     ├── fusion/         cross-attention fusion of the two latent spaces; encode/decode joint latents
     ├── diffusion/      conditional diffusion: train, sample, search, final run, conditions
-    ├── evaluation/     fidelity, privacy and TSTR/TRTR scores
+    ├── evaluation/     fidelity, stage, privacy and TSTR/TRTR scores
     ├── report/         the HTML report and its global scores
     ├── analysis/       scripts that make the paper figures
     ├── diagnostics/    tools to inspect a run (latent distributions, correlations, ...)
@@ -125,7 +125,7 @@ The `diffusion/` package:
 
 ## 4. How the pipeline runs
 
-The whole pipeline is `run_pipeline.py`: the 20 steps called one after the other, in blocks that follow the
+The whole pipeline is `run_pipeline.py`: the 21 steps called one after the other, in blocks that follow the
 method. Each block says which config section it reads and which folder it writes:
 
 ```python
@@ -155,7 +155,7 @@ method. Each block says which config section it reads and which folder it writes
   1. read the config, which stops with every problem listed if it is invalid;
   2. check the input files (`deepsynth/preprocessing/check_input.py`), and print the verification: one `OK` or
      `ERROR` line for the config and for the input. On an `ERROR` it stops (exit code 2) before creating anything;
-  3. with `--dry-run`, list the 20 steps and stop;
+  3. with `--dry-run`, list the 21 steps and stop;
   4. otherwise, create the experiment folder, save the config used, and run each step.
 - **Output** (`deepsynth/utils/output.py`): everything a step prints goes to the terminal and to `logs/<step>.log`,
   with two exceptions:
@@ -277,7 +277,7 @@ experiments/<date>_<run-name>/
 ├── joint_latents_nocross/       the no-fusion baseline: latents_joint.npy, reconstructed_nocross.csv
 └── diffusion/                   cond.npy, cond_cardinalities.json, search/, run/,
                                  synthetic_data_full.csv, synthetic_data_decoded.csv, fidelity_scores.json,
-                                 privacy_scores.json, the correlation matrices, report.html
+                                 stage_scores.json, privacy_scores.json, the correlation matrices, report.html
 ```
 
 **Which VAE run is used.** Each VAE is trained several times with different seeds. Every later step

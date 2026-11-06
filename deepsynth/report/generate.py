@@ -898,6 +898,46 @@ def _evaluation_section_html(fidelity: dict, privacy: dict) -> str:
 """
 
 
+def _stages_section_html(stage_scores: dict) -> str:
+    """The 'Quality at each stage' section: the fidelity scores of the table of every stage.
+
+    The numbers are the ones evaluate_stages saved (diffusion/stage_scores.json), only rounded here.
+
+    Args:
+        stage_scores (dict): The scores of evaluate_stages: real_rows, and stages (one dict per stage).
+
+    Returns:
+        str: The HTML of the section.
+    """
+    rows = "".join(
+        f"<tr><td>{html.escape(s['stage'])}<div class='hint'>{html.escape(s['table'])}</div></td>"
+        f"<td class='num'>{s['rows']:,}</td>"
+        f"<td class='num'>{_number(s['categorical_jsd'], '.3f')}</td>"
+        f"<td class='num'>{_number(s['continuous_wasserstein'], '.3f')}</td>"
+        f"<td class='num'>{_number(s['correlation_frobenius_normalized'], '.3f')}</td>"
+        f"<td class='num'>{_number(s['mmd2_rbf'], '.4f')}</td>"
+        f"<td class='num'>{_number(s['frechet_distance'], '.3f')}</td></tr>"
+        for s in stage_scores["stages"]
+    )
+    return f"""
+  <section id="stages">
+    <h2>Quality at each stage</h2>
+    <table class="scores"><thead><tr><th>Stage</th><th>Rows</th><th>Categorical JSD &darr;</th>
+    <th>Continuous Wasserstein &darr;</th><th>Correlation Frobenius (norm.) &darr;</th><th>MMD<sup>2</sup> (RBF) &darr;</th>
+    <th>Fréchet distance &darr;</th></tr></thead><tbody>{rows}</tbody></table>
+    <p class="note">The same scores as the fidelity table, for every table the pipeline decodes, compared with the
+    {stage_scores['real_rows']:,} real records. The first four tables rebuild the real patients from their own latents;
+    the last one holds the new, synthetic patients. A large gap between two rows points to the stage that loses the
+    quality (between the last two rows: the diffusion). The tables are not all decoded the same way: the four checks take
+    the most probable category, the final table draws it with the decoding settings of the config (sampling, temperature),
+    and the check of the categorical VAE takes the most probable ordinal level where the other tables take the rounded
+    expected level; compare the categorical scores of two rows with this in mind. The table of one VAE holds only that
+    VAE's columns: n/a for the scores that need every column. Computed by the step evaluate_stages; the exact values are
+    in diffusion/stage_scores.json.</p>
+  </section>
+"""
+
+
 def _scores_section_html(scores: dict, n_bins: int) -> str:
     """The 'Global scores' section: accuracy, similarity and distances, each next to its reference."""
     full, half_s, half_r = scores["full"], scores["half_synth"], scores["half_real"]
@@ -980,6 +1020,7 @@ def generate_html_report(
     score_settings: dict | None = None,
     column_types: dict | None = None,
     evaluation_scores: dict | None = None,
+    stage_scores: dict | None = None,
 ) -> str:
     """
     Builds a self-contained HTML page (images inlined, a few lines of JavaScript for sorting and
@@ -1007,6 +1048,9 @@ def generate_html_report(
 
     `evaluation_scores`: dict with "fidelity" and "privacy", the scores saved by the evaluation steps. If
     given, a "Fidelity and privacy" section shows them; if None, that section is left out.
+
+    `stage_scores`: the scores saved by evaluate_stages. If given, a "Quality at each stage" section shows
+    them; if None, that section is left out.
 
     Any failure stops the function: no variable or section is skipped silently.
     Returns the output_path written.
@@ -1154,6 +1198,10 @@ def generate_html_report(
     if evaluation_scores is not None:
         evaluation_html = _evaluation_section_html(evaluation_scores["fidelity"], evaluation_scores["privacy"])
         evaluation_nav = '<a href="#evaluation">Fidelity and privacy</a>'
+    stages_html, stages_nav = "", ""
+    if stage_scores is not None:
+        stages_html = _stages_section_html(stage_scores)
+        stages_nav = '<a href="#stages">Quality at each stage</a>'
     kpi_html = "".join(f'<div class="kpi"><div class="v">{v}</div><div class="l">{l}</div></div>' for v, l in kpis)
 
     page = f"""<!DOCTYPE html>
@@ -1171,6 +1219,7 @@ def generate_html_report(
     <a href="#summary">Summary</a>
     {evaluation_nav}
     {scores_nav}
+    {stages_nav}
     <a href="#variables">Variables</a>
     <a href="#distributions">Distributions</a>
     <a href="#correlations">Correlations</a>
@@ -1189,6 +1238,7 @@ def generate_html_report(
   </section>
 {evaluation_html}
 {scores_html}
+{stages_html}
   <section id="variables">
     <h2>Variables, ranked by distance</h2>
     <p class="note">The two distances are not on the same scale, so each bar is relative to the largest distance of its own metric.</p>
@@ -1277,21 +1327,23 @@ def read_report_inputs(real_csv: str, synthetic_csv: str, patient_id_name: str
 
 
 def write_report(cfg: Config, experiment: Experiment) -> None:
-    """Write the HTML report: fidelity and privacy, distributions, correlations and global scores.
+    """Write the HTML report: fidelity and privacy, quality at each stage, distributions, correlations and global scores.
 
     Args:
         cfg (Config): The run config (report, input.patient_id_name).
         experiment (Experiment): The experiment folder (reads the processed and the synthetic data and
-            the scores saved by evaluate_fidelity and evaluate_privacy, writes diffusion/report.html).
+            the scores saved by evaluate_fidelity, evaluate_stages and evaluate_privacy, writes
+            diffusion/report.html).
 
     Raises:
         ValueError: If the inputs are not as expected (see read_report_inputs).
-        FileNotFoundError: If evaluate_fidelity or evaluate_privacy has not run on this experiment.
+        FileNotFoundError: If evaluate_fidelity, evaluate_stages or evaluate_privacy has not run on this experiment.
     """
     real = experiment.dataset_csv
     synthetic = experiment.synthetic_csv
     output = experiment.report_html
     fidelity_json = experiment.fidelity_scores
+    stages_json = experiment.stage_scores
     privacy_json = experiment.privacy_scores
     patient_id_name = cfg.input.patient_id_name
     r = cfg.report
@@ -1308,6 +1360,8 @@ def write_report(cfg: Config, experiment: Experiment) -> None:
 
     with open(fidelity_json, encoding="utf-8") as f:
         fidelity = json.load(f)                   # saved by evaluate_fidelity
+    with open(stages_json, encoding="utf-8") as f:
+        stages = json.load(f)                     # saved by evaluate_stages
     with open(privacy_json, encoding="utf-8") as f:
         privacy = json.load(f)                    # saved by evaluate_privacy
     real, syn, column_types = read_report_inputs(real, synthetic, patient_id_name)
@@ -1328,6 +1382,7 @@ def write_report(cfg: Config, experiment: Experiment) -> None:
             "decimals": match_decimals, "seed": seed,
         },
         evaluation_scores={"fidelity": fidelity, "privacy": privacy},
+        stage_scores=stages,
     )
 
 

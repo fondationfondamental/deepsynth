@@ -363,3 +363,43 @@ step 2 has already corrected.
 
 **Decide:** keep these corrections (and drop or keep the latent term of the score), or remove some of them and
 compute the latent term before the rescaling. Either changes the search and every later result.
+
+### 25. The decoded tables of the pipeline are not all decoded the same way
+**What the code does.** The step `evaluate_stages` scores five decoded tables against the real data. They are decoded
+with three different rules:
+- `check_categorical_vae`: categories and ordinal levels are the most probable class (argmax,
+  `deepsynth/vae_cat/reconstruct.py:253` and `:267`);
+- `check_baseline` and `check_fusion`: `sample_cats=False, sample_ords=False` (`deepsynth/fusion/decode.py:322`,
+  `:337`): categories are the most probable class, ordinal levels the rounded expected level
+  (`deepsynth/vae_cat/decode.py:290`);
+- `decode_synthetic`: the `decoding` settings of the config (`deepsynth/fusion/decode.py:354`); in `schizo.config.yaml`,
+  categories and ordinal levels are drawn from the softmax, at temperature 1.5.
+
+**What was seen** (the reference schizo run `2026-10-22_schizo-engin`, scored with `evaluate_stages`, 2,311 rows):
+
+| Stage | Categorical JSD | Continuous Wasserstein | Correlation Frobenius (norm.) | MMD² | Fréchet |
+|---|---|---|---|---|---|
+| Categorical VAE | 0.0093 | n/a | n/a | n/a | n/a |
+| Continuous VAE | n/a | 0.1339 | n/a | n/a | n/a |
+| Both VAEs, no fusion | 0.0120 | 0.1339 | 0.0891 | 0.00355 | 3.095 |
+| With fusion | 0.0121 | 0.1341 | 0.0888 | 0.00350 | 3.078 |
+| Final synthetic data | 0.0080 | 0.1943 | 0.1032 | 0.00416 | 4.772 |
+
+The final row equals the scores of `evaluate_fidelity` in that run's log. Two categorical results come from the
+decoding rule, not from the stage:
+- the categorical JSD of the categorical VAE alone (0.0093) differs from that of both VAEs without fusion (0.0120),
+  although the categorical part is decoded from the same latents: only the ordinal rule differs;
+- the final synthetic data has a lower categorical JSD (0.0080) than the reconstructions of the real patients
+  (0.0120): taking the most probable class can make the rare categories rarer than in the real data, while drawing
+  from the softmax keeps them.
+
+The continuous scores are not affected: the continuous VAE alone and both VAEs without fusion give the same
+Wasserstein distance (0.1339). In this run, the fusion changes almost nothing, and the diffusion adds the main loss on
+the continuous columns (0.134 → 0.194), the correlations (0.089 → 0.103) and the global scores.
+
+**Why it matters.** The categorical scores of two rows can only be compared if the two tables are decoded with the
+same rule; today they are not.
+
+**Decide:** keep the checks as they are and read the categorical rows with this in mind; or decode the four checks
+with one rule (the `decoding` settings of the config, or the most probable class everywhere). That changes only the
+four check tables and their stage scores: nothing else reads them, so the synthetic data stays the same.

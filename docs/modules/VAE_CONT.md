@@ -1,0 +1,180 @@
+# Continuous VAE: `deepsynth/vae_continue/`
+
+A β-VAE that encodes the **continuous** variables of each patient (the `continue` columns, and the `_sin` / `_cos`
+columns of the time variables) into a continuous latent space. Its decoder is a Gaussian mixture per variable
+(a mixture density network). A controller adapts β during training. The categorical and ordinal variables have
+their own VAE ([VAE_CAT.md](VAE_CAT.md)).
+
+## Files
+
+```
+deepsynth/vae_continue/
+├── model.py         TabVAE (encoder, mixture decoder), the loss, train_vae, latent encoding
+├── search.py        the step search_continuous_vae: phased search of the settings, and the score
+├── train.py         the step train_continuous_vae: final training, several runs (one seed each)
+├── reconstruct.py   the step check_continuous_vae: decodes the latents of the chosen run back to a table
+└── decode.py        decode_continuous_latents: decodes latents to a table (used by deepsynth/fusion/decode.py)
+```
+
+## Steps, in order
+
+```
+search_continuous_vae   ->  vae_continue/phased_search_results.csv, vae_continue/best_vae_config.json
+train_continuous_vae    ->  vae_continue/trained_model/  (checkpoints, latents, loss histories, train_config.json),
+                            vae_continue/run_metrics.csv
+check_continuous_vae    ->  vae_continue/reconstructed_cont.csv
+```
+
+They run in the pipeline (`python run_pipeline.py --config my_run.config.yaml`), or alone on an existing
+experiment folder:
+
+```bash
+python -m deepsynth.vae_continue.search      --config my_run.config.yaml --experiment experiments/<folder>
+python -m deepsynth.vae_continue.train       --config my_run.config.yaml --experiment experiments/<folder>
+python -m deepsynth.vae_continue.reconstruct --config my_run.config.yaml --experiment experiments/<folder>
+```
+
+Settings: `vae.search_phases`, `vae.continuous_search`, `vae.continuous_fallback`, `vae.continuous_training`,
+`vae.continuous_score`. This VAE has no auxiliary conditioning heads.
+
+## The model (`model.py`, `TabVAE`)
+
+```
+Encoder
+  values (missing = 0) and presence masks (1 = observed), concatenated        (B, 2 * n_num)
+      ->  Linear(-> hidden_dim) -> ReLU -> Linear(hidden_dim -> hidden_dim) -> ReLU
+      ->  a transformer block on this single item: 2 layers, 1 head, feed-forward 4 * hidden_dim
+      ->  fc_mu, fc_logvar  (hidden_dim -> z_dim)
+
+Decoder
+  z and the presence masks, concatenated                                       (B, z_dim + n_num)
+      ->  Linear(-> hidden_dim) -> ReLU -> Linear(hidden_dim -> hidden_dim) -> ReLU
+      ->  mixture heads, each Linear -> ReLU -> Linear, K components per variable (K = gmm_components):
+            pi logits         (B, n_num, K)
+            means mu_k        (B, n_num, K)
+            log sigma_k       (B, n_num, K), clamped to [-5, 5]
+      ->  mask head: ReLU -> Linear(hidden_dim -> n_num)   (is the value observed?)
+```
+
+When latents are decoded to new data, the presence masks given to the decoder are all 1 (every value observed);
+the mask head then decides which values are missing.
+
+The model also has a layer `corr_mix` (n_num x n_num, initialised to the identity) applied to the mixture mean
+`sum_k pi_k * mu_k`. The loss never uses that output, so `corr_mix` is not trained and stays the identity: it has
+no effect.
+
+## The loss (`model.py`, `vae_loss`)
+
+```
+L = rec_num + mean_anchor_weight * rec_num_mean + beta * KLD + mask_weight * mask_loss + corr_ssim_weight * ssim_loss
+```
+
+- `rec_num`: negative log-likelihood of each observed value under its Gaussian mixture,
+  `-log sum_k pi_k * N(x | mu_k, sigma_k)`.
+- `rec_num_mean` ("mean anchor"): squared error between the mixture mean `sum_k pi_k * mu_k` and the observed value.
+- `KLD`: `-1/2 * mean(1 + logvar - mu^2 - exp(logvar))`, the mean over the batch and the latent dimensions.
+- `mask_loss`: BCE of the mask head against the presence masks.
+- `ssim_loss` (`ssim_correlation_loss_cont`): compares the Pearson correlations of the batch (rows with every
+  value observed) with those of a sample of the mixtures (Gumbel-softmax weights with temperature `gumbel_tau`,
+  plus Gaussian noise). The variables are first reordered by a hierarchical clustering of the real correlations,
+  so that correlated variables are neighbours. L1 term and 1 - SSIM, on the pairs whose real correlation is above
+  `ssim_mask_threshold`; `ssim_alpha` weighs the two terms; batches smaller than `ssim_min_batch` skip it.
+
+`mean_anchor_weight`, `gumbel_tau`, `gmm_components`, `mask_weight`, `ssim_mask_threshold`, `ssim_alpha` and
+`ssim_min_batch` are in `vae.continuous_training`; `corr_ssim_weight` comes from the search.
+
+## The β controller (`model.py`, `train_vae`)
+
+After each epoch, with `e = KLD - target_kld` (the mean KLD of the epoch):
+
+```
+I    = I + Ki * e          (not updated while beta is at beta_min with e < 0, or at beta_max with e > 0)
+beta = clip(beta_min + Kp * e + I,  beta_min,  beta_max)
+```
+
+A KLD above its target raises β. During the last 10 epochs β is not updated any more. β starts at `beta_init`.
+`target_kld`, `beta_max`, `Kp` and `Ki` are search settings; `beta_init` and `beta_min` are in
+`vae.continuous_training`. Training stops early after `patience` epochs without a better validation loss.
+
+**Which epoch is used.** The checkpoint `vae_run<k>_vae.pth` is saved at the best validation loss, but `train_vae`
+does not reload it: the model it returns, which is scored and whose latents are saved, is the one of the last epoch
+(see `SCIENCE_NOTES.md`, §14).
+
+**A run is valid** (`beta_ok`) when its final β, rounded to 5 decimals, is strictly between
+`vae.continuous_training.beta_valid_min` and `beta_max`. The same rule is used in the search and in the final
+training.
+
+## The search (`search.py`, step `search_continuous_vae`)
+
+Four phases (`vae.search_phases`). Each phase tries every combination of its settings' candidate values
+(`vae.continuous_search`: several values = searched, one value = fixed), keeps the best, and fixes it for the
+next phases:
+
+| Phase | Settings searched |
+|---|---|
+| phase1 | `z_dim`, `target_kld` |
+| phase2 | `beta_max`, `Kp`, `Ki`, `corr_ssim_weight` |
+| phase3 | `batch_size`, `epochs` |
+| phase4 | `hidden_dim` |
+
+If a phase is not in `vae.search_phases`, the settings of that phase **and of the phases before it** are taken
+from `vae.continuous_fallback`.
+
+Each candidate is trained `search_runs` times (seeds `first_seed`, `first_seed + 1`, ...). Runs that are not valid
+(`beta_ok`) are left out; a candidate with no valid run is rejected. A candidate already trained in an earlier phase
+is not trained again (its result is kept in memory during the step).
+
+**The score** (lower is better), averaged over the valid runs. It is computed on a random share
+`training.val_ratio` of the patients, drawn after training, and their reconstruction by the VAE. The weights are in
+`vae.continuous_score`:
+
+```
+score = marginal_distance_weight   * mean Wasserstein-1 distance between the real and the reconstructed variables
+      + association_weight         * normalised Frobenius norm of the difference of their correlation matrices
+      + val_loss_weight            * validation loss (the VAE loss with beta = elbo_beta)
+      + kld_gap_weight             * |KLD - target_kld| / target_kld
+      + dead_dims_weight           * share of latent dimensions whose KL is below dead_dim_threshold
+      + latent_variance_weight     * (1 - v / (v + 1)),   v = mean variance of mu per dimension
+      + latent_independence_weight * (1 - independence),  independence = 1 - mean |Spearman| between dimensions
+```
+
+Outputs: `vae_continue/phased_search_results.csv` (every candidate and its metrics),
+`vae_continue/best_vae_config.json` (the best settings).
+
+## The final training (`train.py`, step `train_continuous_vae`)
+
+Trains the VAE `final_runs` times with the best settings, seeds `first_seed`, `first_seed + 1`, ...
+(`vae.continuous_training`). Each run is scored like in the search and checked with the same β rule.
+
+Outputs, in `vae_continue/`:
+- `trained_model/vae_run<k>_vae.pth`: the checkpoint of run k (best validation loss, see above);
+- `trained_model/vae_run<k>_loss_history.pkl`: the training curves of run k;
+- `trained_model/latents/latents_run<k>.npy`: the latents of every patient for run k, a sample
+  `z = mu + eps * sigma` (not `mu`, unlike the categorical VAE);
+- `trained_model/train_config.json`: the column lists, used to decode;
+- `run_metrics.csv`: one row per run (score, metrics, `beta_ok`).
+
+**Which run is used later:** every later step takes the run with the lowest score among the valid ones
+(`deepsynth/utils/vae_runs.py`). Each run is a different network, so its latents are always decoded with its own
+checkpoint.
+
+## The reconstruction check (`reconstruct.py`, step `check_continuous_vae`)
+
+Decodes the latents of the chosen run with its checkpoint and writes `vae_continue/reconstructed_cont.csv` (same
+columns and type row as the processed dataset). For each patient and variable, one mixture component is drawn from
+`pi`, then a value from its Gaussian. Missing values are calibrated: in each column, the values with the lowest
+mask-head probabilities are set to missing, so that the share of missing values equals the share in the real data.
+Seed: `decoding.seed`. The sizes of the network (`hidden_dim`, `z_dim`, number of mixture components) are read
+from the shapes of the saved weights (`deepsynth/utils/vae_rebuild.py`), and loading is strict: a mismatch stops
+the step.
+
+## Design choices
+
+- **Transformer block on a single item.** With one item, attention has nothing to compare, but the block still adds
+  learned projections and a feed-forward layer on top of the first linear layers; it is kept for that capacity.
+- **Gaussian-mixture decoder.** Clinical scores are often multimodal (e.g. one group around 0, another around 5);
+  a single Gaussian would force one mode. A mixture of `gmm_components` Gaussians per variable can keep several.
+- **Mean anchor with a small weight.** It keeps the mixture mean close to the real value, while staying weak enough
+  not to pull all components to the same mean.
+- **Latents saved as a sample `z`.** The latents given to the fusion and the diffusion are a draw around `mu`,
+  slightly broader than `mu` itself.

@@ -1,0 +1,151 @@
+# Conditional diffusion: `deepsynth/diffusion/`
+
+A TabDDPM-style denoising diffusion model that learns the distribution of the joint latents (one per patient,
+from [JOINT_PIPELINE.md](JOINT_PIPELINE.md)), conditioned on the conditioning columns (e.g. sex and arm) with
+classifier-free guidance. It generates new joint latents, which are then decoded by the two VAEs into the
+synthetic table.
+
+## Files
+
+```
+deepsynth/diffusion/
+├── conditions.py   the step prepare_conditions: the conditioning columns, as integer codes
+├── search.py       the step search_diffusion: search of the training settings, scored on decoded data
+├── run.py          the step run_diffusion: final training with the best settings, then generation
+├── train.py        the training loop (Trainer) and the dataset folder it trains on
+├── sample.py       the generation (reverse diffusion) and the processing of the generated latents
+├── utils.py        the denoiser network, the dataset, the moving average of the weights
+└── tab_ddpm/       the diffusion core derived from TabDDPM (GaussianMultinomialDiffusion, the denoisers)
+```
+
+TabDDPM's helper library is in `deepsynth/external/tab_ddpm_lib/`. The generated latents are decoded by
+`decode_synthetic` (`deepsynth/fusion/decode.py`, with `deepsynth/vae_cat/decode.py` and
+`deepsynth/vae_continue/decode.py`).
+
+## Steps, in order
+
+```
+prepare_conditions  ->  diffusion/cond.npy, diffusion/cond_cardinalities.json
+search_diffusion    ->  diffusion/search/  (one folder per candidate, diffusion_search_results.csv,
+                                            best_phase1.json, best_phase3.json, best_phase.json)
+run_diffusion       ->  diffusion/run/     (the trained model, X_num_train.npy = the generated latents)
+decode_synthetic    ->  diffusion/synthetic_data_full.csv, diffusion/synthetic_data_decoded.csv
+```
+
+They run in the pipeline (`python run_pipeline.py --config my_run.config.yaml`), or alone on an existing
+experiment folder:
+
+```bash
+python -m deepsynth.diffusion.conditions --config my_run.config.yaml --experiment experiments/<folder>
+python -m deepsynth.diffusion.search     --config my_run.config.yaml --experiment experiments/<folder>
+python -m deepsynth.diffusion.run        --config my_run.config.yaml --experiment experiments/<folder>
+python -m deepsynth.fusion.decode decode_synthetic --config my_run.config.yaml --experiment experiments/<folder>
+```
+
+Settings: `conditioning.columns`, `diffusion.*` and `decoding.*`.
+
+## The conditions (`conditions.py`, step `prepare_conditions`)
+
+Reads the columns `conditioning.columns` from the processed dataset, as integer codes. A missing value (an empty
+cell or any negative code) becomes a dedicated "missing" token: with `c` categories (codes `0 .. c-1`), the missing
+token is `c`. `cond.npy` (N, number of columns) is row-aligned with the joint latents: row `i` is patient `i`.
+`cond_cardinalities.json` gives the columns and their number of categories. In the pipeline the model is always
+conditional (`conditioning.columns` is required and cannot be empty).
+
+## The model and its training (`train.py`, `utils.py`, `tab_ddpm/`)
+
+- **Data.** The joint latents are standardised again, per dimension (mean 0, std 1). A share `diffusion.val_fraction`
+  and a share `diffusion.test_fraction` of the patients are held out and not used for training (the rest is the
+  training split).
+- **Denoiser.** A conditioned MLP (`mlp_multicond`) with the hidden layers `diffusion.hidden_layers` and dropout
+  `diffusion.dropout`, taking the noisy latent, the timestep and the conditions.
+- **Diffusion.** Gaussian diffusion over `num_timesteps` steps with the noise schedule `scheduler` (both from the
+  search). With `diffusion.gaussian_parametrization: x0`, the network predicts the clean latent `z_0` directly
+  (`eps`: it predicts the noise). The loss is `diffusion.gaussian_loss_type`; with `diffusion.use_min_snr`, each
+  timestep's loss is weighted by min-SNR (`diffusion.snr_gamma`), so that the noisiest steps do not dominate.
+  `diffusion.correlation_weight` adds a correlation term (0 = off).
+- **Conditioning dropout.** During training each patient's conditions are replaced, with probability
+  `diffusion.p_uncond`, by the "no condition" token, so the model also learns the unconditional distribution
+  (needed for guidance).
+- **Optimisation.** AdamW (`lr` from the search, `diffusion.weight_decay`), the learning rate falling linearly to 0
+  over the `steps`; batches of `diffusion.batch_size`; gradient norm clipped to 1.0; seed `diffusion.seed`. The
+  weights used for generation are a moving average of the training weights (rate 0.999).
+
+## Generation (`sample.py`)
+
+1. `num_samples` latents are generated (`diffusion.num_samples`: a number, or `real` for as many as there are real
+   patients), in batches of `diffusion.sample_batch_size`. Each one gets the conditions of a patient drawn from the
+   training split.
+2. Reverse diffusion from pure noise. At each step the predicted clean latent is clamped to a range fixed in the
+   code: [-6, 6] with `x0`, [-4, 4] with `eps`.
+3. **Classifier-free guidance.** With `diffusion.cfg_scale` above 1, each step runs the network twice, with the
+   conditions and with the "no condition" token, and combines the two outputs:
+   `output = output_uncond + cfg_scale * (output_cond - output_uncond)`. With `x0` the output is the predicted clean
+   latent. With `cfg_scale = 1` only the conditioned pass runs (plain conditional sampling); the config does not
+   accept values below 1. At generation the conditioning dropout is off.
+4. The generated latents are clipped to `[diffusion.clip_low, diffusion.clip_high]`.
+5. Each dimension is then rescaled to the mean and std of the training latents, and the standardisation of the
+   training is undone. The result is `diffusion/run/X_num_train.npy`.
+
+## The search (`search.py`, step `search_diffusion`)
+
+Two phases (`diffusion.search_phases`), each trying every combination of its settings' candidate values
+(`diffusion.search`: several values = searched, one value = fixed):
+
+| Phase | Settings searched | The other settings |
+|---|---|---|
+| phase1 | `steps`, `num_timesteps` | `lr`, `scheduler` from `diffusion.fallback` |
+| phase3 | `lr`, `scheduler` | `steps`, `num_timesteps` from the best of phase 1 (or `diffusion.fallback` if phase 1 is skipped) |
+
+Every other setting is the one of the final run (the rest of the `diffusion:` block). Each candidate is trained,
+generates latents, and is decoded by the two VAEs exactly as `decode_synthetic` does (settings of `decoding:`). It
+is scored (lower is better):
+
+```
+score = mean JSD (categorical and ordinal columns) + mean Wasserstein (continuous columns)
+      + normalised Frobenius norm of the correlation difference          (decoded data against the real data)
+      + diffusion.score_latent_weight * ( mean |mean| + mean |std - 1| of the generated latents, per dimension )
+```
+
+The fidelity terms are computed by the functions of `deepsynth/evaluation/fidelity.py`. A candidate already trained in
+an earlier phase is not trained again. The best of each phase is written to `best_phase1.json` / `best_phase3.json`,
+the best overall to `best_phase.json`, every candidate to `diffusion_search_results.csv`.
+
+On the origin of the candidate values in `run.config.example.yaml`: for reference, the search space of TabDDPM's
+own tuning script (`tune_ddpm.py`, in the TabDDPM repository) is `steps` in {5000, 20000, 30000}, `num_timesteps` in
+{100, 1000}, `lr` from 1e-5 to 3e-3. 30000 steps is the top of that range; 3000 timesteps is not in it.
+
+## The final run (`run.py`, step `run_diffusion`)
+
+Reads `steps`, `num_timesteps`, `lr` and `scheduler` from `diffusion/search/best_phase.json` (the only settings
+taken from the search), trains the model with the `diffusion:` settings, then generates the latents as above, in
+`diffusion/run/`.
+
+## Decoding the generated latents (step `decode_synthetic`)
+
+See [JOINT_PIPELINE.md](JOINT_PIPELINE.md), Decoding. The generated latents are split, their normalisation is
+undone, and each block is decoded by its VAE, with the settings of `decoding:`:
+
+- categorical: `decoding.sample_cats` (draw from the softmax with temperature `decoding.cat_temp`, or take the most
+  probable class); the "missing" output of the value head can never be drawn, a value is missing when the mask head
+  says so;
+- ordinal: `decoding.sample_ords` (draw with temperature `decoding.ord_temp`, or take the expected level, rounded);
+- continuous: one mixture component drawn per patient and variable, then a value from its Gaussian; missing values
+  calibrated on each column's real share of missing values.
+
+Two more rules act on the scale of the latents at decoding: a block whose std (over all its values) is above 1.5
+times the mean of its training stds per dimension is scaled down to that value (`deepsynth/fusion/decode.py`), and
+the continuous decoder rescales latents whose std is above 1.2 to std 1 (`deepsynth/vae_continue/decode.py`).
+
+## Design choices
+
+- **x0 prediction.** With noise prediction, the estimate of the clean latent divides by `sqrt(alpha_bar_t)`, which
+  amplifies errors at the noisiest steps; predicting the clean latent directly avoids that amplification.
+- **Min-SNR weighting.** Balances the contribution of the timesteps to the loss.
+- **Classifier-free guidance.** One model learns both the conditioned and the unconditioned distribution (thanks to
+  the conditioning dropout); `cfg_scale` sets how strongly the generation follows the conditions.
+- **Temperatures at decoding.** The diversity of the categories is set in the decoders (`decoding.cat_temp`,
+  `decoding.ord_temp`), not in the diffusion model.
+
+Open questions about this part: `SCIENCE_NOTES.md` (among others §23, the shared "missing" and "no condition"
+token, and §24, the corrections of the generated latents).

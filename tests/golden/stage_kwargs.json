@@ -1,0 +1,1599 @@
+{
+ "_captured_from": "the argparse parser of each stage module, before Phase 3 (values exactly as each step received them, defaults included)",
+ "variants": {
+  "tables_visit": {
+   "overrides": [],
+   "steps": [
+    {
+     "name": "prepare_processed",
+     "module": "deepsynth.preprocessing.build_dataset",
+     "parsed": {
+      "mode": "tables",
+      "input_csv": null,
+      "data_dir": "data/fake/tables",
+      "patient_id_prefix": "usubjid",
+      "patient_id_name": "patient_id",
+      "visit_table": "visits.csv",
+      "visit_column": "id_visit",
+      "visit_value": "2",
+      "visit_key_prefix": "visitnum",
+      "visit_key_name": "visit_key",
+      "no_visit_filter": false,
+      "max_missing": 0.95,
+      "max_dominance": 0.98,
+      "clip_lower": 2.0,
+      "clip_upper": 98.0,
+      "qt_n_quantiles": 1000,
+      "qt_seed": 42,
+      "output_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "output_meta": "experiments/FIXTURE_RUN/processed/metadata.json",
+      "output_qt": "experiments/FIXTURE_RUN/processed/quantile_transformers.pkl"
+     }
+    },
+    {
+     "name": "vae_cat_search",
+     "module": "deepsynth.vae_cat.search",
+     "parsed": {
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "phases": "phase1,phase2,phase3,phase4",
+      "results_csv": "experiments/FIXTURE_RUN/vae_cat/phased_search_results.csv",
+      "best_config": "experiments/FIXTURE_RUN/vae_cat/best_vae_config.json",
+      "search_grid": "{\"z_dim\": [64], \"target_kld\": [2.0], \"beta_max\": [0.5], \"Kp\": [0.01], \"Ki\": [0.001], \"corr_ssim_weight\": [0.0, 0.1, 0.3], \"emb_dim\": [3], \"batch_size\": [256], \"epochs\": [60], \"hidden_dim\": [256]}",
+      "search_fallback": "{\"z_dim\": 64, \"target_kld\": 3.0, \"beta_max\": 0.5, \"Kp\": 0.05, \"Ki\": 0.001, \"corr_ssim_weight\": 0.0, \"emb_dim\": 4, \"batch_size\": 128, \"epochs\": 60, \"hidden_dim\": 128}",
+      "training": "{\"learning_rate\": 0.001, \"weight_decay\": 1e-06, \"grad_clip\": 5.0, \"val_ratio\": 0.2, \"patience\": 8, \"beta_init\": 0.1, \"beta_min\": 0.01, \"beta_valid_min\": 0.001, \"mask_weight\": 0.5, \"ssim_mask_threshold\": 0.3, \"ssim_alpha\": 0.5, \"ssim_min_batch\": 20, \"search_runs\": 1, \"final_runs\": 3, \"first_seed\": 42}",
+      "score": "{\"marginal_distance_weight\": 1.0, \"association_weight\": 1.0, \"val_loss_weight\": 0.3, \"kld_gap_weight\": 0.3, \"dead_dims_weight\": 0.3, \"latent_variance_weight\": 0.15, \"latent_independence_weight\": 0.15, \"dead_dim_threshold\": 0.05, \"elbo_beta\": 1.0}"
+     }
+    },
+    {
+     "name": "vae_cat_train",
+     "module": "deepsynth.vae_cat.train",
+     "parsed": {
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "best_config": "experiments/FIXTURE_RUN/vae_cat/best_vae_config.json",
+      "results_csv": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "output_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "cond_cols": [
+       "sex",
+       "arm"
+      ],
+      "aux_weight": 2.0,
+      "training": "{\"learning_rate\": 0.001, \"weight_decay\": 1e-06, \"grad_clip\": 5.0, \"val_ratio\": 0.2, \"patience\": 8, \"beta_init\": 0.1, \"beta_min\": 0.01, \"beta_valid_min\": 0.001, \"mask_weight\": 0.5, \"ssim_mask_threshold\": 0.3, \"ssim_alpha\": 0.5, \"ssim_min_batch\": 20, \"search_runs\": 1, \"final_runs\": 3, \"first_seed\": 42}",
+      "score": "{\"marginal_distance_weight\": 1.0, \"association_weight\": 1.0, \"val_loss_weight\": 0.3, \"kld_gap_weight\": 0.3, \"dead_dims_weight\": 0.3, \"latent_variance_weight\": 0.15, \"latent_independence_weight\": 0.15, \"dead_dim_threshold\": 0.05, \"elbo_beta\": 1.0}"
+     }
+    },
+    {
+     "name": "vae_cat_decode",
+     "module": "deepsynth.vae_cat.reconstruct",
+     "parsed": {
+      "checkpoint": null,
+      "latents": null,
+      "processed": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "output": "experiments/FIXTURE_RUN/vae_cat/reconstructed_cat.csv",
+      "device": null,
+      "metrics_csv": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "out_prefix": "vae_model",
+      "model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "train_config": "experiments/FIXTURE_RUN/vae_cat/trained_model/train_config.json",
+      "seed": 42
+     }
+    },
+    {
+     "name": "vae_continue_search",
+     "module": "deepsynth.vae_continue.search",
+     "parsed": {
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "phases": "phase1,phase2,phase3,phase4",
+      "results_csv": "experiments/FIXTURE_RUN/vae_continue/phased_search_results.csv",
+      "best_config": "experiments/FIXTURE_RUN/vae_continue/best_vae_config.json",
+      "search_grid": "{\"z_dim\": [64, 128, 256], \"target_kld\": [1.5], \"beta_max\": [0.5], \"Kp\": [0.01, 0.05], \"Ki\": [0.001, 0.002], \"corr_ssim_weight\": [0.0, 0.2, 0.4], \"batch_size\": [128, 256], \"epochs\": [60], \"hidden_dim\": [128, 256]}",
+      "search_fallback": "{\"z_dim\": 64, \"target_kld\": 3.0, \"beta_max\": 0.5, \"Kp\": 0.05, \"Ki\": 0.001, \"corr_ssim_weight\": 0.0, \"batch_size\": 128, \"epochs\": 60, \"hidden_dim\": 128}",
+      "training": "{\"learning_rate\": 0.001, \"weight_decay\": 1e-06, \"grad_clip\": 5.0, \"val_ratio\": 0.2, \"patience\": 8, \"beta_init\": 0.1, \"beta_min\": 0.01, \"beta_valid_min\": 0.001, \"mask_weight\": 0.5, \"ssim_mask_threshold\": 0.3, \"ssim_alpha\": 0.5, \"ssim_min_batch\": 20, \"search_runs\": 1, \"final_runs\": 3, \"first_seed\": 42, \"gmm_components\": 4, \"mean_anchor_weight\": 0.05, \"gumbel_tau\": 0.5}",
+      "score": "{\"marginal_distance_weight\": 1.0, \"association_weight\": 1.0, \"val_loss_weight\": 0.3, \"kld_gap_weight\": 0.3, \"dead_dims_weight\": 0.3, \"latent_variance_weight\": 0.15, \"latent_independence_weight\": 0.15, \"dead_dim_threshold\": 0.05, \"elbo_beta\": 1.0}"
+     }
+    },
+    {
+     "name": "vae_continue_train",
+     "module": "deepsynth.vae_continue.train",
+     "parsed": {
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "best_config": "experiments/FIXTURE_RUN/vae_continue/best_vae_config.json",
+      "results_csv": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "output_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model",
+      "training": "{\"learning_rate\": 0.001, \"weight_decay\": 1e-06, \"grad_clip\": 5.0, \"val_ratio\": 0.2, \"patience\": 8, \"beta_init\": 0.1, \"beta_min\": 0.01, \"beta_valid_min\": 0.001, \"mask_weight\": 0.5, \"ssim_mask_threshold\": 0.3, \"ssim_alpha\": 0.5, \"ssim_min_batch\": 20, \"search_runs\": 1, \"final_runs\": 3, \"first_seed\": 42, \"gmm_components\": 4, \"mean_anchor_weight\": 0.05, \"gumbel_tau\": 0.5}",
+      "score": "{\"marginal_distance_weight\": 1.0, \"association_weight\": 1.0, \"val_loss_weight\": 0.3, \"kld_gap_weight\": 0.3, \"dead_dims_weight\": 0.3, \"latent_variance_weight\": 0.15, \"latent_independence_weight\": 0.15, \"dead_dim_threshold\": 0.05, \"elbo_beta\": 1.0}"
+     }
+    },
+    {
+     "name": "vae_continue_decode",
+     "module": "deepsynth.vae_continue.reconstruct",
+     "parsed": {
+      "checkpoint": null,
+      "latents": null,
+      "processed": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "output": "experiments/FIXTURE_RUN/vae_continue/reconstructed_cont.csv",
+      "device": null,
+      "metrics_csv": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "out_prefix": "vae_model",
+      "model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model",
+      "train_config": null,
+      "seed": 42
+     }
+    },
+    {
+     "name": "copy_latents",
+     "module": "deepsynth.fusion.encode",
+     "parsed": {
+      "data_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "out_dir": "experiments/FIXTURE_RUN/joint_latents",
+      "use_cross_attention": true,
+      "no_cross_attention": true,
+      "no_normalize": false,
+      "fusion_checkpoint": null,
+      "vae_cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "vae_cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model"
+     }
+    },
+    {
+     "name": "train_fusion",
+     "module": "deepsynth.fusion.train",
+     "parsed": {
+      "cat_latents": "experiments/FIXTURE_RUN/joint_latents/latents_cat.npy",
+      "cont_latents": "experiments/FIXTURE_RUN/joint_latents/latents_cont.npy",
+      "output_dir": "experiments/FIXTURE_RUN/joint_latents",
+      "nhead": 4,
+      "hidden_dim": 128,
+      "token_dim": 32,
+      "max_tokens": 32,
+      "dropout": 0.1,
+      "epochs": 300,
+      "batch_size": 256,
+      "lr": 0.0003,
+      "lr_final_ratio": 0.05,
+      "grad_clip": 1.0,
+      "loss_recon_weight": 0.05,
+      "seed": 42,
+      "device": "cuda",
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "vae_cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "vae_cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model",
+      "vae_cat_train_config": "experiments/FIXTURE_RUN/vae_cat/trained_model/train_config.json",
+      "vae_cont_train_config": "experiments/FIXTURE_RUN/vae_continue/trained_model/train_config.json"
+     }
+    },
+    {
+     "name": "encode_nocross",
+     "module": "deepsynth.fusion.encode",
+     "parsed": {
+      "data_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "out_dir": "experiments/FIXTURE_RUN/joint_latents_nocross",
+      "use_cross_attention": true,
+      "no_cross_attention": true,
+      "no_normalize": false,
+      "fusion_checkpoint": null,
+      "vae_cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "vae_cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model"
+     }
+    },
+    {
+     "name": "reconstruct_nocross",
+     "module": "deepsynth.fusion.decode",
+     "parsed": {
+      "latents_joint_path": "experiments/FIXTURE_RUN/joint_latents_nocross/latents_joint.npy",
+      "joint_config_path": "experiments/FIXTURE_RUN/joint_latents_nocross/joint_config.json",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "out_csv": "experiments/FIXTURE_RUN/joint_latents_nocross/reconstructed_nocross.csv",
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "sample_cats": false,
+      "sample_ords": false,
+      "cat_temp": 1.0,
+      "ord_temp": 1.0,
+      "seed": 42,
+      "decoded_out_csv": null,
+      "metadata_json": null,
+      "quantile_transformers_pkl": "experiments/FIXTURE_RUN/processed/quantile_transformers.pkl",
+      "cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model"
+     }
+    },
+    {
+     "name": "encode_joint_latents",
+     "module": "deepsynth.fusion.encode",
+     "parsed": {
+      "data_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "out_dir": "experiments/FIXTURE_RUN/joint_latents",
+      "use_cross_attention": true,
+      "no_cross_attention": false,
+      "no_normalize": false,
+      "fusion_checkpoint": "experiments/FIXTURE_RUN/joint_latents/fusion_checkpoint.pth",
+      "vae_cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "vae_cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model"
+     }
+    },
+    {
+     "name": "reconstruct_joint_latents",
+     "module": "deepsynth.fusion.decode",
+     "parsed": {
+      "latents_joint_path": "experiments/FIXTURE_RUN/joint_latents/latents_joint.npy",
+      "joint_config_path": "experiments/FIXTURE_RUN/joint_latents/joint_config.json",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "out_csv": "experiments/FIXTURE_RUN/joint_latents/reconstructed_joint.csv",
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "sample_cats": false,
+      "sample_ords": false,
+      "cat_temp": 1.0,
+      "ord_temp": 1.0,
+      "seed": 42,
+      "decoded_out_csv": null,
+      "metadata_json": null,
+      "quantile_transformers_pkl": null,
+      "cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model"
+     }
+    },
+    {
+     "name": "prepare_conditions",
+     "module": "deepsynth.diffusion.conditions",
+     "parsed": {
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "out_npy": "experiments/FIXTURE_RUN/diffusion/cond.npy",
+      "cond_cols": [
+       "sex",
+       "arm"
+      ]
+     }
+    },
+    {
+     "name": "diffusion_search",
+     "module": "deepsynth.diffusion.search",
+     "parsed": {
+      "best_vae_json": null,
+      "latent_npy": "experiments/FIXTURE_RUN/joint_latents/latents_joint.npy",
+      "parent_root": "experiments/FIXTURE_RUN/diffusion/search",
+      "batch_size": 256,
+      "weight_decay": 0.0001,
+      "gaussian_loss_type": "mse",
+      "gaussian_parametrization": "x0",
+      "use_min_snr": true,
+      "snr_gamma": 5.0,
+      "correlation_weight": 0.0,
+      "cfg_scale": 1.5,
+      "p_uncond": 0.15,
+      "hidden_layers": [
+       256,
+       256
+      ],
+      "dropout": 0.0,
+      "device": "cpu",
+      "seed": 0,
+      "val_fraction": 0.1,
+      "test_fraction": 0.1,
+      "sample_batch_size": 2000,
+      "clip_low": -4.0,
+      "clip_high": 4.0,
+      "sample_cats": true,
+      "sample_ords": true,
+      "cat_temp": 1.5,
+      "ord_temp": 1.5,
+      "decode_seed": 42,
+      "score_latent_weight": 0.2,
+      "phases": "phase1,phase3",
+      "search_grid": "{\"steps\": [30000], \"num_timesteps\": [3000], \"lr\": [5e-05, 0.0001], \"scheduler\": [\"linear\", \"cosine\"]}",
+      "search_fallback": "{\"steps\": 5000, \"num_timesteps\": 1000, \"lr\": 2e-05, \"scheduler\": \"linear\"}",
+      "num_samples": 1000,
+      "vae_checkpoint": null,
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "joint_config_path": "experiments/FIXTURE_RUN/joint_latents/joint_config.json",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "vae_cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "vae_cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model",
+      "cond_npy": "experiments/FIXTURE_RUN/diffusion/cond.npy",
+      "cond_cardinalities_json": "experiments/FIXTURE_RUN/diffusion/cond_cardinalities.json"
+     }
+    },
+    {
+     "name": "diffusion_run",
+     "module": "deepsynth.diffusion.run",
+     "parsed": {
+      "best_vae_json": null,
+      "best_diffusion_json": "experiments/FIXTURE_RUN/diffusion/search/best_phase.json",
+      "latent_npy": "experiments/FIXTURE_RUN/joint_latents/latents_joint.npy",
+      "continuous_npy": null,
+      "parent_dir": "experiments/FIXTURE_RUN/diffusion/run",
+      "steps": null,
+      "lr": null,
+      "num_timesteps": null,
+      "scheduler": null,
+      "batch_size": 256,
+      "weight_decay": 0.0001,
+      "gaussian_loss_type": "mse",
+      "gaussian_parametrization": "x0",
+      "use_min_snr": true,
+      "snr_gamma": 5.0,
+      "hidden_layers": [
+       256,
+       256
+      ],
+      "dropout": 0.0,
+      "device": "cpu",
+      "seed": 0,
+      "val_fraction": 0.1,
+      "test_fraction": 0.1,
+      "real_data_path": null,
+      "sample": true,
+      "skip_train": false,
+      "num_samples": "1000",
+      "sample_batch_size": 2000,
+      "model_path": null,
+      "clip_low": -4.0,
+      "clip_high": 4.0,
+      "correlation_weight": 0.0,
+      "correlation_restore": false,
+      "cond_npy": "experiments/FIXTURE_RUN/diffusion/cond.npy",
+      "cond_cardinalities_json": "experiments/FIXTURE_RUN/diffusion/cond_cardinalities.json",
+      "cfg_scale": 1.5,
+      "p_uncond": 0.15
+     }
+    },
+    {
+     "name": "decode_joint_latents",
+     "module": "deepsynth.fusion.decode",
+     "parsed": {
+      "latents_joint_path": "experiments/FIXTURE_RUN/diffusion/run/X_num_train.npy",
+      "joint_config_path": "experiments/FIXTURE_RUN/joint_latents/joint_config.json",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "out_csv": "experiments/FIXTURE_RUN/diffusion/synthetic_data_full.csv",
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "sample_cats": true,
+      "sample_ords": true,
+      "cat_temp": 1.5,
+      "ord_temp": 1.5,
+      "seed": 42,
+      "decoded_out_csv": "experiments/FIXTURE_RUN/diffusion/synthetic_data_decoded.csv",
+      "metadata_json": "experiments/FIXTURE_RUN/processed/metadata.json",
+      "quantile_transformers_pkl": "experiments/FIXTURE_RUN/processed/quantile_transformers.pkl",
+      "cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model"
+     }
+    },
+    {
+     "name": "evaluate_synthetic",
+     "module": "deepsynth.evaluation.fidelity",
+     "parsed": {
+      "real": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "synthetic": "experiments/FIXTURE_RUN/diffusion/synthetic_data_full.csv",
+      "out_dir": "experiments/FIXTURE_RUN/diffusion"
+     }
+    },
+    {
+     "name": "report_synthetic",
+     "module": "deepsynth.report.generate",
+     "parsed": {
+      "real": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "synthetic": "experiments/FIXTURE_RUN/diffusion/synthetic_data_full.csv",
+      "output": "experiments/FIXTURE_RUN/diffusion/report.html",
+      "patient_id_name": "patient_id",
+      "corr_threshold": 0.2,
+      "threshold_mode": "above",
+      "corr_method": "pearson",
+      "max_pairs": 40,
+      "accuracy_bins": 10,
+      "accuracy_max_pairs": 10000,
+      "accuracy_max_triples": 2000,
+      "discriminator_folds": 5,
+      "match_decimals": 3,
+      "seed": 42
+     }
+    }
+   ]
+  },
+  "tables_no_visit": {
+   "overrides": [
+    "input.visit=null"
+   ],
+   "steps": [
+    {
+     "name": "prepare_processed",
+     "module": "deepsynth.preprocessing.build_dataset",
+     "parsed": {
+      "mode": "tables",
+      "input_csv": null,
+      "data_dir": "data/fake/tables",
+      "patient_id_prefix": "usubjid",
+      "patient_id_name": "patient_id",
+      "visit_table": null,
+      "visit_column": null,
+      "visit_value": null,
+      "visit_key_prefix": null,
+      "visit_key_name": null,
+      "no_visit_filter": true,
+      "max_missing": 0.95,
+      "max_dominance": 0.98,
+      "clip_lower": 2.0,
+      "clip_upper": 98.0,
+      "qt_n_quantiles": 1000,
+      "qt_seed": 42,
+      "output_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "output_meta": "experiments/FIXTURE_RUN/processed/metadata.json",
+      "output_qt": "experiments/FIXTURE_RUN/processed/quantile_transformers.pkl"
+     }
+    },
+    {
+     "name": "vae_cat_search",
+     "module": "deepsynth.vae_cat.search",
+     "parsed": {
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "phases": "phase1,phase2,phase3,phase4",
+      "results_csv": "experiments/FIXTURE_RUN/vae_cat/phased_search_results.csv",
+      "best_config": "experiments/FIXTURE_RUN/vae_cat/best_vae_config.json",
+      "search_grid": "{\"z_dim\": [64], \"target_kld\": [2.0], \"beta_max\": [0.5], \"Kp\": [0.01], \"Ki\": [0.001], \"corr_ssim_weight\": [0.0, 0.1, 0.3], \"emb_dim\": [3], \"batch_size\": [256], \"epochs\": [60], \"hidden_dim\": [256]}",
+      "search_fallback": "{\"z_dim\": 64, \"target_kld\": 3.0, \"beta_max\": 0.5, \"Kp\": 0.05, \"Ki\": 0.001, \"corr_ssim_weight\": 0.0, \"emb_dim\": 4, \"batch_size\": 128, \"epochs\": 60, \"hidden_dim\": 128}",
+      "training": "{\"learning_rate\": 0.001, \"weight_decay\": 1e-06, \"grad_clip\": 5.0, \"val_ratio\": 0.2, \"patience\": 8, \"beta_init\": 0.1, \"beta_min\": 0.01, \"beta_valid_min\": 0.001, \"mask_weight\": 0.5, \"ssim_mask_threshold\": 0.3, \"ssim_alpha\": 0.5, \"ssim_min_batch\": 20, \"search_runs\": 1, \"final_runs\": 3, \"first_seed\": 42}",
+      "score": "{\"marginal_distance_weight\": 1.0, \"association_weight\": 1.0, \"val_loss_weight\": 0.3, \"kld_gap_weight\": 0.3, \"dead_dims_weight\": 0.3, \"latent_variance_weight\": 0.15, \"latent_independence_weight\": 0.15, \"dead_dim_threshold\": 0.05, \"elbo_beta\": 1.0}"
+     }
+    },
+    {
+     "name": "vae_cat_train",
+     "module": "deepsynth.vae_cat.train",
+     "parsed": {
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "best_config": "experiments/FIXTURE_RUN/vae_cat/best_vae_config.json",
+      "results_csv": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "output_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "cond_cols": [
+       "sex",
+       "arm"
+      ],
+      "aux_weight": 2.0,
+      "training": "{\"learning_rate\": 0.001, \"weight_decay\": 1e-06, \"grad_clip\": 5.0, \"val_ratio\": 0.2, \"patience\": 8, \"beta_init\": 0.1, \"beta_min\": 0.01, \"beta_valid_min\": 0.001, \"mask_weight\": 0.5, \"ssim_mask_threshold\": 0.3, \"ssim_alpha\": 0.5, \"ssim_min_batch\": 20, \"search_runs\": 1, \"final_runs\": 3, \"first_seed\": 42}",
+      "score": "{\"marginal_distance_weight\": 1.0, \"association_weight\": 1.0, \"val_loss_weight\": 0.3, \"kld_gap_weight\": 0.3, \"dead_dims_weight\": 0.3, \"latent_variance_weight\": 0.15, \"latent_independence_weight\": 0.15, \"dead_dim_threshold\": 0.05, \"elbo_beta\": 1.0}"
+     }
+    },
+    {
+     "name": "vae_cat_decode",
+     "module": "deepsynth.vae_cat.reconstruct",
+     "parsed": {
+      "checkpoint": null,
+      "latents": null,
+      "processed": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "output": "experiments/FIXTURE_RUN/vae_cat/reconstructed_cat.csv",
+      "device": null,
+      "metrics_csv": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "out_prefix": "vae_model",
+      "model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "train_config": "experiments/FIXTURE_RUN/vae_cat/trained_model/train_config.json",
+      "seed": 42
+     }
+    },
+    {
+     "name": "vae_continue_search",
+     "module": "deepsynth.vae_continue.search",
+     "parsed": {
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "phases": "phase1,phase2,phase3,phase4",
+      "results_csv": "experiments/FIXTURE_RUN/vae_continue/phased_search_results.csv",
+      "best_config": "experiments/FIXTURE_RUN/vae_continue/best_vae_config.json",
+      "search_grid": "{\"z_dim\": [64, 128, 256], \"target_kld\": [1.5], \"beta_max\": [0.5], \"Kp\": [0.01, 0.05], \"Ki\": [0.001, 0.002], \"corr_ssim_weight\": [0.0, 0.2, 0.4], \"batch_size\": [128, 256], \"epochs\": [60], \"hidden_dim\": [128, 256]}",
+      "search_fallback": "{\"z_dim\": 64, \"target_kld\": 3.0, \"beta_max\": 0.5, \"Kp\": 0.05, \"Ki\": 0.001, \"corr_ssim_weight\": 0.0, \"batch_size\": 128, \"epochs\": 60, \"hidden_dim\": 128}",
+      "training": "{\"learning_rate\": 0.001, \"weight_decay\": 1e-06, \"grad_clip\": 5.0, \"val_ratio\": 0.2, \"patience\": 8, \"beta_init\": 0.1, \"beta_min\": 0.01, \"beta_valid_min\": 0.001, \"mask_weight\": 0.5, \"ssim_mask_threshold\": 0.3, \"ssim_alpha\": 0.5, \"ssim_min_batch\": 20, \"search_runs\": 1, \"final_runs\": 3, \"first_seed\": 42, \"gmm_components\": 4, \"mean_anchor_weight\": 0.05, \"gumbel_tau\": 0.5}",
+      "score": "{\"marginal_distance_weight\": 1.0, \"association_weight\": 1.0, \"val_loss_weight\": 0.3, \"kld_gap_weight\": 0.3, \"dead_dims_weight\": 0.3, \"latent_variance_weight\": 0.15, \"latent_independence_weight\": 0.15, \"dead_dim_threshold\": 0.05, \"elbo_beta\": 1.0}"
+     }
+    },
+    {
+     "name": "vae_continue_train",
+     "module": "deepsynth.vae_continue.train",
+     "parsed": {
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "best_config": "experiments/FIXTURE_RUN/vae_continue/best_vae_config.json",
+      "results_csv": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "output_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model",
+      "training": "{\"learning_rate\": 0.001, \"weight_decay\": 1e-06, \"grad_clip\": 5.0, \"val_ratio\": 0.2, \"patience\": 8, \"beta_init\": 0.1, \"beta_min\": 0.01, \"beta_valid_min\": 0.001, \"mask_weight\": 0.5, \"ssim_mask_threshold\": 0.3, \"ssim_alpha\": 0.5, \"ssim_min_batch\": 20, \"search_runs\": 1, \"final_runs\": 3, \"first_seed\": 42, \"gmm_components\": 4, \"mean_anchor_weight\": 0.05, \"gumbel_tau\": 0.5}",
+      "score": "{\"marginal_distance_weight\": 1.0, \"association_weight\": 1.0, \"val_loss_weight\": 0.3, \"kld_gap_weight\": 0.3, \"dead_dims_weight\": 0.3, \"latent_variance_weight\": 0.15, \"latent_independence_weight\": 0.15, \"dead_dim_threshold\": 0.05, \"elbo_beta\": 1.0}"
+     }
+    },
+    {
+     "name": "vae_continue_decode",
+     "module": "deepsynth.vae_continue.reconstruct",
+     "parsed": {
+      "checkpoint": null,
+      "latents": null,
+      "processed": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "output": "experiments/FIXTURE_RUN/vae_continue/reconstructed_cont.csv",
+      "device": null,
+      "metrics_csv": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "out_prefix": "vae_model",
+      "model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model",
+      "train_config": null,
+      "seed": 42
+     }
+    },
+    {
+     "name": "copy_latents",
+     "module": "deepsynth.fusion.encode",
+     "parsed": {
+      "data_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "out_dir": "experiments/FIXTURE_RUN/joint_latents",
+      "use_cross_attention": true,
+      "no_cross_attention": true,
+      "no_normalize": false,
+      "fusion_checkpoint": null,
+      "vae_cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "vae_cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model"
+     }
+    },
+    {
+     "name": "train_fusion",
+     "module": "deepsynth.fusion.train",
+     "parsed": {
+      "cat_latents": "experiments/FIXTURE_RUN/joint_latents/latents_cat.npy",
+      "cont_latents": "experiments/FIXTURE_RUN/joint_latents/latents_cont.npy",
+      "output_dir": "experiments/FIXTURE_RUN/joint_latents",
+      "nhead": 4,
+      "hidden_dim": 128,
+      "token_dim": 32,
+      "max_tokens": 32,
+      "dropout": 0.1,
+      "epochs": 300,
+      "batch_size": 256,
+      "lr": 0.0003,
+      "lr_final_ratio": 0.05,
+      "grad_clip": 1.0,
+      "loss_recon_weight": 0.05,
+      "seed": 42,
+      "device": "cuda",
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "vae_cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "vae_cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model",
+      "vae_cat_train_config": "experiments/FIXTURE_RUN/vae_cat/trained_model/train_config.json",
+      "vae_cont_train_config": "experiments/FIXTURE_RUN/vae_continue/trained_model/train_config.json"
+     }
+    },
+    {
+     "name": "encode_nocross",
+     "module": "deepsynth.fusion.encode",
+     "parsed": {
+      "data_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "out_dir": "experiments/FIXTURE_RUN/joint_latents_nocross",
+      "use_cross_attention": true,
+      "no_cross_attention": true,
+      "no_normalize": false,
+      "fusion_checkpoint": null,
+      "vae_cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "vae_cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model"
+     }
+    },
+    {
+     "name": "reconstruct_nocross",
+     "module": "deepsynth.fusion.decode",
+     "parsed": {
+      "latents_joint_path": "experiments/FIXTURE_RUN/joint_latents_nocross/latents_joint.npy",
+      "joint_config_path": "experiments/FIXTURE_RUN/joint_latents_nocross/joint_config.json",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "out_csv": "experiments/FIXTURE_RUN/joint_latents_nocross/reconstructed_nocross.csv",
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "sample_cats": false,
+      "sample_ords": false,
+      "cat_temp": 1.0,
+      "ord_temp": 1.0,
+      "seed": 42,
+      "decoded_out_csv": null,
+      "metadata_json": null,
+      "quantile_transformers_pkl": "experiments/FIXTURE_RUN/processed/quantile_transformers.pkl",
+      "cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model"
+     }
+    },
+    {
+     "name": "encode_joint_latents",
+     "module": "deepsynth.fusion.encode",
+     "parsed": {
+      "data_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "out_dir": "experiments/FIXTURE_RUN/joint_latents",
+      "use_cross_attention": true,
+      "no_cross_attention": false,
+      "no_normalize": false,
+      "fusion_checkpoint": "experiments/FIXTURE_RUN/joint_latents/fusion_checkpoint.pth",
+      "vae_cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "vae_cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model"
+     }
+    },
+    {
+     "name": "reconstruct_joint_latents",
+     "module": "deepsynth.fusion.decode",
+     "parsed": {
+      "latents_joint_path": "experiments/FIXTURE_RUN/joint_latents/latents_joint.npy",
+      "joint_config_path": "experiments/FIXTURE_RUN/joint_latents/joint_config.json",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "out_csv": "experiments/FIXTURE_RUN/joint_latents/reconstructed_joint.csv",
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "sample_cats": false,
+      "sample_ords": false,
+      "cat_temp": 1.0,
+      "ord_temp": 1.0,
+      "seed": 42,
+      "decoded_out_csv": null,
+      "metadata_json": null,
+      "quantile_transformers_pkl": null,
+      "cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model"
+     }
+    },
+    {
+     "name": "prepare_conditions",
+     "module": "deepsynth.diffusion.conditions",
+     "parsed": {
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "out_npy": "experiments/FIXTURE_RUN/diffusion/cond.npy",
+      "cond_cols": [
+       "sex",
+       "arm"
+      ]
+     }
+    },
+    {
+     "name": "diffusion_search",
+     "module": "deepsynth.diffusion.search",
+     "parsed": {
+      "best_vae_json": null,
+      "latent_npy": "experiments/FIXTURE_RUN/joint_latents/latents_joint.npy",
+      "parent_root": "experiments/FIXTURE_RUN/diffusion/search",
+      "batch_size": 256,
+      "weight_decay": 0.0001,
+      "gaussian_loss_type": "mse",
+      "gaussian_parametrization": "x0",
+      "use_min_snr": true,
+      "snr_gamma": 5.0,
+      "correlation_weight": 0.0,
+      "cfg_scale": 1.5,
+      "p_uncond": 0.15,
+      "hidden_layers": [
+       256,
+       256
+      ],
+      "dropout": 0.0,
+      "device": "cpu",
+      "seed": 0,
+      "val_fraction": 0.1,
+      "test_fraction": 0.1,
+      "sample_batch_size": 2000,
+      "clip_low": -4.0,
+      "clip_high": 4.0,
+      "sample_cats": true,
+      "sample_ords": true,
+      "cat_temp": 1.5,
+      "ord_temp": 1.5,
+      "decode_seed": 42,
+      "score_latent_weight": 0.2,
+      "phases": "phase1,phase3",
+      "search_grid": "{\"steps\": [30000], \"num_timesteps\": [3000], \"lr\": [5e-05, 0.0001], \"scheduler\": [\"linear\", \"cosine\"]}",
+      "search_fallback": "{\"steps\": 5000, \"num_timesteps\": 1000, \"lr\": 2e-05, \"scheduler\": \"linear\"}",
+      "num_samples": 1000,
+      "vae_checkpoint": null,
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "joint_config_path": "experiments/FIXTURE_RUN/joint_latents/joint_config.json",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "vae_cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "vae_cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model",
+      "cond_npy": "experiments/FIXTURE_RUN/diffusion/cond.npy",
+      "cond_cardinalities_json": "experiments/FIXTURE_RUN/diffusion/cond_cardinalities.json"
+     }
+    },
+    {
+     "name": "diffusion_run",
+     "module": "deepsynth.diffusion.run",
+     "parsed": {
+      "best_vae_json": null,
+      "best_diffusion_json": "experiments/FIXTURE_RUN/diffusion/search/best_phase.json",
+      "latent_npy": "experiments/FIXTURE_RUN/joint_latents/latents_joint.npy",
+      "continuous_npy": null,
+      "parent_dir": "experiments/FIXTURE_RUN/diffusion/run",
+      "steps": null,
+      "lr": null,
+      "num_timesteps": null,
+      "scheduler": null,
+      "batch_size": 256,
+      "weight_decay": 0.0001,
+      "gaussian_loss_type": "mse",
+      "gaussian_parametrization": "x0",
+      "use_min_snr": true,
+      "snr_gamma": 5.0,
+      "hidden_layers": [
+       256,
+       256
+      ],
+      "dropout": 0.0,
+      "device": "cpu",
+      "seed": 0,
+      "val_fraction": 0.1,
+      "test_fraction": 0.1,
+      "real_data_path": null,
+      "sample": true,
+      "skip_train": false,
+      "num_samples": "1000",
+      "sample_batch_size": 2000,
+      "model_path": null,
+      "clip_low": -4.0,
+      "clip_high": 4.0,
+      "correlation_weight": 0.0,
+      "correlation_restore": false,
+      "cond_npy": "experiments/FIXTURE_RUN/diffusion/cond.npy",
+      "cond_cardinalities_json": "experiments/FIXTURE_RUN/diffusion/cond_cardinalities.json",
+      "cfg_scale": 1.5,
+      "p_uncond": 0.15
+     }
+    },
+    {
+     "name": "decode_joint_latents",
+     "module": "deepsynth.fusion.decode",
+     "parsed": {
+      "latents_joint_path": "experiments/FIXTURE_RUN/diffusion/run/X_num_train.npy",
+      "joint_config_path": "experiments/FIXTURE_RUN/joint_latents/joint_config.json",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "out_csv": "experiments/FIXTURE_RUN/diffusion/synthetic_data_full.csv",
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "sample_cats": true,
+      "sample_ords": true,
+      "cat_temp": 1.5,
+      "ord_temp": 1.5,
+      "seed": 42,
+      "decoded_out_csv": "experiments/FIXTURE_RUN/diffusion/synthetic_data_decoded.csv",
+      "metadata_json": "experiments/FIXTURE_RUN/processed/metadata.json",
+      "quantile_transformers_pkl": "experiments/FIXTURE_RUN/processed/quantile_transformers.pkl",
+      "cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model"
+     }
+    },
+    {
+     "name": "evaluate_synthetic",
+     "module": "deepsynth.evaluation.fidelity",
+     "parsed": {
+      "real": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "synthetic": "experiments/FIXTURE_RUN/diffusion/synthetic_data_full.csv",
+      "out_dir": "experiments/FIXTURE_RUN/diffusion"
+     }
+    },
+    {
+     "name": "report_synthetic",
+     "module": "deepsynth.report.generate",
+     "parsed": {
+      "real": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "synthetic": "experiments/FIXTURE_RUN/diffusion/synthetic_data_full.csv",
+      "output": "experiments/FIXTURE_RUN/diffusion/report.html",
+      "patient_id_name": "patient_id",
+      "corr_threshold": 0.2,
+      "threshold_mode": "above",
+      "corr_method": "pearson",
+      "max_pairs": 40,
+      "accuracy_bins": 10,
+      "accuracy_max_pairs": 10000,
+      "accuracy_max_triples": 2000,
+      "discriminator_folds": 5,
+      "match_decimals": 3,
+      "seed": 42
+     }
+    }
+   ]
+  },
+  "single_csv": {
+   "overrides": [
+    "input.mode=single"
+   ],
+   "steps": [
+    {
+     "name": "prepare_processed",
+     "module": "deepsynth.preprocessing.build_dataset",
+     "parsed": {
+      "mode": "single",
+      "input_csv": "data/fake/merged.csv",
+      "data_dir": null,
+      "patient_id_prefix": "usubjid",
+      "patient_id_name": "patient_id",
+      "visit_table": null,
+      "visit_column": null,
+      "visit_value": null,
+      "visit_key_prefix": null,
+      "visit_key_name": null,
+      "no_visit_filter": false,
+      "max_missing": 0.95,
+      "max_dominance": 0.98,
+      "clip_lower": 2.0,
+      "clip_upper": 98.0,
+      "qt_n_quantiles": 1000,
+      "qt_seed": 42,
+      "output_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "output_meta": "experiments/FIXTURE_RUN/processed/metadata.json",
+      "output_qt": "experiments/FIXTURE_RUN/processed/quantile_transformers.pkl"
+     }
+    },
+    {
+     "name": "vae_cat_search",
+     "module": "deepsynth.vae_cat.search",
+     "parsed": {
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "phases": "phase1,phase2,phase3,phase4",
+      "results_csv": "experiments/FIXTURE_RUN/vae_cat/phased_search_results.csv",
+      "best_config": "experiments/FIXTURE_RUN/vae_cat/best_vae_config.json",
+      "search_grid": "{\"z_dim\": [64], \"target_kld\": [2.0], \"beta_max\": [0.5], \"Kp\": [0.01], \"Ki\": [0.001], \"corr_ssim_weight\": [0.0, 0.1, 0.3], \"emb_dim\": [3], \"batch_size\": [256], \"epochs\": [60], \"hidden_dim\": [256]}",
+      "search_fallback": "{\"z_dim\": 64, \"target_kld\": 3.0, \"beta_max\": 0.5, \"Kp\": 0.05, \"Ki\": 0.001, \"corr_ssim_weight\": 0.0, \"emb_dim\": 4, \"batch_size\": 128, \"epochs\": 60, \"hidden_dim\": 128}",
+      "training": "{\"learning_rate\": 0.001, \"weight_decay\": 1e-06, \"grad_clip\": 5.0, \"val_ratio\": 0.2, \"patience\": 8, \"beta_init\": 0.1, \"beta_min\": 0.01, \"beta_valid_min\": 0.001, \"mask_weight\": 0.5, \"ssim_mask_threshold\": 0.3, \"ssim_alpha\": 0.5, \"ssim_min_batch\": 20, \"search_runs\": 1, \"final_runs\": 3, \"first_seed\": 42}",
+      "score": "{\"marginal_distance_weight\": 1.0, \"association_weight\": 1.0, \"val_loss_weight\": 0.3, \"kld_gap_weight\": 0.3, \"dead_dims_weight\": 0.3, \"latent_variance_weight\": 0.15, \"latent_independence_weight\": 0.15, \"dead_dim_threshold\": 0.05, \"elbo_beta\": 1.0}"
+     }
+    },
+    {
+     "name": "vae_cat_train",
+     "module": "deepsynth.vae_cat.train",
+     "parsed": {
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "best_config": "experiments/FIXTURE_RUN/vae_cat/best_vae_config.json",
+      "results_csv": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "output_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "cond_cols": [
+       "sex",
+       "arm"
+      ],
+      "aux_weight": 2.0,
+      "training": "{\"learning_rate\": 0.001, \"weight_decay\": 1e-06, \"grad_clip\": 5.0, \"val_ratio\": 0.2, \"patience\": 8, \"beta_init\": 0.1, \"beta_min\": 0.01, \"beta_valid_min\": 0.001, \"mask_weight\": 0.5, \"ssim_mask_threshold\": 0.3, \"ssim_alpha\": 0.5, \"ssim_min_batch\": 20, \"search_runs\": 1, \"final_runs\": 3, \"first_seed\": 42}",
+      "score": "{\"marginal_distance_weight\": 1.0, \"association_weight\": 1.0, \"val_loss_weight\": 0.3, \"kld_gap_weight\": 0.3, \"dead_dims_weight\": 0.3, \"latent_variance_weight\": 0.15, \"latent_independence_weight\": 0.15, \"dead_dim_threshold\": 0.05, \"elbo_beta\": 1.0}"
+     }
+    },
+    {
+     "name": "vae_cat_decode",
+     "module": "deepsynth.vae_cat.reconstruct",
+     "parsed": {
+      "checkpoint": null,
+      "latents": null,
+      "processed": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "output": "experiments/FIXTURE_RUN/vae_cat/reconstructed_cat.csv",
+      "device": null,
+      "metrics_csv": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "out_prefix": "vae_model",
+      "model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "train_config": "experiments/FIXTURE_RUN/vae_cat/trained_model/train_config.json",
+      "seed": 42
+     }
+    },
+    {
+     "name": "vae_continue_search",
+     "module": "deepsynth.vae_continue.search",
+     "parsed": {
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "phases": "phase1,phase2,phase3,phase4",
+      "results_csv": "experiments/FIXTURE_RUN/vae_continue/phased_search_results.csv",
+      "best_config": "experiments/FIXTURE_RUN/vae_continue/best_vae_config.json",
+      "search_grid": "{\"z_dim\": [64, 128, 256], \"target_kld\": [1.5], \"beta_max\": [0.5], \"Kp\": [0.01, 0.05], \"Ki\": [0.001, 0.002], \"corr_ssim_weight\": [0.0, 0.2, 0.4], \"batch_size\": [128, 256], \"epochs\": [60], \"hidden_dim\": [128, 256]}",
+      "search_fallback": "{\"z_dim\": 64, \"target_kld\": 3.0, \"beta_max\": 0.5, \"Kp\": 0.05, \"Ki\": 0.001, \"corr_ssim_weight\": 0.0, \"batch_size\": 128, \"epochs\": 60, \"hidden_dim\": 128}",
+      "training": "{\"learning_rate\": 0.001, \"weight_decay\": 1e-06, \"grad_clip\": 5.0, \"val_ratio\": 0.2, \"patience\": 8, \"beta_init\": 0.1, \"beta_min\": 0.01, \"beta_valid_min\": 0.001, \"mask_weight\": 0.5, \"ssim_mask_threshold\": 0.3, \"ssim_alpha\": 0.5, \"ssim_min_batch\": 20, \"search_runs\": 1, \"final_runs\": 3, \"first_seed\": 42, \"gmm_components\": 4, \"mean_anchor_weight\": 0.05, \"gumbel_tau\": 0.5}",
+      "score": "{\"marginal_distance_weight\": 1.0, \"association_weight\": 1.0, \"val_loss_weight\": 0.3, \"kld_gap_weight\": 0.3, \"dead_dims_weight\": 0.3, \"latent_variance_weight\": 0.15, \"latent_independence_weight\": 0.15, \"dead_dim_threshold\": 0.05, \"elbo_beta\": 1.0}"
+     }
+    },
+    {
+     "name": "vae_continue_train",
+     "module": "deepsynth.vae_continue.train",
+     "parsed": {
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "best_config": "experiments/FIXTURE_RUN/vae_continue/best_vae_config.json",
+      "results_csv": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "output_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model",
+      "training": "{\"learning_rate\": 0.001, \"weight_decay\": 1e-06, \"grad_clip\": 5.0, \"val_ratio\": 0.2, \"patience\": 8, \"beta_init\": 0.1, \"beta_min\": 0.01, \"beta_valid_min\": 0.001, \"mask_weight\": 0.5, \"ssim_mask_threshold\": 0.3, \"ssim_alpha\": 0.5, \"ssim_min_batch\": 20, \"search_runs\": 1, \"final_runs\": 3, \"first_seed\": 42, \"gmm_components\": 4, \"mean_anchor_weight\": 0.05, \"gumbel_tau\": 0.5}",
+      "score": "{\"marginal_distance_weight\": 1.0, \"association_weight\": 1.0, \"val_loss_weight\": 0.3, \"kld_gap_weight\": 0.3, \"dead_dims_weight\": 0.3, \"latent_variance_weight\": 0.15, \"latent_independence_weight\": 0.15, \"dead_dim_threshold\": 0.05, \"elbo_beta\": 1.0}"
+     }
+    },
+    {
+     "name": "vae_continue_decode",
+     "module": "deepsynth.vae_continue.reconstruct",
+     "parsed": {
+      "checkpoint": null,
+      "latents": null,
+      "processed": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "output": "experiments/FIXTURE_RUN/vae_continue/reconstructed_cont.csv",
+      "device": null,
+      "metrics_csv": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "out_prefix": "vae_model",
+      "model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model",
+      "train_config": null,
+      "seed": 42
+     }
+    },
+    {
+     "name": "copy_latents",
+     "module": "deepsynth.fusion.encode",
+     "parsed": {
+      "data_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "out_dir": "experiments/FIXTURE_RUN/joint_latents",
+      "use_cross_attention": true,
+      "no_cross_attention": true,
+      "no_normalize": false,
+      "fusion_checkpoint": null,
+      "vae_cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "vae_cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model"
+     }
+    },
+    {
+     "name": "train_fusion",
+     "module": "deepsynth.fusion.train",
+     "parsed": {
+      "cat_latents": "experiments/FIXTURE_RUN/joint_latents/latents_cat.npy",
+      "cont_latents": "experiments/FIXTURE_RUN/joint_latents/latents_cont.npy",
+      "output_dir": "experiments/FIXTURE_RUN/joint_latents",
+      "nhead": 4,
+      "hidden_dim": 128,
+      "token_dim": 32,
+      "max_tokens": 32,
+      "dropout": 0.1,
+      "epochs": 300,
+      "batch_size": 256,
+      "lr": 0.0003,
+      "lr_final_ratio": 0.05,
+      "grad_clip": 1.0,
+      "loss_recon_weight": 0.05,
+      "seed": 42,
+      "device": "cuda",
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "vae_cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "vae_cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model",
+      "vae_cat_train_config": "experiments/FIXTURE_RUN/vae_cat/trained_model/train_config.json",
+      "vae_cont_train_config": "experiments/FIXTURE_RUN/vae_continue/trained_model/train_config.json"
+     }
+    },
+    {
+     "name": "encode_nocross",
+     "module": "deepsynth.fusion.encode",
+     "parsed": {
+      "data_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "out_dir": "experiments/FIXTURE_RUN/joint_latents_nocross",
+      "use_cross_attention": true,
+      "no_cross_attention": true,
+      "no_normalize": false,
+      "fusion_checkpoint": null,
+      "vae_cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "vae_cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model"
+     }
+    },
+    {
+     "name": "reconstruct_nocross",
+     "module": "deepsynth.fusion.decode",
+     "parsed": {
+      "latents_joint_path": "experiments/FIXTURE_RUN/joint_latents_nocross/latents_joint.npy",
+      "joint_config_path": "experiments/FIXTURE_RUN/joint_latents_nocross/joint_config.json",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "out_csv": "experiments/FIXTURE_RUN/joint_latents_nocross/reconstructed_nocross.csv",
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "sample_cats": false,
+      "sample_ords": false,
+      "cat_temp": 1.0,
+      "ord_temp": 1.0,
+      "seed": 42,
+      "decoded_out_csv": null,
+      "metadata_json": null,
+      "quantile_transformers_pkl": "experiments/FIXTURE_RUN/processed/quantile_transformers.pkl",
+      "cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model"
+     }
+    },
+    {
+     "name": "encode_joint_latents",
+     "module": "deepsynth.fusion.encode",
+     "parsed": {
+      "data_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "out_dir": "experiments/FIXTURE_RUN/joint_latents",
+      "use_cross_attention": true,
+      "no_cross_attention": false,
+      "no_normalize": false,
+      "fusion_checkpoint": "experiments/FIXTURE_RUN/joint_latents/fusion_checkpoint.pth",
+      "vae_cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "vae_cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model"
+     }
+    },
+    {
+     "name": "reconstruct_joint_latents",
+     "module": "deepsynth.fusion.decode",
+     "parsed": {
+      "latents_joint_path": "experiments/FIXTURE_RUN/joint_latents/latents_joint.npy",
+      "joint_config_path": "experiments/FIXTURE_RUN/joint_latents/joint_config.json",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "out_csv": "experiments/FIXTURE_RUN/joint_latents/reconstructed_joint.csv",
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "sample_cats": false,
+      "sample_ords": false,
+      "cat_temp": 1.0,
+      "ord_temp": 1.0,
+      "seed": 42,
+      "decoded_out_csv": null,
+      "metadata_json": null,
+      "quantile_transformers_pkl": null,
+      "cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model"
+     }
+    },
+    {
+     "name": "prepare_conditions",
+     "module": "deepsynth.diffusion.conditions",
+     "parsed": {
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "out_npy": "experiments/FIXTURE_RUN/diffusion/cond.npy",
+      "cond_cols": [
+       "sex",
+       "arm"
+      ]
+     }
+    },
+    {
+     "name": "diffusion_search",
+     "module": "deepsynth.diffusion.search",
+     "parsed": {
+      "best_vae_json": null,
+      "latent_npy": "experiments/FIXTURE_RUN/joint_latents/latents_joint.npy",
+      "parent_root": "experiments/FIXTURE_RUN/diffusion/search",
+      "batch_size": 256,
+      "weight_decay": 0.0001,
+      "gaussian_loss_type": "mse",
+      "gaussian_parametrization": "x0",
+      "use_min_snr": true,
+      "snr_gamma": 5.0,
+      "correlation_weight": 0.0,
+      "cfg_scale": 1.5,
+      "p_uncond": 0.15,
+      "hidden_layers": [
+       256,
+       256
+      ],
+      "dropout": 0.0,
+      "device": "cpu",
+      "seed": 0,
+      "val_fraction": 0.1,
+      "test_fraction": 0.1,
+      "sample_batch_size": 2000,
+      "clip_low": -4.0,
+      "clip_high": 4.0,
+      "sample_cats": true,
+      "sample_ords": true,
+      "cat_temp": 1.5,
+      "ord_temp": 1.5,
+      "decode_seed": 42,
+      "score_latent_weight": 0.2,
+      "phases": "phase1,phase3",
+      "search_grid": "{\"steps\": [30000], \"num_timesteps\": [3000], \"lr\": [5e-05, 0.0001], \"scheduler\": [\"linear\", \"cosine\"]}",
+      "search_fallback": "{\"steps\": 5000, \"num_timesteps\": 1000, \"lr\": 2e-05, \"scheduler\": \"linear\"}",
+      "num_samples": 1000,
+      "vae_checkpoint": null,
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "joint_config_path": "experiments/FIXTURE_RUN/joint_latents/joint_config.json",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "vae_cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "vae_cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model",
+      "cond_npy": "experiments/FIXTURE_RUN/diffusion/cond.npy",
+      "cond_cardinalities_json": "experiments/FIXTURE_RUN/diffusion/cond_cardinalities.json"
+     }
+    },
+    {
+     "name": "diffusion_run",
+     "module": "deepsynth.diffusion.run",
+     "parsed": {
+      "best_vae_json": null,
+      "best_diffusion_json": "experiments/FIXTURE_RUN/diffusion/search/best_phase.json",
+      "latent_npy": "experiments/FIXTURE_RUN/joint_latents/latents_joint.npy",
+      "continuous_npy": null,
+      "parent_dir": "experiments/FIXTURE_RUN/diffusion/run",
+      "steps": null,
+      "lr": null,
+      "num_timesteps": null,
+      "scheduler": null,
+      "batch_size": 256,
+      "weight_decay": 0.0001,
+      "gaussian_loss_type": "mse",
+      "gaussian_parametrization": "x0",
+      "use_min_snr": true,
+      "snr_gamma": 5.0,
+      "hidden_layers": [
+       256,
+       256
+      ],
+      "dropout": 0.0,
+      "device": "cpu",
+      "seed": 0,
+      "val_fraction": 0.1,
+      "test_fraction": 0.1,
+      "real_data_path": null,
+      "sample": true,
+      "skip_train": false,
+      "num_samples": "1000",
+      "sample_batch_size": 2000,
+      "model_path": null,
+      "clip_low": -4.0,
+      "clip_high": 4.0,
+      "correlation_weight": 0.0,
+      "correlation_restore": false,
+      "cond_npy": "experiments/FIXTURE_RUN/diffusion/cond.npy",
+      "cond_cardinalities_json": "experiments/FIXTURE_RUN/diffusion/cond_cardinalities.json",
+      "cfg_scale": 1.5,
+      "p_uncond": 0.15
+     }
+    },
+    {
+     "name": "decode_joint_latents",
+     "module": "deepsynth.fusion.decode",
+     "parsed": {
+      "latents_joint_path": "experiments/FIXTURE_RUN/diffusion/run/X_num_train.npy",
+      "joint_config_path": "experiments/FIXTURE_RUN/joint_latents/joint_config.json",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "out_csv": "experiments/FIXTURE_RUN/diffusion/synthetic_data_full.csv",
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "sample_cats": true,
+      "sample_ords": true,
+      "cat_temp": 1.5,
+      "ord_temp": 1.5,
+      "seed": 42,
+      "decoded_out_csv": "experiments/FIXTURE_RUN/diffusion/synthetic_data_decoded.csv",
+      "metadata_json": "experiments/FIXTURE_RUN/processed/metadata.json",
+      "quantile_transformers_pkl": "experiments/FIXTURE_RUN/processed/quantile_transformers.pkl",
+      "cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model"
+     }
+    },
+    {
+     "name": "evaluate_synthetic",
+     "module": "deepsynth.evaluation.fidelity",
+     "parsed": {
+      "real": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "synthetic": "experiments/FIXTURE_RUN/diffusion/synthetic_data_full.csv",
+      "out_dir": "experiments/FIXTURE_RUN/diffusion"
+     }
+    },
+    {
+     "name": "report_synthetic",
+     "module": "deepsynth.report.generate",
+     "parsed": {
+      "real": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "synthetic": "experiments/FIXTURE_RUN/diffusion/synthetic_data_full.csv",
+      "output": "experiments/FIXTURE_RUN/diffusion/report.html",
+      "patient_id_name": "patient_id",
+      "corr_threshold": 0.2,
+      "threshold_mode": "above",
+      "corr_method": "pearson",
+      "max_pairs": 40,
+      "accuracy_bins": 10,
+      "accuracy_max_pairs": 10000,
+      "accuracy_max_triples": 2000,
+      "discriminator_folds": 5,
+      "match_decimals": 3,
+      "seed": 42
+     }
+    }
+   ]
+  },
+  "num_samples_real": {
+   "overrides": [
+    "diffusion.num_samples=real"
+   ],
+   "steps": [
+    {
+     "name": "prepare_processed",
+     "module": "deepsynth.preprocessing.build_dataset",
+     "parsed": {
+      "mode": "tables",
+      "input_csv": null,
+      "data_dir": "data/fake/tables",
+      "patient_id_prefix": "usubjid",
+      "patient_id_name": "patient_id",
+      "visit_table": "visits.csv",
+      "visit_column": "id_visit",
+      "visit_value": "2",
+      "visit_key_prefix": "visitnum",
+      "visit_key_name": "visit_key",
+      "no_visit_filter": false,
+      "max_missing": 0.95,
+      "max_dominance": 0.98,
+      "clip_lower": 2.0,
+      "clip_upper": 98.0,
+      "qt_n_quantiles": 1000,
+      "qt_seed": 42,
+      "output_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "output_meta": "experiments/FIXTURE_RUN/processed/metadata.json",
+      "output_qt": "experiments/FIXTURE_RUN/processed/quantile_transformers.pkl"
+     }
+    },
+    {
+     "name": "vae_cat_search",
+     "module": "deepsynth.vae_cat.search",
+     "parsed": {
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "phases": "phase1,phase2,phase3,phase4",
+      "results_csv": "experiments/FIXTURE_RUN/vae_cat/phased_search_results.csv",
+      "best_config": "experiments/FIXTURE_RUN/vae_cat/best_vae_config.json",
+      "search_grid": "{\"z_dim\": [64], \"target_kld\": [2.0], \"beta_max\": [0.5], \"Kp\": [0.01], \"Ki\": [0.001], \"corr_ssim_weight\": [0.0, 0.1, 0.3], \"emb_dim\": [3], \"batch_size\": [256], \"epochs\": [60], \"hidden_dim\": [256]}",
+      "search_fallback": "{\"z_dim\": 64, \"target_kld\": 3.0, \"beta_max\": 0.5, \"Kp\": 0.05, \"Ki\": 0.001, \"corr_ssim_weight\": 0.0, \"emb_dim\": 4, \"batch_size\": 128, \"epochs\": 60, \"hidden_dim\": 128}",
+      "training": "{\"learning_rate\": 0.001, \"weight_decay\": 1e-06, \"grad_clip\": 5.0, \"val_ratio\": 0.2, \"patience\": 8, \"beta_init\": 0.1, \"beta_min\": 0.01, \"beta_valid_min\": 0.001, \"mask_weight\": 0.5, \"ssim_mask_threshold\": 0.3, \"ssim_alpha\": 0.5, \"ssim_min_batch\": 20, \"search_runs\": 1, \"final_runs\": 3, \"first_seed\": 42}",
+      "score": "{\"marginal_distance_weight\": 1.0, \"association_weight\": 1.0, \"val_loss_weight\": 0.3, \"kld_gap_weight\": 0.3, \"dead_dims_weight\": 0.3, \"latent_variance_weight\": 0.15, \"latent_independence_weight\": 0.15, \"dead_dim_threshold\": 0.05, \"elbo_beta\": 1.0}"
+     }
+    },
+    {
+     "name": "vae_cat_train",
+     "module": "deepsynth.vae_cat.train",
+     "parsed": {
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "best_config": "experiments/FIXTURE_RUN/vae_cat/best_vae_config.json",
+      "results_csv": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "output_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "cond_cols": [
+       "sex",
+       "arm"
+      ],
+      "aux_weight": 2.0,
+      "training": "{\"learning_rate\": 0.001, \"weight_decay\": 1e-06, \"grad_clip\": 5.0, \"val_ratio\": 0.2, \"patience\": 8, \"beta_init\": 0.1, \"beta_min\": 0.01, \"beta_valid_min\": 0.001, \"mask_weight\": 0.5, \"ssim_mask_threshold\": 0.3, \"ssim_alpha\": 0.5, \"ssim_min_batch\": 20, \"search_runs\": 1, \"final_runs\": 3, \"first_seed\": 42}",
+      "score": "{\"marginal_distance_weight\": 1.0, \"association_weight\": 1.0, \"val_loss_weight\": 0.3, \"kld_gap_weight\": 0.3, \"dead_dims_weight\": 0.3, \"latent_variance_weight\": 0.15, \"latent_independence_weight\": 0.15, \"dead_dim_threshold\": 0.05, \"elbo_beta\": 1.0}"
+     }
+    },
+    {
+     "name": "vae_cat_decode",
+     "module": "deepsynth.vae_cat.reconstruct",
+     "parsed": {
+      "checkpoint": null,
+      "latents": null,
+      "processed": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "output": "experiments/FIXTURE_RUN/vae_cat/reconstructed_cat.csv",
+      "device": null,
+      "metrics_csv": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "out_prefix": "vae_model",
+      "model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "train_config": "experiments/FIXTURE_RUN/vae_cat/trained_model/train_config.json",
+      "seed": 42
+     }
+    },
+    {
+     "name": "vae_continue_search",
+     "module": "deepsynth.vae_continue.search",
+     "parsed": {
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "phases": "phase1,phase2,phase3,phase4",
+      "results_csv": "experiments/FIXTURE_RUN/vae_continue/phased_search_results.csv",
+      "best_config": "experiments/FIXTURE_RUN/vae_continue/best_vae_config.json",
+      "search_grid": "{\"z_dim\": [64, 128, 256], \"target_kld\": [1.5], \"beta_max\": [0.5], \"Kp\": [0.01, 0.05], \"Ki\": [0.001, 0.002], \"corr_ssim_weight\": [0.0, 0.2, 0.4], \"batch_size\": [128, 256], \"epochs\": [60], \"hidden_dim\": [128, 256]}",
+      "search_fallback": "{\"z_dim\": 64, \"target_kld\": 3.0, \"beta_max\": 0.5, \"Kp\": 0.05, \"Ki\": 0.001, \"corr_ssim_weight\": 0.0, \"batch_size\": 128, \"epochs\": 60, \"hidden_dim\": 128}",
+      "training": "{\"learning_rate\": 0.001, \"weight_decay\": 1e-06, \"grad_clip\": 5.0, \"val_ratio\": 0.2, \"patience\": 8, \"beta_init\": 0.1, \"beta_min\": 0.01, \"beta_valid_min\": 0.001, \"mask_weight\": 0.5, \"ssim_mask_threshold\": 0.3, \"ssim_alpha\": 0.5, \"ssim_min_batch\": 20, \"search_runs\": 1, \"final_runs\": 3, \"first_seed\": 42, \"gmm_components\": 4, \"mean_anchor_weight\": 0.05, \"gumbel_tau\": 0.5}",
+      "score": "{\"marginal_distance_weight\": 1.0, \"association_weight\": 1.0, \"val_loss_weight\": 0.3, \"kld_gap_weight\": 0.3, \"dead_dims_weight\": 0.3, \"latent_variance_weight\": 0.15, \"latent_independence_weight\": 0.15, \"dead_dim_threshold\": 0.05, \"elbo_beta\": 1.0}"
+     }
+    },
+    {
+     "name": "vae_continue_train",
+     "module": "deepsynth.vae_continue.train",
+     "parsed": {
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "best_config": "experiments/FIXTURE_RUN/vae_continue/best_vae_config.json",
+      "results_csv": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "output_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model",
+      "training": "{\"learning_rate\": 0.001, \"weight_decay\": 1e-06, \"grad_clip\": 5.0, \"val_ratio\": 0.2, \"patience\": 8, \"beta_init\": 0.1, \"beta_min\": 0.01, \"beta_valid_min\": 0.001, \"mask_weight\": 0.5, \"ssim_mask_threshold\": 0.3, \"ssim_alpha\": 0.5, \"ssim_min_batch\": 20, \"search_runs\": 1, \"final_runs\": 3, \"first_seed\": 42, \"gmm_components\": 4, \"mean_anchor_weight\": 0.05, \"gumbel_tau\": 0.5}",
+      "score": "{\"marginal_distance_weight\": 1.0, \"association_weight\": 1.0, \"val_loss_weight\": 0.3, \"kld_gap_weight\": 0.3, \"dead_dims_weight\": 0.3, \"latent_variance_weight\": 0.15, \"latent_independence_weight\": 0.15, \"dead_dim_threshold\": 0.05, \"elbo_beta\": 1.0}"
+     }
+    },
+    {
+     "name": "vae_continue_decode",
+     "module": "deepsynth.vae_continue.reconstruct",
+     "parsed": {
+      "checkpoint": null,
+      "latents": null,
+      "processed": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "output": "experiments/FIXTURE_RUN/vae_continue/reconstructed_cont.csv",
+      "device": null,
+      "metrics_csv": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "out_prefix": "vae_model",
+      "model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model",
+      "train_config": null,
+      "seed": 42
+     }
+    },
+    {
+     "name": "copy_latents",
+     "module": "deepsynth.fusion.encode",
+     "parsed": {
+      "data_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "out_dir": "experiments/FIXTURE_RUN/joint_latents",
+      "use_cross_attention": true,
+      "no_cross_attention": true,
+      "no_normalize": false,
+      "fusion_checkpoint": null,
+      "vae_cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "vae_cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model"
+     }
+    },
+    {
+     "name": "train_fusion",
+     "module": "deepsynth.fusion.train",
+     "parsed": {
+      "cat_latents": "experiments/FIXTURE_RUN/joint_latents/latents_cat.npy",
+      "cont_latents": "experiments/FIXTURE_RUN/joint_latents/latents_cont.npy",
+      "output_dir": "experiments/FIXTURE_RUN/joint_latents",
+      "nhead": 4,
+      "hidden_dim": 128,
+      "token_dim": 32,
+      "max_tokens": 32,
+      "dropout": 0.1,
+      "epochs": 300,
+      "batch_size": 256,
+      "lr": 0.0003,
+      "lr_final_ratio": 0.05,
+      "grad_clip": 1.0,
+      "loss_recon_weight": 0.05,
+      "seed": 42,
+      "device": "cuda",
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "vae_cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "vae_cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model",
+      "vae_cat_train_config": "experiments/FIXTURE_RUN/vae_cat/trained_model/train_config.json",
+      "vae_cont_train_config": "experiments/FIXTURE_RUN/vae_continue/trained_model/train_config.json"
+     }
+    },
+    {
+     "name": "encode_nocross",
+     "module": "deepsynth.fusion.encode",
+     "parsed": {
+      "data_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "out_dir": "experiments/FIXTURE_RUN/joint_latents_nocross",
+      "use_cross_attention": true,
+      "no_cross_attention": true,
+      "no_normalize": false,
+      "fusion_checkpoint": null,
+      "vae_cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "vae_cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model"
+     }
+    },
+    {
+     "name": "reconstruct_nocross",
+     "module": "deepsynth.fusion.decode",
+     "parsed": {
+      "latents_joint_path": "experiments/FIXTURE_RUN/joint_latents_nocross/latents_joint.npy",
+      "joint_config_path": "experiments/FIXTURE_RUN/joint_latents_nocross/joint_config.json",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "out_csv": "experiments/FIXTURE_RUN/joint_latents_nocross/reconstructed_nocross.csv",
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "sample_cats": false,
+      "sample_ords": false,
+      "cat_temp": 1.0,
+      "ord_temp": 1.0,
+      "seed": 42,
+      "decoded_out_csv": null,
+      "metadata_json": null,
+      "quantile_transformers_pkl": "experiments/FIXTURE_RUN/processed/quantile_transformers.pkl",
+      "cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model"
+     }
+    },
+    {
+     "name": "encode_joint_latents",
+     "module": "deepsynth.fusion.encode",
+     "parsed": {
+      "data_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "out_dir": "experiments/FIXTURE_RUN/joint_latents",
+      "use_cross_attention": true,
+      "no_cross_attention": false,
+      "no_normalize": false,
+      "fusion_checkpoint": "experiments/FIXTURE_RUN/joint_latents/fusion_checkpoint.pth",
+      "vae_cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "vae_cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model"
+     }
+    },
+    {
+     "name": "reconstruct_joint_latents",
+     "module": "deepsynth.fusion.decode",
+     "parsed": {
+      "latents_joint_path": "experiments/FIXTURE_RUN/joint_latents/latents_joint.npy",
+      "joint_config_path": "experiments/FIXTURE_RUN/joint_latents/joint_config.json",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "out_csv": "experiments/FIXTURE_RUN/joint_latents/reconstructed_joint.csv",
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "sample_cats": false,
+      "sample_ords": false,
+      "cat_temp": 1.0,
+      "ord_temp": 1.0,
+      "seed": 42,
+      "decoded_out_csv": null,
+      "metadata_json": null,
+      "quantile_transformers_pkl": null,
+      "cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model"
+     }
+    },
+    {
+     "name": "prepare_conditions",
+     "module": "deepsynth.diffusion.conditions",
+     "parsed": {
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "out_npy": "experiments/FIXTURE_RUN/diffusion/cond.npy",
+      "cond_cols": [
+       "sex",
+       "arm"
+      ]
+     }
+    },
+    {
+     "name": "diffusion_search",
+     "module": "deepsynth.diffusion.search",
+     "parsed": {
+      "best_vae_json": null,
+      "latent_npy": "experiments/FIXTURE_RUN/joint_latents/latents_joint.npy",
+      "parent_root": "experiments/FIXTURE_RUN/diffusion/search",
+      "batch_size": 256,
+      "weight_decay": 0.0001,
+      "gaussian_loss_type": "mse",
+      "gaussian_parametrization": "x0",
+      "use_min_snr": true,
+      "snr_gamma": 5.0,
+      "correlation_weight": 0.0,
+      "cfg_scale": 1.5,
+      "p_uncond": 0.15,
+      "hidden_layers": [
+       256,
+       256
+      ],
+      "dropout": 0.0,
+      "device": "cpu",
+      "seed": 0,
+      "val_fraction": 0.1,
+      "test_fraction": 0.1,
+      "sample_batch_size": 2000,
+      "clip_low": -4.0,
+      "clip_high": 4.0,
+      "sample_cats": true,
+      "sample_ords": true,
+      "cat_temp": 1.5,
+      "ord_temp": 1.5,
+      "decode_seed": 42,
+      "score_latent_weight": 0.2,
+      "phases": "phase1,phase3",
+      "search_grid": "{\"steps\": [30000], \"num_timesteps\": [3000], \"lr\": [5e-05, 0.0001], \"scheduler\": [\"linear\", \"cosine\"]}",
+      "search_fallback": "{\"steps\": 5000, \"num_timesteps\": 1000, \"lr\": 2e-05, \"scheduler\": \"linear\"}",
+      "num_samples": null,
+      "vae_checkpoint": null,
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "joint_config_path": "experiments/FIXTURE_RUN/joint_latents/joint_config.json",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "vae_cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "vae_cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model",
+      "cond_npy": "experiments/FIXTURE_RUN/diffusion/cond.npy",
+      "cond_cardinalities_json": "experiments/FIXTURE_RUN/diffusion/cond_cardinalities.json"
+     }
+    },
+    {
+     "name": "diffusion_run",
+     "module": "deepsynth.diffusion.run",
+     "parsed": {
+      "best_vae_json": null,
+      "best_diffusion_json": "experiments/FIXTURE_RUN/diffusion/search/best_phase.json",
+      "latent_npy": "experiments/FIXTURE_RUN/joint_latents/latents_joint.npy",
+      "continuous_npy": null,
+      "parent_dir": "experiments/FIXTURE_RUN/diffusion/run",
+      "steps": null,
+      "lr": null,
+      "num_timesteps": null,
+      "scheduler": null,
+      "batch_size": 256,
+      "weight_decay": 0.0001,
+      "gaussian_loss_type": "mse",
+      "gaussian_parametrization": "x0",
+      "use_min_snr": true,
+      "snr_gamma": 5.0,
+      "hidden_layers": [
+       256,
+       256
+      ],
+      "dropout": 0.0,
+      "device": "cpu",
+      "seed": 0,
+      "val_fraction": 0.1,
+      "test_fraction": 0.1,
+      "real_data_path": null,
+      "sample": true,
+      "skip_train": false,
+      "num_samples": "real",
+      "sample_batch_size": 2000,
+      "model_path": null,
+      "clip_low": -4.0,
+      "clip_high": 4.0,
+      "correlation_weight": 0.0,
+      "correlation_restore": false,
+      "cond_npy": "experiments/FIXTURE_RUN/diffusion/cond.npy",
+      "cond_cardinalities_json": "experiments/FIXTURE_RUN/diffusion/cond_cardinalities.json",
+      "cfg_scale": 1.5,
+      "p_uncond": 0.15
+     }
+    },
+    {
+     "name": "decode_joint_latents",
+     "module": "deepsynth.fusion.decode",
+     "parsed": {
+      "latents_joint_path": "experiments/FIXTURE_RUN/diffusion/run/X_num_train.npy",
+      "joint_config_path": "experiments/FIXTURE_RUN/joint_latents/joint_config.json",
+      "vae_cat_metrics": "experiments/FIXTURE_RUN/vae_cat/run_metrics.csv",
+      "vae_cont_metrics": "experiments/FIXTURE_RUN/vae_continue/run_metrics.csv",
+      "out_csv": "experiments/FIXTURE_RUN/diffusion/synthetic_data_full.csv",
+      "processed_csv": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "sample_cats": true,
+      "sample_ords": true,
+      "cat_temp": 1.5,
+      "ord_temp": 1.5,
+      "seed": 42,
+      "decoded_out_csv": "experiments/FIXTURE_RUN/diffusion/synthetic_data_decoded.csv",
+      "metadata_json": "experiments/FIXTURE_RUN/processed/metadata.json",
+      "quantile_transformers_pkl": "experiments/FIXTURE_RUN/processed/quantile_transformers.pkl",
+      "cat_model_dir": "experiments/FIXTURE_RUN/vae_cat/trained_model",
+      "cont_model_dir": "experiments/FIXTURE_RUN/vae_continue/trained_model"
+     }
+    },
+    {
+     "name": "evaluate_synthetic",
+     "module": "deepsynth.evaluation.fidelity",
+     "parsed": {
+      "real": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "synthetic": "experiments/FIXTURE_RUN/diffusion/synthetic_data_full.csv",
+      "out_dir": "experiments/FIXTURE_RUN/diffusion"
+     }
+    },
+    {
+     "name": "report_synthetic",
+     "module": "deepsynth.report.generate",
+     "parsed": {
+      "real": "experiments/FIXTURE_RUN/processed/dataset.csv",
+      "synthetic": "experiments/FIXTURE_RUN/diffusion/synthetic_data_full.csv",
+      "output": "experiments/FIXTURE_RUN/diffusion/report.html",
+      "patient_id_name": "patient_id",
+      "corr_threshold": 0.2,
+      "threshold_mode": "above",
+      "corr_method": "pearson",
+      "max_pairs": 40,
+      "accuracy_bins": 10,
+      "accuracy_max_pairs": 10000,
+      "accuracy_max_triples": 2000,
+      "discriminator_folds": 5,
+      "match_decimals": 3,
+      "seed": 42
+     }
+    }
+   ]
+  }
+ }
+}

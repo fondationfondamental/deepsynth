@@ -1,57 +1,45 @@
+# OS / Python
 .DS_Store
 __pycache__/
 catboost_info/
-**/**.pt
-**/**.pth
-**/**.pkl
-**/**.ipynb
-!agg_results.ipynb
-**/**.npy
-**/**.gz
-**/**.sh
-**/**.obj
-**/**.png
-**/**.pkl
-**/**.tar
-**/**.json
-**/**.code-workspace
-**/**.csv
-exp/**/**/results_catboost.json
-exp/**/**/results_mlp.json
 
+# Environment
+.venv/
+env/
+install_log.txt
 
+# Personal run settings (copy run.config.example.yaml to my_run.config.yaml)
+*.config.yaml
 
-# VAE specific outputs
-exp/vae_cat/*.json
-exp/vae_cat/*.npy
-exp/vae_cat/*.pth
-exp/vae_cat/*.csv
-exp/vae_cat/latents/
-
-exp/vae/*.json
-exp/vae/*.npy
-exp/vae/*.pth
-exp/vae/*.csv
-exp/vae/latents/
-
-exp/vae_continue/*.json
-exp/vae_continue/*.npy
-exp/vae_continue/*.pth
-exp/vae_continue/*.csv
-exp/vae_continue/latents/
-
-data/AllSZ_processed*.csv
+# Run outputs: experiments/<date>_<run-name>/ is created by run_pipeline.py
+experiments/
+logs/
+tstr_trtr_log.txt
 latent_quality_analysis/*.txt
-exp/patient_similarity/
 
-configs/
+# Data and generated / binary files
 data/
-data/**
+_data/
+*.csv
+*.json
+*.npy
+*.npz
+*.pkl
+*.pt
+*.pth
+*.gz
+*.obj
+*.png
+*.tar
+*.code-workspace
+*.ipynb
+
+# Test data is committed: a fake config and frozen command lines, no patient data
+!tests/fixtures/*.yaml
+!tests/golden/*.json
+
+# Old scratch folders
+configs/
+exps/
 junk/
 RF/
-exps/
-
-_data/
-_data/**
-.venv/
-.venv/**    

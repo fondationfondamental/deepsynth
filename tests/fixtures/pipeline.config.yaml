@@ -1,0 +1,241 @@
+# Fixture for the tests: a complete config with dummy paths (no patient data).
+# Run configuration. Copy this file to my_run.config.yaml (git-ignored), fill in the
+# empty values, then run:
+#
+#     python run_pipeline.py --config my_run.config.yaml
+#
+# Every key is required (there are no defaults), so a config is a complete record
+# of a run: it is copied into the experiment folder. Any value can be overridden
+# on the command line, e.g.  --set fusion.epochs=100
+
+run:
+  name: fixture-run   # letters, digits, _ and - (used in the experiment folder name)
+
+# ---- Input data -------------------------------------------------------------
+# Every CSV: row 1 = column names, row 2 = types (cat, ord, continue, heure),
+# then the patients. Columns without a type are ignored.
+input:
+  mode: tables   # single = one merged CSV | tables = a folder of per-table CSVs
+  patient_id_prefix: usubjid   # name prefix of the patient-id column in your files, e.g. usubjid
+  patient_id_name: patient_id # name the patient-id column gets in the processed data (lower case); no input
+                              #   column may have it. The id must have NO type in the type row (it is not a variable)
+  csv: data/fake/merged.csv   # [single] path of the merged CSV (one row per patient)
+  dir: data/fake/tables   # [tables] folder with the per-table CSVs
+  visit:                      # [tables] keep one visit per patient (replace this section by
+                              #   "visit: null" if the tables already have one row per patient)
+    table: visits.csv   #   file of dir that lists the visits, e.g. bp_visites.csv
+    column: id_visit   #   its column that identifies the visit to keep, e.g. id_visit
+    value: 2   #   value of that column to keep, e.g. 2
+    key_prefix: visitnum   #   name prefix of the visit-key column in the tables, e.g. visitnum
+    key_name: visit_key       #   name given to that column while the visits are compared (lower case; not an
+                              #   input column name, not patient_id_name). It does not appear in the output.
+
+preprocessing:
+  max_missing: 0.95           # drop columns with more than this share of missing values
+  max_dominance: 0.98         # drop cat/ord columns where one value exceeds this share
+  clip_percentiles: [2, 98]   # continuous columns are clipped to these percentiles
+  quantile_transformer:
+    n_quantiles: 1000
+    seed: 42
+
+# ---- Conditioning -----------------------------------------------------------
+# Columns the diffusion model is conditioned on, and that also feed the cat VAE's
+# auxiliary heads. Each must be a typed column of the input (cat, or ord).
+conditioning:
+  columns: [sex, arm]         # e.g. [sex, arm]
+  aux_weight: 2.0             # how much the sex/arm guessing error counts in the categorical VAE's loss
+                              # (0 = ignored). Used by the final VAE training only, not by its search.
+
+# ---- Models -----------------------------------------------------------------
+# Everything you may want to change is here. Network structure and numerical safety numbers stay
+# in the code on purpose: see "What is in the config, and what stays in the code" in START_HERE.md.
+vae:
+  search_phases: [phase1, phase2, phase3, phase4]
+  # Grid search of each VAE, phase by phase. *_search: candidate values (several = searched,
+  # one = fixed). *_fallback: one value per setting, used when its phase is skipped (search_phases)
+  # and, in phase 1, for the settings no phase has chosen yet.
+  # The values below are the ones the original authors found to work; none is built into the code.
+  categorical_search:
+    z_dim: [64]                # phase 1
+    target_kld: [2.0]
+    beta_max: [0.5]             # phase 2
+    Kp: [0.01]
+    Ki: [0.001]
+    corr_ssim_weight: [0.0, 0.1, 0.3]
+    emb_dim: [3]                # phase 3
+    batch_size: [256]
+    epochs: [60]
+    hidden_dim: [256]           # phase 4
+  categorical_fallback:
+    z_dim: 64
+    target_kld: 3.0
+    beta_max: 0.5
+    Kp: 0.05
+    Ki: 0.001
+    corr_ssim_weight: 0.0
+    emb_dim: 4
+    batch_size: 128
+    epochs: 60
+    hidden_dim: 128
+  categorical_training:         # fixed settings of every training of this VAE (search and final)
+    learning_rate: 0.001
+    weight_decay: 0.000001
+    grad_clip: 5.0              # gradients are clipped to this norm
+    val_ratio: 0.2              # share of patients held out to stop the training early
+    patience: 8                 # epochs without improvement before stopping
+    beta_init: 0.1              # KL weight at the start, adjusted each epoch toward target_kld
+    beta_min: 0.01              # lowest KL weight
+    beta_valid_min: 0.001       # a run counts as converged if its final beta is above this and below beta_max
+    mask_weight: 0.5            # weight of the "is this value present" prediction in the loss
+    ssim_mask_threshold: 0.3    # correlations weaker than this are ignored by the correlation loss
+    ssim_alpha: 0.5             # correlation loss = alpha x (absolute difference) + (1 - alpha) x (structural difference)
+    ssim_min_batch: 20          # batches with fewer patients than this skip the correlation loss
+    search_runs: 1              # trainings (different seeds) per candidate in the search
+    final_runs: 3               # trainings (different seeds) in the final step; the best one is used
+    first_seed: 42              # seed of the first training; the next ones use +1, +2, ...
+  categorical_score:            # how a trained VAE is graded (lower = better). It decides the search winner
+                                # and which of the final runs is used by every later stage.
+    marginal_distance_weight: 1.0     # rebuilt answers vs real answers (distance between their distributions)
+    association_weight: 1.0           # rebuilt correlations vs real correlations
+    val_loss_weight: 0.3              # reconstruction loss on held-out patients
+    kld_gap_weight: 0.3               # distance of the KL from its target
+    dead_dims_weight: 0.3             # share of latent numbers that carry nothing
+    latent_variance_weight: 0.15      # latent numbers that barely vary
+    latent_independence_weight: 0.15  # latent numbers that copy each other
+    dead_dim_threshold: 0.05          # a latent number whose KL is below this carries nothing
+    elbo_beta: 1.0                    # beta of the ELBO used in val_loss (1 = the standard ELBO)
+  continuous_search:
+    z_dim: [64, 128, 256]       # phase 1
+    target_kld: [1.5]
+    beta_max: [0.5]             # phase 2
+    Kp: [0.01, 0.05]
+    Ki: [0.001, 0.002]
+    corr_ssim_weight: [0.0, 0.2, 0.4]
+    batch_size: [128, 256]      # phase 3
+    epochs: [60]
+    hidden_dim: [128, 256]      # phase 4
+  continuous_fallback:
+    z_dim: 64
+    target_kld: 3.0
+    beta_max: 0.5
+    Kp: 0.05
+    Ki: 0.001
+    corr_ssim_weight: 0.0
+    batch_size: 128
+    epochs: 60
+    hidden_dim: 128
+  continuous_training:          # same settings as categorical_training, plus the three below
+    learning_rate: 0.001
+    weight_decay: 0.000001
+    grad_clip: 5.0
+    val_ratio: 0.2
+    patience: 8
+    beta_init: 0.1
+    beta_min: 0.01
+    beta_valid_min: 0.001
+    mask_weight: 0.5
+    ssim_mask_threshold: 0.3
+    ssim_alpha: 0.5
+    ssim_min_batch: 20
+    search_runs: 1
+    final_runs: 3
+    first_seed: 42
+    gmm_components: 4           # Gaussians mixed to model each continuous column
+    mean_anchor_weight: 0.05    # weight of the loss term that keeps the mixture mean on the real value
+    gumbel_tau: 0.5             # temperature of the sampling used by the correlation loss
+  continuous_score:             # same settings as categorical_score
+    marginal_distance_weight: 1.0
+    association_weight: 1.0
+    val_loss_weight: 0.3
+    kld_gap_weight: 0.3
+    dead_dims_weight: 0.3
+    latent_variance_weight: 0.15
+    latent_independence_weight: 0.15
+    dead_dim_threshold: 0.05
+    elbo_beta: 1.0
+
+fusion:                       # cross-attention that enriches each VAE's latents with the other's
+  hidden_dim: 128             # width of the feed-forward layers
+  nhead: 4                    # attention heads (each head looks at the other VAE's feature tokens in its
+                              # own way). hidden_dim and token_dim must be divisible by it.
+  token_dim: 32               # width of one feature token (the original setting: hidden_dim // 4)
+  max_tokens: 32              # at most this many tokens per side: with more features, several share a token
+  dropout: 0.1
+  epochs: 300
+  batch_size: 256
+  lr: 3e-4
+  lr_final_ratio: 0.05        # learning rate at the end = lr x this (cosine decay)
+  grad_clip: 1.0              # gradients are clipped to this norm
+  loss_recon_weight: 0.05     # weight of the "stay close to the original latent" term in the loss
+  seed: 42                    # random seed of the fusion training (starting weights, patient order, dropout)
+
+diffusion:
+  search_phases: [phase1, phase3]
+  # Grid search of the diffusion training, phase by phase. search: candidate values (several =
+  # searched, one = fixed). fallback: used for the settings phase 1 does not search (lr, scheduler)
+  # and, if phase 1 is skipped (search_phases), as its result.
+  # Origin of these values: not documented in the repository. For reference, the Optuna search space
+  # of the TabDDPM tuning script (scripts/diffusion/tune_ddpm.py) is: steps {5000, 20000, 30000},
+  # num_timesteps {100, 1000}, lr 1e-5..3e-3 (log scale), batch size {256, 4096}. 30000 is the top of
+  # its steps range; 3000 timesteps is not in it. An earlier version of this grid was larger (steps
+  # {10000, 30000}, timesteps {1000, 3000}, lr also 2e-5) and was reduced in May 2026, reason not recorded.
+  search:
+    steps: [30000]              # phase 1 (each candidate trains this many steps: long)
+    num_timesteps: [3000]       # phase 1
+    lr: [5e-5, 1e-4]            # phase 3
+    scheduler: [linear, cosine] # phase 3 (noise schedule)
+  fallback:
+    steps: 5000
+    num_timesteps: 1000
+    lr: 2e-5
+    scheduler: linear
+  # Training and sampling of the diffusion model. The SAME values are used by the search and by the final run.
+  num_samples: 1000           # synthetic patients to generate: a number, or "real" = as many as real patients
+  hidden_layers: [256, 256]   # widths of the hidden layers of the denoising network
+  dropout: 0.0
+  batch_size: 256             # latent vectors per training step
+  weight_decay: 1e-4
+  seed: 0                     # random seed of the diffusion training and sampling
+  gaussian_loss_type: mse     # mse | kl
+  gaussian_parametrization: x0   # what the network predicts: x0 (the clean latent) | eps (the added noise)
+  use_min_snr: true           # re-weights the loss across noise levels (cap: snr_gamma)
+  snr_gamma: 5.0
+  correlation_weight: 0.0
+  p_uncond: 0.15              # share of training samples whose conditioning is hidden (classifier-free guidance)
+  cfg_scale: 1.5              # classifier-free guidance strength at generation (1.0 = no guidance)
+  val_fraction: 0.1           # share of patients held out as validation: NOT used to train the diffusion
+  test_fraction: 0.1          # share of patients held out as test: NOT used to train the diffusion
+  sample_batch_size: 2000     # latent vectors generated at once (memory and speed only)
+  clip_low: -4.0              # generated latent values are cut to [clip_low, clip_high]
+  clip_high: 4.0
+  score_latent_weight: 0.2    # search score = fidelity of the decoded data + this x the latent statistics
+
+decoding:
+  sample_cats: true
+  sample_ords: true
+  cat_temp: 1.5
+  ord_temp: 1.5
+  seed: 42                    # random seed of every decoding (VAE checks, reconstructions, diffusion search, final table)
+
+# ---- Report -----------------------------------------------------------------
+# Last stage: diffusion/report.html, the distribution of every variable (real vs synthetic) and the
+# correlation matrices, with a scatter plot for the pairs whose correlation is not preserved.
+report:
+  corr_threshold: 0.2         # a pair gets a scatter plot if its correlation differs by at least this
+  threshold_mode: above       # above = pairs whose correlation is NOT preserved | below = pairs that are preserved
+  corr_method: pearson        # pearson | spearman | kendall
+  max_pairs: 40               # at most this many pair scatter plots (worst first)
+  # Global scores of the report (accuracy, similarity, distances; each next to a real-vs-real reference)
+  accuracy_bins: 10           # numeric variables are cut into this many quantile bins of the real data
+  accuracy_max_pairs: 10000   # accuracy of pairs of variables: all pairs, or a random sample of this many
+  accuracy_max_triples: 2000  # accuracy of triples of variables: a random sample of this many
+  discriminator_folds: 5      # cross-validation folds of the real-vs-synthetic classifier
+  match_decimals: 3           # rows count as identical when equal after rounding to this many decimals
+  seed: 42                    # random seed of the scores (samples of variables, half splits, folds)
+
+privacy:                      # privacy of the synthetic data (step evaluate_privacy; shown in the report)
+  holdout_frac: 0.2           # share of the real patients held out: non-members of the attack, and the DCR baseline
+  n_shadow_splits: 5          # train/test splits of the membership-inference attack, averaged
+  k_density: 5                # nearest synthetic records used for the attacker's local-density feature
+  decimals: 3                 # continuous values are rounded to this many decimals before looking for exact matches
+  seed: 0                     # random seed of the held-out split and of the attack

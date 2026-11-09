@@ -83,15 +83,23 @@ What we decided after analysing them:
   run's numbers, limits, tests). `START_HERE.md` points to it; the `diagnostics/` line of `docs/ARCHITECTURE.md` is
   removed. 193 tests pass.
 
-### 3. Science note §25 (later)
-- **Check the continuous side.** §25 says the diffusion adds the main loss on the continuous columns (Wasserstein
-  0.134 → 0.194). That is not proven yet: the final decoding also passes the "draw" setting to the continuous
-  decoder, and the checks do not. To do: read what that setting changes in `deepsynth/vae_continue/decode.py`, then
-  correct §25. No formula change.
-- **Your science decision:**
-  - **(A)** keep the checks as they are, and read the categorical rows of the stage table with the caveat in mind;
-  - **(B)** decode the four checks with one single rule, so every row is comparable. This changes only the four check
-    tables and their stage scores; nothing else reads them, so the synthetic data stays the same.
+### 3. Science note §25
+- [x] **Continuous side checked in the code:** all five tables draw their continuous values the same way (a mixture
+  component by its weight, then a value inside it, no temperature). The continuous rows of the stage table can be
+  compared; only the categorical and ordinal rows are affected. §25 updated.
+- [x] **The setting `decoding.checks_draw`** (false by default):
+  - `false`: the checks pick as before; checked on the reference run: `check_categorical_vae` gives a byte-identical
+    table, and the joint checks get exactly the same arguments as before (golden test);
+  - `true`: `check_categorical_vae`, `check_baseline` and `check_fusion` pick the categorical and ordinal values with
+    the `decoding` settings, as `decode_synthetic` does (`deepsynth/vae_cat/reconstruct.py`, `check_picking` in
+    `deepsynth/fusion/decode.py`);
+  - added to the 4 configs; 12 new tests (`tests/test_check_picking.py`); 205 tests pass;
+  - documented in `docs/modules/DIAGNOSTIC.md` (with the commands to try it) and §25.
+- [ ] **Your test:** run the three checks with `--set decoding.checks_draw=true` on a copy of the reference run, then
+  `evaluate_stages`, and compare the "Quality at each stage" table (commands in `docs/modules/DIAGNOSTIC.md`).
+- [ ] **Your decision** (A) keep `false`, or (B) switch the default to `true`.
+- [ ] **Later, separate:** the temperature 1.5 of the final table (rare answers about twice as frequent as learned),
+  and an order-aware score for ordinal columns (JSD ignores the order of the levels; possible §27).
 
 ### 4. Validation run (you)
 - Run schizo again, then compare it with the reference `experiments/2026-10-22_schizo-engin`

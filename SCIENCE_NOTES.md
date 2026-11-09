@@ -401,16 +401,25 @@ decoding rule, not from the stage:
   (0.0120): taking the most probable class can make the rare categories rarer than in the real data, while drawing
   from the softmax keeps them.
 
-The continuous scores are not affected: the continuous VAE alone and both VAEs without fusion give the same
-Wasserstein distance (0.1339). In this run, the fusion changes almost nothing, and the diffusion adds the main loss on
-the continuous columns (0.134 → 0.194), the correlations (0.089 → 0.103) and the global scores.
+The continuous scores are not affected, checked in the code: all five tables draw their continuous values the same
+way, a mixture component by its weight then a value inside it, with no temperature and whatever the `decoding`
+settings (`deepsynth/vae_continue/reconstruct.py:343-353` for `check_continuous_vae`,
+`deepsynth/vae_continue/decode.py:270-284` for the joint checks and the final table). The continuous VAE alone and
+both VAEs without fusion also give the same Wasserstein distance (0.1339). In this run, the fusion changes almost
+nothing, and the diffusion adds the main loss on the continuous columns (0.134 → 0.194), the correlations
+(0.089 → 0.103) and the global scores. (The continuous rows still decode random draws of the latents, see §26.)
 
 **Why it matters.** The categorical scores of two rows can only be compared if the two tables are decoded with the
 same rule; today they are not.
 
-**Decide:** keep the checks as they are and read the categorical rows with this in mind; or decode the four checks
-with one rule (the `decoding` settings of the config, or the most probable class everywhere). That changes only the
-four check tables and their stage scores: nothing else reads them, so the synthetic data stays the same.
+**Decide:** keep the checks as they are and read the categorical rows with this in mind; or decode the checks with
+one rule (the `decoding` settings of the config, or the most probable class everywhere). That changes only the check
+tables and their stage scores: nothing else reads them, so the synthetic data stays the same.
+
+**To try it before deciding:** the setting `decoding.checks_draw` (false by default, which gives the reference results).
+With `true`, the three checks that decode categorical and ordinal columns (`check_categorical_vae`, `check_baseline`,
+`check_fusion`) pick those values with the `decoding` settings, as the final table does. How to run it on a copy of an
+existing experiment, without training anything: `docs/modules/DIAGNOSTIC.md`, "The setting `decoding.checks_draw`".
 
 ### 26. ⚠ HIGH IMPACT: the continuous latents are random draws, not the encoder's means
 **What the code does.** For each patient and each latent dimension, the encoder of a VAE gives a mean μ and a spread

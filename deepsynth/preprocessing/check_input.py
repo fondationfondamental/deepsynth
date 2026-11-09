@@ -40,6 +40,23 @@ def _encoding(path: str) -> str:
     return "latin-1"
 
 
+def guess_format(path: str) -> tuple[str, str]:
+    """Guess the text encoding and the separator of a CSV.
+
+    The separator is the one of tab, ";" and "," that is the most frequent in the first line.
+
+    Args:
+        path (str): The CSV file.
+
+    Returns:
+        tuple[str, str]: (encoding, separator).
+    """
+    enc = _encoding(path)
+    with open(path, encoding=enc, errors="replace", newline="") as f:
+        first = f.readline()
+    return enc, max(("\t", ";", ","), key=first.count)
+
+
 def read_header(path: str) -> tuple[list[str], list[str]]:
     """Return (names, types) of a CSV: the names row and the row right under it.
 
@@ -52,11 +69,8 @@ def read_header(path: str) -> tuple[list[str], list[str]]:
     Returns:
         tuple[list[str], list[str]]: The column names and the type cells ([], [] if none found).
     """
-    enc = _encoding(path)
+    enc, sep = guess_format(path)
     with open(path, encoding=enc, errors="replace", newline="") as f:
-        first = f.readline()
-        f.seek(0)
-        sep = max(("\t", ";", ","), key=first.count)
         rows = []
         for i, row in enumerate(csv.reader(f, delimiter=sep)):
             rows.append([c.strip().lower() for c in row])

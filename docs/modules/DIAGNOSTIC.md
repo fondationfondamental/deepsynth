@@ -104,8 +104,37 @@ and the final data.
   draws it with the `decoding` settings of the config; the check of the categorical VAE takes the most probable
   ordinal level where the other tables take the rounded expected level. So the categorical score of two rows decoded
   differently cannot be compared directly: that is why the final data has a lower JSD than the checks here. The two
-  joint checks (no fusion, with fusion) use the same rule and can be compared. See `SCIENCE_NOTES.md` §25.
+  joint checks (no fusion, with fusion) use the same rule and can be compared. See `SCIENCE_NOTES.md` §25, and the
+  setting `decoding.checks_draw` below. The continuous values are drawn the same way in all five tables (a mixture
+  component by its weight, then a value inside it, no temperature), so they are not affected.
 - **The continuous checks decode random draws**, not the encoder's means (`SCIENCE_NOTES.md` §26).
+
+### The setting `decoding.checks_draw`
+
+How the three check steps that decode categorical and ordinal columns (`check_categorical_vae`, `check_baseline`,
+`check_fusion`) pick those values:
+
+| `checks_draw` | Categories | Ordinal levels |
+|---|---|---|
+| `false` (the default; the reference results) | the most probable one | the most probable one (`check_categorical_vae`), the rounded expected level (joint checks) |
+| `true` | as the final table: drawn with `decoding.sample_cats` and `decoding.cat_temp` | as the final table: drawn with `decoding.sample_ords` and `decoding.ord_temp` |
+
+With `true`, the four checks and the final table pick their values with one rule, so their categorical rows can be
+compared. Only the check tables and their stage scores change: nothing else reads them, so the synthetic data stays
+the same. `check_continuous_vae` and `decode_synthetic` do not depend on it.
+
+To try it on an existing run, without training anything, work on a copy of the experiment folder, then compare its
+"Quality at each stage" table with the original:
+
+```bash
+source .venv/bin/activate
+cp -r experiments/<folder> experiments/<folder>_draw
+E=experiments/<folder>_draw
+python -m deepsynth.vae_cat.reconstruct          --config my_run.config.yaml --experiment $E --set decoding.checks_draw=true
+python -m deepsynth.fusion.decode check_baseline --config my_run.config.yaml --experiment $E --set decoding.checks_draw=true
+python -m deepsynth.fusion.decode check_fusion   --config my_run.config.yaml --experiment $E --set decoding.checks_draw=true
+python -m deepsynth.evaluation.stages            --config my_run.config.yaml --experiment $E
+```
 
 ---
 

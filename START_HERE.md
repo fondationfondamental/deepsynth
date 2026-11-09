@@ -103,6 +103,65 @@ Every input CSV has: row 1 = column names, row 2 = types (`cat`, `ord`, `continu
 
 The patient id: a column whose name starts with `input.patient_id_prefix`. It must have **no** type, because it is not a variable (a typed id stops the run, and the dry run reports it). It can be a number or text (`1001` and `1001.0` are the same patient; `P0001` is fine too). It is renamed `input.patient_id_name` in `processed/dataset.csv`, so no input column may already have that name.
 
+### Guess the column types, then check them
+
+Typing the second row of every file by hand is slow and easy to get wrong, so a tool guesses it. Run it on your data (one CSV, or the folder of tables):
+
+```bash
+python -m deepsynth.preprocessing.infer_data_types data/my_data.csv -o types.yaml --id-prefix usubjid
+python -m deepsynth.preprocessing.infer_data_types data/my_tables -o types.yaml --id-prefix usubjid \
+       --ignore-prefix visitnum --ignore-file visits.csv
+```
+
+It reads the files the way the pipeline does (same encoding and separator detection, same names row, same missing values) and writes a YAML file: one entry per CSV file, with the type of each column. The reason of a guess is written next to it as a comment (counts only: the tool never prints or writes a cell value).
+
+```yaml
+"demography.csv":
+  "usubjid": ignore        # patient id
+  "sex": cat
+  "age": continue
+  "sleep_score": ord       # guess: 4 integer values
+  "free_comment": ignore   # text, 812 distinct values
+"visits.csv": ignore       # --ignore-file
+```
+
+**Checking this file and choosing the columns is a necessary step, and it matters for the quality of the synthetic data.** The tool only sees the values, so it cannot know what a column means:
+
+- `cat` or `ord` for a few integer values (`0, 1, 2, 3`) cannot be decided from the data: a severity is `ord`, a coded category is `cat`. The tool guesses `ord` and flags it.
+- A wrong type changes what the models learn: an ordinal typed `cat` loses its order, a continuous variable typed `cat` becomes hundreds of categories, a coded category typed `continue` is treated as a quantity.
+- The tool leaves a column as `ignore` when it has nothing to model (empty, one value, free text) or when you ask for it (patient id, `--ignore-prefix`). If you want such a column, write its type.
+
+So, once the file is generated:
+
+1. **Verify** every line that has a comment (the tool also lists them under "to check") and every guess you are not sure of.
+2. **Fill in** the columns you want that the tool left as `ignore`, and correct the wrong types.
+3. **Select the columns.** A column is used only if it is listed with a type (`cat`, `ord`, `continue`, `heure`). To leave one out, write `ignore`, delete its line, or comment it out with `#`: the three are the same. This holds for a whole file too, and it is the YAML equivalent of an empty cell in the type row.
+
+What the tool does with a column, in this order:
+
+| The column... | Type |
+|---|---|
+| starts with `--id-prefix` (the patient id) or `--ignore-prefix` | `ignore` |
+| has only missing values (empty, `NA`, `#NOM?`, `-1`), or one distinct value | `ignore` |
+| has at least 95% of values like `8:30` or `08:30` | `heure` |
+| is numeric with a value starting with `<`, or with decimals | `continue` |
+| is numeric with whole numbers: 2 values at most / 3 to `--max-ord-levels` / more | `cat` / `ord` (a guess) / `continue` |
+| is text with at most `--max-categories` distinct values | `cat` |
+| is text with more distinct values (free text) | `ignore` |
+
+A whole file is ignored when it matches `--ignore-file` (it is not even read), has no column starting with `--id-prefix` (it cannot be joined to the patients), or has no column left to model. A table that only has the patient id and one or two variables, such as a visit table, is flagged in the summary as a possible helper table.
+
+| Option | Role |
+|---|---|
+| `-o`, `--output` | The YAML to write (required). An existing file is kept unless you give `--force`, so your edits are not lost. |
+| `--id-prefix` | Name prefix of the patient id, like `input.patient_id_prefix`. |
+| `--ignore-prefix` | Ignore the columns starting with this, e.g. the visit key. Repeatable. |
+| `--ignore-file` | Ignore a whole file without reading it, e.g. `visits.csv` or `'visit*.csv'`. Repeatable. |
+| `--keep-existing` | For a file that already has a type row, copy its labels instead of guessing. |
+| `--max-ord-levels`, `--max-categories` | The two limits of the table (10 and 50 by default). |
+
+> **Status.** The pipeline does not read this file yet: `build_dataset` still takes the types from row 2 of each CSV (the format above). Until it does, the checked file is the list of types to write in that row.
+
 ### `input.mode: single`: one CSV, one row per patient
 
 ```

@@ -15,7 +15,7 @@ each part of the method is in the `docs/` folder:
   - `JOINT_PIPELINE.md`: the fusion of the two latent spaces, and the decoding back to a table;
   - `CROSS_ATTENTION.md`: the fusion module (`LatentFusion`) itself;
   - `DIFFUSION.md`: the conditional diffusion model;
-  - `DIAGNOSTIC.md`: the stand-alone analysis tools.
+  - `DIAGNOSTIC.md`: the two diagnostic steps, quality at each stage (`evaluate_stages`) and the latent spaces of the VAEs (`evaluate_latents`).
 - `SCIENCE_NOTES.md` (at the root): the open scientific questions, to decide.
 
 ## Install
@@ -161,7 +161,7 @@ Outputs (in `processed/`): the dataset (row 0 = the type of each column), a JSON
 
 ## Pipeline steps (in order)
 
-The 21 steps of `run_pipeline.py`, in 6 blocks:
+The 22 steps of `run_pipeline.py`, in 6 blocks:
 
 1. `build_dataset`: preprocessing (see [Input data](#input-data))
 2. `search_categorical_vae` / `train_categorical_vae` / `check_categorical_vae`: VAE for categorical + ordinal variables (hyperparameter search, several training runs, reconstruction check)
@@ -171,8 +171,9 @@ The 21 steps of `run_pipeline.py`, in 6 blocks:
 6. Evaluation and report:
    - `evaluate_fidelity`: marginal (JSD, Wasserstein), structural (correlation Frobenius norm) and global (MMD, Fréchet distance) fidelity; scores saved in `diffusion/fidelity_scores.json`
    - `evaluate_stages`: the same fidelity scores for the table of every stage (the checks of the two VAEs, of the baseline without fusion and of the fusion, then the synthetic table), to see which stage loses quality; scores saved in `diffusion/stage_scores.json`
+   - `evaluate_latents`: the latent space of each VAE. All the real patients are encoded again with the chosen run, and each latent dimension gets its KL against N(0, 1); a dimension with a KL below `vae.*_score.dead_dim_threshold` carries no information (dead). Scores saved in `diffusion/latent_scores.json`
    - `evaluate_privacy`: exact matches, distance to the closest record and NNDR against a held-out real baseline, membership-inference attack (`privacy` block of the config); scores saved in `diffusion/privacy_scores.json`
-   - `write_report`: `diffusion/report.html`, a self-contained HTML report. It shows the scores of the three steps above (fidelity and privacy, quality at each stage), its own global scores (accuracy of the binned distributions of single variables, pairs and triples; discriminator AUC; identical rows and distances, each next to a real-vs-real reference), the distribution of every variable (real vs synthetic) and the correlation matrices, with a scatter plot for each pair whose correlation is not preserved (`report` block of the config).
+   - `write_report`: `diffusion/report.html`, a self-contained HTML report. It shows the scores of the four steps above (fidelity and privacy, latent spaces of the VAEs, quality at each stage), its own global scores (accuracy of the binned distributions of single variables, pairs and triples; discriminator AUC; identical rows and distances, each next to a real-vs-real reference), the distribution of every variable (real vs synthetic) and the correlation matrices, with a scatter plot for each pair whose correlation is not preserved (`report` block of the config).
 
 Any step can run alone on an existing experiment folder, e.g. `python -m deepsynth.report.generate --config my_run.config.yaml --experiment experiments/<folder>`.
 

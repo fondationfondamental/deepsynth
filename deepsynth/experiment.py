@@ -76,6 +76,7 @@ class Experiment:
         self.fidelity_scores = p("diffusion", "fidelity_scores.json")
         self.privacy_scores = p("diffusion", "privacy_scores.json")
         self.stage_scores = p("diffusion", "stage_scores.json")
+        self.latent_scores = p("diffusion", "latent_scores.json")
 
     @classmethod
     def new(cls, name: str) -> "Experiment":

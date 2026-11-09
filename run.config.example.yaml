@@ -215,6 +215,9 @@ decoding:
   cat_temp: 1.5
   ord_temp: 1.5
   seed: 42                    # random seed of every decoding (VAE checks, reconstructions, diffusion search, final table)
+  checks_draw: false          # the check steps (check_categorical_vae, check_baseline, check_fusion): false = most
+                              # probable category, rounded expected ordinal level; true = draw them like the final
+                              # table, with the settings above (see docs/modules/DIAGNOSTIC.md, SCIENCE_NOTES.md §25)
 
 # ---- Report -----------------------------------------------------------------
 # Last stage: diffusion/report.html, the distribution of every variable (real vs synthetic) and the

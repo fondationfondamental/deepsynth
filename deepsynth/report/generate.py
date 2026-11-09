@@ -938,6 +938,90 @@ def _stages_section_html(stage_scores: dict) -> str:
 """
 
 
+_ACTIVE, _DEAD = "#3366CC", "#B0B0B0"   # latent dimensions: active (report blue) / dead (gray)
+
+
+def _latent_kl_figure(latent_scores: dict) -> str:
+    """One panel per VAE: the KL of each latent dimension, largest first, with the dead threshold.
+
+    Args:
+        latent_scores (dict): The scores of evaluate_latents (one entry per VAE in "vaes").
+
+    Returns:
+        str: The figure as a base64 PNG.
+    """
+    vaes = latent_scores["vaes"]
+    floor = 1e-4   # a KL of 0 cannot be drawn on a log scale: smaller values are drawn at this floor
+    kls = [np.maximum([r["kl"] for r in v["rows"]], floor) for v in vaes]
+    thresholds = [v["dead_dim_threshold"] for v in vaes]
+    # one scale for both panels, from below the smallest KL and threshold to above the largest KL
+    low = max(min(min(k.min() for k in kls), min(thresholds)) / 3, floor / 3)
+    high = max(max(k.max() for k in kls), max(thresholds)) * 2
+
+    fig, axes = plt.subplots(1, len(vaes), figsize=(6 * len(vaes), 3), sharey=True, squeeze=False)
+    for ax, vae, kl, threshold in zip(axes[0], vaes, kls, thresholds):
+        order = np.argsort(-kl, kind="stable")
+        colors = [_DEAD if vae["rows"][i]["dead"] else _ACTIVE for i in order]
+        ax.bar(np.arange(len(kl)), kl[order], width=1.0, color=colors, linewidth=0)
+        ax.axhline(threshold, color=_MUTED, lw=1, ls="--")
+        ax.text(len(kl), threshold, f"dead below KL = {threshold:g}", fontsize=7, color=_MUTED, ha="right",
+                va="bottom", bbox={"facecolor": "white", "edgecolor": "none", "pad": 1})
+        ax.set_yscale("log")
+        ax.set_ylim(low, high)
+        ax.set_xlim(-1, len(kl))
+        ax.set_title(f"{vae['vae']} (run {vae['run']}): {vae['active_dims']} active, {vae['dead_dims']} dead",
+                     fontsize=8, color=_MUTED, loc="left")
+        ax.set_xlabel("latent dimensions, largest KL first", fontsize=7, color=_MUTED)
+        _style_axes(ax)
+    axes[0][0].set_ylabel("KL against N(0, 1)", fontsize=7, color=_MUTED)
+    fig.legend(handles=[
+        Line2D([0], [0], color=_ACTIVE, lw=6, label="active"),
+        Line2D([0], [0], color=_DEAD, lw=6, label="dead"),
+        Line2D([0], [0], color=_MUTED, lw=1, ls="--", label="dead threshold"),
+    ], fontsize=7, frameon=False, loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=3)
+    return _fig_to_base64(fig)
+
+
+def _latents_section_html(latent_scores: dict) -> str:
+    """The 'Latent spaces of the VAEs' section: active and dead latent dimensions of each VAE.
+
+    The numbers are the ones evaluate_latents saved (diffusion/latent_scores.json), only rounded here.
+
+    Args:
+        latent_scores (dict): The scores of evaluate_latents (one entry per VAE in "vaes").
+
+    Returns:
+        str: The HTML of the section.
+    """
+    rows = "".join(
+        f"<tr><td>{html.escape(v['vae'])}<div class='hint'>run {v['run']}, {v['patients']:,} patients</div></td>"
+        f"<td class='num'>{v['dimensions']}</td><td class='num'>{v['active_dims']}</td>"
+        f"<td class='num'>{v['dead_dims']}</td><td class='num'>{v['dead_dim_threshold']:g}</td>"
+        f"<td class='num'>{v['training_dead_dims']}</td><td class='num'>{v['mean_kl']:.3f}</td>"
+        f"<td class='num'>{min(r['kl'] for r in v['rows']):.4f}</td></tr>"
+        for v in latent_scores["vaes"]
+    )
+    return f"""
+  <section id="latents">
+    <h2>Latent spaces of the VAEs</h2>
+    <table class="scores"><thead><tr><th>VAE</th><th>Dimensions</th><th>Active</th><th>Dead</th>
+    <th>Dead if KL &lt;</th><th>Dead at training</th><th>Mean KL</th><th>Smallest KL</th></tr></thead>
+    <tbody>{rows}</tbody></table>
+    <div class="card wide"><img src="data:image/png;base64,{_latent_kl_figure(latent_scores)}" alt="KL of each latent dimension"></div>
+    <p class="note">Each VAE compresses a patient into latent dimensions. For every patient the encoder gives a position
+    (mean) and an uncertainty (spread) on each dimension. The KL of a dimension, averaged over the patients, says how far
+    it is from the "empty" N(0, 1): a dimension whose KL is below the threshold puts every patient at the same place with
+    full uncertainty, carries no information, and is dead (the decoder ignores it, and the diffusion learns noise there).
+    The threshold is the one the VAE search grades the candidates with (vae.*_score.dead_dim_threshold). All the real
+    patients are encoded again with the chosen run's checkpoint; "Dead at training" is the count the training recorded,
+    on its validation part only. For the continuous VAE, the checkpoint holds the best epoch while the latents used by
+    the fusion and the diffusion were made by the last epoch, and are random draws, not the means (see
+    SCIENCE_NOTES.md §14 and §26). Computed by the step evaluate_latents; the exact values, per dimension, are in
+    diffusion/latent_scores.json.</p>
+  </section>
+"""
+
+
 def _scores_section_html(scores: dict, n_bins: int) -> str:
     """The 'Global scores' section: accuracy, similarity and distances, each next to its reference."""
     full, half_s, half_r = scores["full"], scores["half_synth"], scores["half_real"]
@@ -1021,6 +1105,7 @@ def generate_html_report(
     column_types: dict | None = None,
     evaluation_scores: dict | None = None,
     stage_scores: dict | None = None,
+    latent_scores: dict | None = None,
 ) -> str:
     """
     Builds a self-contained HTML page (images inlined, a few lines of JavaScript for sorting and
@@ -1051,6 +1136,9 @@ def generate_html_report(
 
     `stage_scores`: the scores saved by evaluate_stages. If given, a "Quality at each stage" section shows
     them; if None, that section is left out.
+
+    `latent_scores`: the scores saved by evaluate_latents. If given, a "Latent spaces of the VAEs" section
+    shows them; if None, that section is left out.
 
     Any failure stops the function: no variable or section is skipped silently.
     Returns the output_path written.
@@ -1202,6 +1290,10 @@ def generate_html_report(
     if stage_scores is not None:
         stages_html = _stages_section_html(stage_scores)
         stages_nav = '<a href="#stages">Quality at each stage</a>'
+    latents_html, latents_nav = "", ""
+    if latent_scores is not None:
+        latents_html = _latents_section_html(latent_scores)
+        latents_nav = '<a href="#latents">Latent spaces</a>'
     kpi_html = "".join(f'<div class="kpi"><div class="v">{v}</div><div class="l">{l}</div></div>' for v, l in kpis)
 
     page = f"""<!DOCTYPE html>
@@ -1219,6 +1311,7 @@ def generate_html_report(
     <a href="#summary">Summary</a>
     {evaluation_nav}
     {scores_nav}
+    {latents_nav}
     {stages_nav}
     <a href="#variables">Variables</a>
     <a href="#distributions">Distributions</a>
@@ -1238,6 +1331,7 @@ def generate_html_report(
   </section>
 {evaluation_html}
 {scores_html}
+{latents_html}
 {stages_html}
   <section id="variables">
     <h2>Variables, ranked by distance</h2>
@@ -1327,23 +1421,26 @@ def read_report_inputs(real_csv: str, synthetic_csv: str, patient_id_name: str
 
 
 def write_report(cfg: Config, experiment: Experiment) -> None:
-    """Write the HTML report: fidelity and privacy, quality at each stage, distributions, correlations and global scores.
+    """Write the HTML report: fidelity and privacy, quality at each stage, latent spaces, distributions,
+    correlations and global scores.
 
     Args:
         cfg (Config): The run config (report, input.patient_id_name).
         experiment (Experiment): The experiment folder (reads the processed and the synthetic data and
-            the scores saved by evaluate_fidelity, evaluate_stages and evaluate_privacy, writes
-            diffusion/report.html).
+            the scores saved by evaluate_fidelity, evaluate_stages, evaluate_latents and evaluate_privacy,
+            writes diffusion/report.html).
 
     Raises:
         ValueError: If the inputs are not as expected (see read_report_inputs).
-        FileNotFoundError: If evaluate_fidelity, evaluate_stages or evaluate_privacy has not run on this experiment.
+        FileNotFoundError: If evaluate_fidelity, evaluate_stages, evaluate_latents or evaluate_privacy has not
+            run on this experiment.
     """
     real = experiment.dataset_csv
     synthetic = experiment.synthetic_csv
     output = experiment.report_html
     fidelity_json = experiment.fidelity_scores
     stages_json = experiment.stage_scores
+    latents_json = experiment.latent_scores
     privacy_json = experiment.privacy_scores
     patient_id_name = cfg.input.patient_id_name
     r = cfg.report
@@ -1362,6 +1459,8 @@ def write_report(cfg: Config, experiment: Experiment) -> None:
         fidelity = json.load(f)                   # saved by evaluate_fidelity
     with open(stages_json, encoding="utf-8") as f:
         stages = json.load(f)                     # saved by evaluate_stages
+    with open(latents_json, encoding="utf-8") as f:
+        latents = json.load(f)                    # saved by evaluate_latents
     with open(privacy_json, encoding="utf-8") as f:
         privacy = json.load(f)                    # saved by evaluate_privacy
     real, syn, column_types = read_report_inputs(real, synthetic, patient_id_name)
@@ -1383,6 +1482,7 @@ def write_report(cfg: Config, experiment: Experiment) -> None:
         },
         evaluation_scores={"fidelity": fidelity, "privacy": privacy},
         stage_scores=stages,
+        latent_scores=latents,
     )
 
 

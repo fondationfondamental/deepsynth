@@ -76,7 +76,26 @@ def experiment(tmp_path: Path) -> Experiment:
     _with_type_row(_table(rng, 60)[CONTINUOUS]).to_csv(exp.vae_cont_reconstructed, index=False)
     _table(rng, 60).drop(columns="patient_id").to_csv(exp.baseline_reconstructed, index=False)
     _table(rng, 60).drop(columns="patient_id").to_csv(exp.joint_reconstructed, index=False)
+    _write_latent_scores(exp)
     return exp
+
+
+def _write_latent_scores(experiment: Experiment) -> None:
+    """A latent_scores.json as evaluate_latents writes it (this tiny folder has no trained VAE to check).
+
+    Args:
+        experiment (Experiment): The experiment folder.
+    """
+    def vae(label: str, kls: list[float]) -> dict:
+        rows = [{"dim": d, "mean_mu": 0.0, "spread_mu": 1.0, "mean_sigma": 0.5, "kl": kl, "dead": kl < 0.05}
+                for d, kl in enumerate(kls)]
+        dead = sum(r["dead"] for r in rows)
+        return {"vae": label, "run": 1, "patients": 60, "dimensions": len(rows), "dead_dim_threshold": 0.05,
+                "active_dims": len(rows) - dead, "dead_dims": dead, "training_dead_dims": dead,
+                "mean_kl": float(np.mean(kls)), "rows": rows}
+
+    with open(experiment.latent_scores, "w", encoding="utf-8") as f:
+        json.dump({"vaes": [vae("Categorical VAE", [1.2, 0.01]), vae("Continuous VAE", [0.8, 0.6])]}, f)
 
 
 @pytest.fixture
@@ -330,6 +349,41 @@ def test_the_report_needs_the_stage_scores(experiment: Experiment, cfg: Config) 
     evaluate_privacy(cfg, experiment)
     with pytest.raises(FileNotFoundError, match="stage_scores.json"):
         write_report(cfg, experiment)
+
+
+def test_the_report_needs_the_latent_scores(experiment: Experiment, cfg: Config) -> None:
+    """Without latent_scores.json (evaluate_latents not run), the report stops and names the missing file.
+
+    Args:
+        experiment (Experiment): The tiny experiment.
+        cfg (Config): The config.
+    """
+    evaluate_fidelity(cfg, experiment)
+    evaluate_stages(cfg, experiment)
+    evaluate_privacy(cfg, experiment)
+    Path(experiment.latent_scores).unlink()
+    with pytest.raises(FileNotFoundError, match="latent_scores.json"):
+        write_report(cfg, experiment)
+
+
+def test_the_report_shows_the_latent_section(experiment: Experiment, cfg: Config) -> None:
+    """After the evaluation steps, the report has the 'Latent spaces of the VAEs' section, linked in the menu.
+
+    Args:
+        experiment (Experiment): The tiny experiment.
+        cfg (Config): The config.
+    """
+    evaluate_fidelity(cfg, experiment)
+    evaluate_stages(cfg, experiment)
+    evaluate_privacy(cfg, experiment)
+    write_report(cfg, experiment)
+    page = Path(experiment.report_html).read_text(encoding="utf-8")
+    assert '<a href="#latents">Latent spaces</a>' in page
+    section = page[page.index('<section id="latents">'):page.index('<section id="stages">')]
+    cells = re.findall(r"<td class='num'>([^<]+)</td>", section)
+    # categorical VAE: 2 dimensions, 1 active, 1 dead (KL 0.01 < 0.05); continuous VAE: 2 active, 0 dead
+    assert "Latent spaces of the VAEs" in section
+    assert cells[:3] == ["2", "1", "1"] and cells[7:10] == ["2", "2", "0"]
 
 
 def test_a_stage_name_is_escaped_in_the_report() -> None:

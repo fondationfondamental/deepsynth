@@ -524,6 +524,7 @@ def _validate(v: _Validator) -> None:
     v.number("decoding.cat_temp", minimum=0, min_open=True)
     v.number("decoding.ord_temp", minimum=0, min_open=True)
     v.integer("decoding.seed", minimum=0)
+    v.boolean("decoding.checks_draw")
 
     # ---- report (HTML report of the synthetic data, last stage)
     v.number("report.corr_threshold", minimum=0, maximum=2)

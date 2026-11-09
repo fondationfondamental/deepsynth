@@ -164,7 +164,7 @@ class LatentFusion(nn.Module):
             nn.Linear(hidden_dim, d_tok),
         )
 
-        # Mean-pool tokens → delta dans l'espace latent d'origine
+        # Mean-pool tokens → delta in the original latent space
         self.out_proj_cont = nn.Linear(d_tok, d_cont)
         self.out_proj_cat  = nn.Linear(d_tok, d_cat)
 

@@ -30,6 +30,8 @@ class Experiment:
         self.root = Path(root)
         p = lambda *parts: str(self.root.joinpath(*parts))   # noqa: E731
 
+        # copy of the types file of the input (input.types_file), next to config.yaml
+        self.types_yaml = p("types.yaml")
         # processed data
         self.dataset_csv = p("processed", "dataset.csv")
         self.metadata_json = p("processed", "metadata.json")

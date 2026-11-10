@@ -14,6 +14,8 @@ Column names are written in double quotes (YAML reads a bare no, yes or null as 
 
     read_types_file(path)          the types file as {file name: {column: type}}, checked
     looks_like_type_row(cells)     whether a row of a CSV is a row of type labels (cat, ord, ...)
+    check_csv_against_types(...)   the problems between one CSV and its entry of the types file
+                                   (used by the dry run and by build_dataset, so they cannot disagree)
 """
 
 from typing import Iterable
@@ -127,3 +129,30 @@ def read_types_file(path: str) -> dict[str, dict[str, str] | None]:
     if problems:
         raise ValueError("\n".join(problems))
     return result
+
+
+def check_csv_against_types(where: str, names: list[str], row_under_names: Iterable[object],
+                            listed: dict[str, str]) -> list[str]:
+    """The problems between one CSV and its entry of the types file.
+
+    - A column listed in the types file that is not a column of the CSV: almost always a typo, and the
+      column meant to be used would be missing.
+    - The row under the column names is still a type row: with a types file that row is data, so it
+      would be read as one more patient.
+
+    Args:
+        where (str): The CSV, for the messages (e.g. "demography.csv").
+        names (list[str]): Its column names (lower-cased, stripped).
+        row_under_names (Iterable[object]): The cells of the row right under the names.
+        listed (dict[str, str]): Its entry of the types file: column -> type (see read_types_file).
+
+    Returns:
+        list[str]: One message per problem (empty if none).
+    """
+    present = set(names)
+    problems = [f"{where}: '{column}' is in the types file but is not a column of the file (typo?)"
+                for column in listed if column not in present]
+    if looks_like_type_row(row_under_names):
+        problems.append(f"{where}: the row under the column names is a type row. With a types file this row "
+                        "is read as a patient: delete it from the CSV, or set input.types_file to null")
+    return problems

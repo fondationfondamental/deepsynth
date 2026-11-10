@@ -255,7 +255,8 @@ Rules:
 - **What stays in the code:** the network structure and numerical safety constants (see `START_HERE.md`).
 - **Every run keeps a copy of the config it used** in `experiments/<date>_<run-name>/config.yaml`.
   The file also records the date, the full command, the git commit (flagged if there were uncommitted
-  changes) and the Python version.
+  changes) and the Python version. If the config uses a types file (`input.types_file`), it is copied
+  next to it as `types.yaml`.
 
 ---
 
@@ -266,6 +267,7 @@ Everything a run produces lives in one folder; nothing is written elsewhere.
 ```
 experiments/<date>_<run-name>/
 ├── config.yaml                  the settings used (after --set), with date, command, git commit
+├── types.yaml                   a copy of the types file of the input (only if input.types_file is set)
 ├── logs/<step>.log              the full output of each step
 ├── processed/                   dataset.csv, metadata.json, quantile_transformers.pkl
 ├── vae_cat/                     phased_search_results.csv, best_vae_config.json, run_metrics.csv,

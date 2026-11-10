@@ -11,13 +11,16 @@ run:
   name:                       # letters, digits, _ and - (used in the experiment folder name)
 
 # ---- Input data -------------------------------------------------------------
-# Every CSV: row 1 = column names, row 2 = types (cat, ord, continue, heure),
-# then the patients. Columns without a type are ignored.
+# Every CSV: row 1 = column names, then the patients. The type of each column (cat, ord,
+# continue, heure) is given by a types file (types_file), or by row 2 of each CSV (types_file: null).
+# Columns without a type are ignored.
 input:
   mode:                       # single = one merged CSV | tables = a folder of per-table CSVs
   patient_id_prefix:          # name prefix of the patient-id column in your files, e.g. usubjid
   patient_id_name: patient_id # name the patient-id column gets in the processed data (lower case); no input
                               #   column may have it. The id must have NO type in the type row (it is not a variable)
+  types_file:                 # types file written by deepsynth.preprocessing.infer_data_types and checked by you
+                              #   (see START_HERE.md, Input data), or null: the types are row 2 of each CSV
   csv:                        # [single] path of the merged CSV (one row per patient)
   dir:                        # [tables] folder with the per-table CSVs
   visit:                      # [tables] keep one visit per patient (replace this section by

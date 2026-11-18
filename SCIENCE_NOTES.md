@@ -11,6 +11,14 @@ Contents
   9 conditioning columns
 - Diffusion: 10 steps and timesteps, 11 search recipe, 12 sampling temperatures
 - Evaluation: 13 synthetic values off the real value grid
+- Found during the refactoring (behaviour kept unchanged): 14–24
+- Found with the stage and latent checks: 25 the decoded tables use different decoding rules, **26 the continuous
+  latents are random draws**
+
+> **⚠ High impact: read §26 first.** The fusion and the diffusion learn the categorical latents as the encoder's
+> means, but the continuous latents as one random draw per patient. The two halves of the joint latents are not the
+> same kind of quantity, and nothing in the docs or the article says so. See
+> [§26](#26--high-impact-the-continuous-latents-are-random-draws-not-the-encoders-means).
 
 ---
 
@@ -363,3 +371,100 @@ step 2 has already corrected.
 
 **Decide:** keep these corrections (and drop or keep the latent term of the score), or remove some of them and
 compute the latent term before the rescaling. Either changes the search and every later result.
+
+### 25. The decoded tables of the pipeline are not all decoded the same way
+**What the code does.** The step `evaluate_stages` scores five decoded tables against the real data. They are decoded
+with three different rules:
+- `check_categorical_vae`: categories and ordinal levels are the most probable class (argmax,
+  `deepsynth/vae_cat/reconstruct.py:253` and `:267`);
+- `check_baseline` and `check_fusion`: `sample_cats=False, sample_ords=False` (`deepsynth/fusion/decode.py:322`,
+  `:337`): categories are the most probable class, ordinal levels the rounded expected level
+  (`deepsynth/vae_cat/decode.py:290`);
+- `decode_synthetic`: the `decoding` settings of the config (`deepsynth/fusion/decode.py:354`); in `schizo.config.yaml`,
+  categories and ordinal levels are drawn from the softmax, at temperature 1.5.
+
+**What was seen** (the reference schizo run `2026-10-22_schizo-engin`, scored with `evaluate_stages`, 2,311 rows):
+
+| Stage | Categorical JSD | Continuous Wasserstein | Correlation Frobenius (norm.) | MMD² | Fréchet |
+|---|---|---|---|---|---|
+| Categorical VAE | 0.0093 | n/a | n/a | n/a | n/a |
+| Continuous VAE | n/a | 0.1339 | n/a | n/a | n/a |
+| Both VAEs, no fusion | 0.0120 | 0.1339 | 0.0891 | 0.00355 | 3.095 |
+| With fusion | 0.0121 | 0.1341 | 0.0888 | 0.00350 | 3.078 |
+| Final synthetic data | 0.0080 | 0.1943 | 0.1032 | 0.00416 | 4.772 |
+
+The final row equals the scores of `evaluate_fidelity` in that run's log. Two categorical results come from the
+decoding rule, not from the stage:
+- the categorical JSD of the categorical VAE alone (0.0093) differs from that of both VAEs without fusion (0.0120),
+  although the categorical part is decoded from the same latents: only the ordinal rule differs;
+- the final synthetic data has a lower categorical JSD (0.0080) than the reconstructions of the real patients
+  (0.0120): taking the most probable class can make the rare categories rarer than in the real data, while drawing
+  from the softmax keeps them.
+
+The continuous scores are not affected, checked in the code: all five tables draw their continuous values the same
+way, a mixture component by its weight then a value inside it, with no temperature and whatever the `decoding`
+settings (`deepsynth/vae_continue/reconstruct.py:343-353` for `check_continuous_vae`,
+`deepsynth/vae_continue/decode.py:270-284` for the joint checks and the final table). The continuous VAE alone and
+both VAEs without fusion also give the same Wasserstein distance (0.1339). In this run, the fusion changes almost
+nothing, and the diffusion adds the main loss on the continuous columns (0.134 → 0.194), the correlations
+(0.089 → 0.103) and the global scores. (The continuous rows still decode random draws of the latents, see §26.)
+
+**Why it matters.** The categorical scores of two rows can only be compared if the two tables are decoded with the
+same rule; today they are not.
+
+**Decide:** keep the checks as they are and read the categorical rows with this in mind; or decode the checks with
+one rule (the `decoding` settings of the config, or the most probable class everywhere). That changes only the check
+tables and their stage scores: nothing else reads them, so the synthetic data stays the same.
+
+**To try it before deciding:** the setting `decoding.checks_draw` (false by default, which gives the reference results).
+With `true`, the three checks that decode categorical and ordinal columns (`check_categorical_vae`, `check_baseline`,
+`check_fusion`) pick those values with the `decoding` settings, as the final table does. How to run it on a copy of an
+existing experiment, without training anything: `docs/modules/DIAGNOSTIC.md`, "The setting `decoding.checks_draw`".
+
+### 26. ⚠ HIGH IMPACT: the continuous latents are random draws, not the encoder's means
+**What the code does.** For each patient and each latent dimension, the encoder of a VAE gives a mean μ and a spread
+σ. The two VAEs do not save the same thing:
+- the categorical VAE saves **μ** (`deepsynth/vae_cat/model.py`, `encode_dataset_and_save`, lines 1239-1243);
+- the continuous VAE saves **one random draw z = μ + σ × noise** (`deepsynth/vae_continue/model.py`,
+  `encode_dataset_and_save`, lines 1134-1139).
+
+Every later step uses these saved files as they are (`deepsynth/fusion/encode.py:96-110`): the fusion trains on them,
+the joint latents are built from them, and the diffusion learns to generate the joint latents. `check_continuous_vae`
+and the two joint checks decode the same saved draws. Before the fusion and the diffusion, each latent dimension is
+also divided by its spread over the patients (`deepsynth/fusion/encode.py:143-153`).
+
+This adds to §14: the saved continuous latents were made by the model of the **last** epoch, while every decoding uses
+the checkpoint of the **best** epoch.
+
+**What was seen** (the reference schizo run `2026-10-22_schizo-engin`, checked with the step `evaluate_latents`):
+- Both VAEs have 256 latent dimensions, and none is dead at the threshold 0.05: the KL per dimension goes from 0.29
+  to 1.40 (median 0.68) for the categorical VAE, and from 0.96 to 4.69 (median 2.02) for the continuous VAE.
+- Categorical VAE: the means re-encoded from its checkpoint are identical, bit for bit, to its saved latent file.
+- Continuous VAE: the saved file is on average 1.36 σ away from the means of the checkpoint. One draw from the same
+  weights would be 0.80 σ away on average; the extra distance comes from the different weights of §14.
+- Size of the noise of the draw, for the continuous VAE: σ is 15 % of the spread of μ between patients on a typical
+  dimension (median), and up to 52 % on the worst one. So the draw blurs each patient's position by a small but
+  real amount, fixed once (one draw per patient, never redrawn).
+
+**Why it matters.**
+1. **The two halves of the joint latents are different quantities.** The categorical half is the patient's position;
+   the continuous half is the position plus noise. The fusion learns how the two halves relate, and the diffusion
+   learns their joint distribution, on this mixed representation.
+2. **The continuous checks and their stage scores include that noise.** `reconstructed_cont.csv`,
+   `reconstructed_nocross.csv` and `reconstructed_joint.csv` decode the draws, not the means, so the "Quality at each
+   stage" rows measure the VAE plus one draw of noise.
+3. **Dead dimensions would become noise for the diffusion.** A dead continuous dimension saves pure N(0, 1) noise; a
+   dead categorical dimension saves almost-constant means, whose tiny variations the division by the spread scales up
+   to spread 1. In both cases the diffusion would learn a dimension the decoder ignores. The reference run has no dead
+   dimension, so this is a risk for other runs, which the report's "Latent spaces of the VAEs" section now shows.
+4. **Neither choice is wrong in itself.** Learning from draws of the encoder is a valid modelling choice (the decoder
+   is trained on draws). The problem is that the two VAEs are treated differently, that the choice is not stated, and
+   that the encoder that made the saved continuous latents is not the one paired with the decoder (§14).
+
+**Decide:**
+- **(A)** save μ for the continuous VAE too, as the categorical VAE does: both halves are positions, nothing random;
+- **(B)** use draws for both VAEs: both halves are positions plus noise;
+- **(C)** keep it as it is, and state it in the article and the docs.
+
+(A) and (B) change the fusion, the diffusion and every later result. Decide it together with §14, so that the saved
+latents and the decoder come from the same weights.

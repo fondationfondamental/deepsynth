@@ -34,6 +34,8 @@ STEPS = {   # step module -> its step functions
     "deepsynth.diffusion.search": ["search_diffusion"],
     "deepsynth.diffusion.run": ["run_diffusion"],
     "deepsynth.evaluation.fidelity": ["evaluate_fidelity"],
+    "deepsynth.evaluation.stages": ["evaluate_stages"],
+    "deepsynth.evaluation.latents": ["evaluate_latents"],
     "deepsynth.evaluation.privacy": ["evaluate_privacy"],
     "deepsynth.report.generate": ["write_report"],
 }

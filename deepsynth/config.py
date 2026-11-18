@@ -20,6 +20,7 @@ import os
 import platform
 import re
 import shlex
+import shutil
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -395,6 +396,12 @@ def _validate(v: _Validator) -> None:
     mode = v.choice("input.mode", ("single", "tables"))
     v.text("input.patient_id_prefix", IDENT_RE, "letters, digits and _")
     patient_id_name = v.text("input.patient_id_name", LOWER_IDENT_RE, "lower-case letters, digits and _")
+    types_file, found = v.peek("input.types_file")
+    if not found:
+        v.problems.append("input.types_file: required (write 'types_file: null' to read the types "
+                          "from row 2 of each CSV)")
+    elif types_file is not None and (not isinstance(types_file, str) or not types_file.strip()):
+        v.problems.append(f"input.types_file: expected the path of a types file, or null, got {types_file!r}")
     if mode == "single":
         v.text("input.csv")
         v.ignore("input.dir")
@@ -524,6 +531,7 @@ def _validate(v: _Validator) -> None:
     v.number("decoding.cat_temp", minimum=0, min_open=True)
     v.number("decoding.ord_temp", minimum=0, min_open=True)
     v.integer("decoding.seed", minimum=0)
+    v.boolean("decoding.checks_draw")
 
     # ---- report (HTML report of the synthetic data, last stage)
     v.number("report.corr_threshold", minimum=0, maximum=2)
@@ -741,6 +749,8 @@ def _git_commit(root: Path = Path(".")) -> str | None:
 def save_config(cfg: Config, experiment: object, argv: list[str]) -> None:
     """Write the config used (after --set overrides) into the experiment folder, as config.yaml.
 
+    The types file (input.types_file), if any, is copied next to it as types.yaml.
+
     Args:
         cfg (Config): The run config (its raw dict is written, exactly as read).
         experiment (Experiment): The experiment folder (deepsynth/experiment.py).
@@ -756,3 +766,7 @@ def save_config(cfg: Config, experiment: object, argv: list[str]) -> None:
     ]
     body = yaml.safe_dump(cfg.raw, sort_keys=False, allow_unicode=True)
     (experiment.root / "config.yaml").write_text("\n".join(header) + body, encoding="utf-8")
+    # The config only holds the path of the types file: keep a copy, so that the run stays a
+    # complete record even if that file is edited later.
+    if cfg.input.types_file is not None:
+        shutil.copyfile(cfg.input.types_file, experiment.types_yaml)

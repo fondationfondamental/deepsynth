@@ -105,6 +105,8 @@ def main() -> None:
     from deepsynth.diffusion.search import search_diffusion
     from deepsynth.diffusion.run import run_diffusion
     from deepsynth.evaluation.fidelity import evaluate_fidelity
+    from deepsynth.evaluation.stages import evaluate_stages
+    from deepsynth.evaluation.latents import evaluate_latents
     from deepsynth.evaluation.privacy import evaluate_privacy
     from deepsynth.report.generate import write_report
 
@@ -148,8 +150,11 @@ def main() -> None:
     run_step(decode_synthetic, cfg, experiment, args.dry_run)     # generated latents -> synthetic table (encoded and readable)
 
     # ---- 6. Evaluation: how close the synthetic data is to the real data, and how private it is
-    #      config: privacy, report    writes: diffusion/fidelity_scores.json, privacy_scores.json, report.html
+    #      config: privacy, report
+    #      writes: diffusion/fidelity_scores.json, stage_scores.json, latent_scores.json, privacy_scores.json, report.html
     run_step(evaluate_fidelity, cfg, experiment, args.dry_run)    # marginal, structural and global fidelity scores
+    run_step(evaluate_stages, cfg, experiment, args.dry_run)      # the same scores for the table of every stage
+    run_step(evaluate_latents, cfg, experiment, args.dry_run)     # active and dead latent dimensions of each VAE
     run_step(evaluate_privacy, cfg, experiment, args.dry_run)     # exact matches, DCR/NNDR against a held-out baseline, membership attack
     run_step(write_report, cfg, experiment, args.dry_run)         # HTML report: fidelity and privacy, distributions, correlations, global scores
 

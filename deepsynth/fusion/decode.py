@@ -306,35 +306,55 @@ def decode_joint_latents(
 # ---------------------------------------------------------------------------
 
 
+def check_picking(cfg: Config) -> dict[str, bool | float]:
+    """How the two joint checks pick the categorical and ordinal values.
+
+    decoding.checks_draw false: without sampling (most probable class, rounded expected ordinal level),
+    temperature 1. True: with the decoding settings of the config, exactly as decode_synthetic, so the
+    stage scores of the checks and of the final table use the same rule (SCIENCE_NOTES.md §25).
+
+    Args:
+        cfg (Config): The run config (decoding).
+
+    Returns:
+        dict[str, bool | float]: sample_cats, sample_ords, cat_temp, ord_temp for decode_joint_latents.
+    """
+    dec = cfg.decoding
+    if dec.checks_draw:
+        return dict(sample_cats=dec.sample_cats, sample_ords=dec.sample_ords, cat_temp=dec.cat_temp,
+                    ord_temp=dec.ord_temp)
+    return dict(sample_cats=False, sample_ords=False, cat_temp=1.0, ord_temp=1.0)
+
+
 def check_baseline(cfg: Config, experiment: Experiment) -> None:
     """Check the baseline without fusion: decode its joint latents back to a table.
 
-    The check decodes without sampling (most probable class, expected ordinal level), temperature 1.
+    The categorical and ordinal values are picked as check_picking says (decoding.checks_draw).
 
     Args:
-        cfg (Config): The run config (decoding.seed).
+        cfg (Config): The run config (decoding).
         experiment (Experiment): The experiment folder (reads joint_latents_nocross/, writes its reconstruction).
     """
     decode_joint_latents(
         latents_joint_path=experiment.baseline_latents, joint_config_path=experiment.baseline_config,
         **experiment.vaes(), out_csv=experiment.baseline_reconstructed, processed_csv=experiment.dataset_csv,
         quantile_transformers_pkl=experiment.quantile_transformers, seed=cfg.decoding.seed,
-        sample_cats=False, sample_ords=False, cat_temp=1.0, ord_temp=1.0)
+        **check_picking(cfg))
 
 
 def check_fusion(cfg: Config, experiment: Experiment) -> None:
     """Check the joint latents with fusion: decode them back to a table.
 
-    The check decodes without sampling (most probable class, expected ordinal level), temperature 1.
+    The categorical and ordinal values are picked as check_picking says (decoding.checks_draw).
 
     Args:
-        cfg (Config): The run config (decoding.seed).
+        cfg (Config): The run config (decoding).
         experiment (Experiment): The experiment folder (reads joint_latents/, writes its reconstruction).
     """
     decode_joint_latents(
         latents_joint_path=experiment.joint_latents, joint_config_path=experiment.joint_config,
         **experiment.vaes(), out_csv=experiment.joint_reconstructed, processed_csv=experiment.dataset_csv,
-        seed=cfg.decoding.seed, sample_cats=False, sample_ords=False, cat_temp=1.0, ord_temp=1.0)
+        seed=cfg.decoding.seed, **check_picking(cfg))
 
 
 def decode_synthetic(cfg: Config, experiment: Experiment) -> None:

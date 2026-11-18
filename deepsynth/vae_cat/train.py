@@ -287,11 +287,11 @@ def train_categorical_vae(cfg: Config, experiment: Experiment) -> None:
         if beta_final is not None:
             if beta_final <= training["beta_valid_min"] or beta_final >= best_cfg["beta_max"]:
                 beta_ok = False
-                print(f"Run {run_idx + 1}: beta={beta_final:.6f} HORS LIMITES - exclusion")
+                print(f"Run {run_idx + 1}: beta={beta_final:.6f} OUT OF RANGE - excluded")
             else:
                 print(f"Run {run_idx + 1}: beta={beta_final:.6f} OK")
         else:
-            print(f"Run {run_idx + 1}: beta inconnu")
+            print(f"Run {run_idx + 1}: beta unknown")
 
         metrics_rows.append(
             {

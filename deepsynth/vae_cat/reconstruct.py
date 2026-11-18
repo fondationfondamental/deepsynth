@@ -22,6 +22,8 @@ Module structure:
 
 import os
 import json
+from typing import NamedTuple
+
 import numpy as np
 import pandas as pd
 import torch
@@ -125,6 +127,72 @@ def load_metadata_and_cardinalities(processed_path):
 # ---------------------------------------------------------------------------
 
 
+class CheckPicking(NamedTuple):
+    """How to pick the categorical and ordinal values when decoding.checks_draw is true: as the final table.
+
+    Attributes:
+        sample_cats (bool): Draw the categories (False: the most probable one, the missing class excluded).
+        sample_ords (bool): Draw the ordinal levels (False: the rounded expected level).
+        cat_temp (float): Temperature of the categories.
+        ord_temp (float): Temperature of the ordinal levels.
+    """
+    sample_cats: bool
+    sample_ords: bool
+    cat_temp: float
+    ord_temp: float
+
+
+def _pick_categories(logits: torch.Tensor, missing_token: int, picking: CheckPicking | None) -> np.ndarray:
+    """The category of each row, from the decoder's scores of one categorical column.
+
+    Args:
+        logits (torch.Tensor): The scores, (rows, categories + 1); the last class is "missing".
+        missing_token (int): The index of the "missing" class.
+        picking (CheckPicking | None): None: the most probable class, "missing" included (then -1).
+            Otherwise the rule of the final table (deepsynth/vae_cat/decode.py): "missing" excluded,
+            drawn at cat_temp if sample_cats, else the most probable.
+
+    Returns:
+        np.ndarray: One code per row (-1 = missing).
+    """
+    if picking is None:
+        preds = torch.argmax(logits, dim=1).cpu().numpy()
+        preds[preds == missing_token] = -1
+        return preds
+    logits_valid = logits.clone()
+    logits_valid[:, missing_token] = -1e9          # the "missing" class cannot be picked
+    if picking.sample_cats:
+        probs = torch.softmax(logits_valid / picking.cat_temp, dim=1)
+        return torch.multinomial(probs, num_samples=1).squeeze(1).cpu().numpy()
+    return torch.argmax(logits_valid, dim=1).cpu().numpy()
+
+
+def _pick_levels(logits: torch.Tensor, missing_token: int, picking: CheckPicking | None) -> np.ndarray:
+    """The level of each row, from the decoder's scores of one ordinal column.
+
+    Args:
+        logits (torch.Tensor): The scores, (rows, levels + 1); the last class is "missing".
+        missing_token (int): The index of the "missing" class.
+        picking (CheckPicking | None): None: the most probable class, "missing" included (then -1).
+            Otherwise the rule of the final table (deepsynth/vae_cat/decode.py): "missing" excluded,
+            drawn at ord_temp if sample_ords, else the rounded expected level.
+
+    Returns:
+        np.ndarray: One level per row (-1 = missing).
+    """
+    if picking is None:
+        preds = torch.argmax(logits, dim=1).cpu().numpy()
+        preds[preds == missing_token] = -1
+        return preds
+    logits_valid = logits[:, :missing_token]        # only the real levels
+    probs = torch.softmax(logits_valid / picking.ord_temp, dim=1)
+    if picking.sample_ords:
+        return torch.multinomial(probs, num_samples=1).squeeze(1).cpu().numpy()
+    levels = torch.arange(logits_valid.size(1), device=logits.device).float()
+    preds = torch.round((probs * levels).sum(dim=1)).long().cpu().numpy()
+    return np.clip(preds, 0, missing_token - 1)
+
+
 def decode_latents(
     checkpoint_path,
     latents_path,
@@ -132,6 +200,7 @@ def decode_latents(
     output_csv,
     train_config_path,
     device=None,
+    picking: CheckPicking | None = None,
 ):
     """Decode a .npy latents file back to a tabular CSV using a trained TabVAE.
 
@@ -154,6 +223,8 @@ def decode_latents(
         processed_path (str)  : Path to the preprocessed CSV (for metadata).
         output_csv (str)      : Destination path for the decoded CSV.
         device (str | None)   : Torch device; auto-detected when None.
+        picking (CheckPicking | None): How to pick the categorical and ordinal values: None, the most
+            probable class; otherwise the rule of the final table (decoding.checks_draw).
     """
     if device is None:
         device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -250,9 +321,7 @@ def decode_latents(
 
     cat_np = []
     for i, logits in enumerate(cat_logits):
-        preds = torch.argmax(logits, dim=1).cpu().numpy()
-        missing_token = cat_cardinalities[i]
-        preds[preds == missing_token] = -1
+        preds = _pick_categories(logits, cat_cardinalities[i], picking)
         preds[cat_mask[:, i] == 0] = -1
         cat_np.append(preds)
 
@@ -264,9 +333,7 @@ def decode_latents(
 
     ord_np = []
     for i, logits in enumerate(ord_logits):
-        preds = torch.argmax(logits, dim=1).cpu().numpy()
-        missing_token = ord_cardinalities[i]
-        preds[preds == missing_token] = -1
+        preds = _pick_levels(logits, ord_cardinalities[i], picking)
         preds[ord_mask[:, i] == 0] = -1
         ord_np.append(preds)
 
@@ -293,8 +360,11 @@ def check_categorical_vae(cfg: Config, experiment: Experiment) -> None:
     The VAE run used is the one every later step uses: the best score among the runs whose
     beta converged (select_best_run on its run_metrics.csv).
 
+    The categorical and ordinal values are the most probable ones, or, with decoding.checks_draw, picked
+    with the decoding settings of the config, as in the final table (SCIENCE_NOTES.md §25).
+
     Args:
-        cfg (Config): The run config (decoding.seed).
+        cfg (Config): The run config (decoding).
         experiment (Experiment): The experiment folder (reads the trained runs, writes the rebuilt data).
 
     Raises:
@@ -305,7 +375,9 @@ def check_categorical_vae(cfg: Config, experiment: Experiment) -> None:
     processed = experiment.dataset_csv
     output = experiment.vae_cat_reconstructed
     train_config = experiment.vae_cat_train_config
-    seed = cfg.decoding.seed
+    dec = cfg.decoding
+    seed = dec.seed
+    picking = CheckPicking(dec.sample_cats, dec.sample_ords, dec.cat_temp, dec.ord_temp) if dec.checks_draw else None
     set_seed(seed)
 
     run_id, latents_file = select_best_run(metrics_csv)
@@ -324,6 +396,7 @@ def check_categorical_vae(cfg: Config, experiment: Experiment) -> None:
         output_csv=output,
         train_config_path=train_config,
         device=None,
+        picking=picking,
     )
 
 

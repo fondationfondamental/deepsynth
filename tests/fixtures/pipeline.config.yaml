@@ -12,13 +12,16 @@ run:
   name: fixture-run   # letters, digits, _ and - (used in the experiment folder name)
 
 # ---- Input data -------------------------------------------------------------
-# Every CSV: row 1 = column names, row 2 = types (cat, ord, continue, heure),
-# then the patients. Columns without a type are ignored.
+# Every CSV: row 1 = column names, then the patients. The type of each column (cat, ord,
+# continue, heure) is given by a types file (types_file), or by row 2 of each CSV (types_file: null).
+# Columns without a type are ignored.
 input:
   mode: tables   # single = one merged CSV | tables = a folder of per-table CSVs
   patient_id_prefix: usubjid   # name prefix of the patient-id column in your files, e.g. usubjid
   patient_id_name: patient_id # name the patient-id column gets in the processed data (lower case); no input
                               #   column may have it. The id must have NO type in the type row (it is not a variable)
+  types_file: null            # types file written by deepsynth.preprocessing.infer_data_types and checked by you
+                              #   (see START_HERE.md, Input data), or null: the types are row 2 of each CSV
   csv: data/fake/merged.csv   # [single] path of the merged CSV (one row per patient)
   dir: data/fake/tables   # [tables] folder with the per-table CSVs
   visit:                      # [tables] keep one visit per patient (replace this section by
@@ -216,6 +219,10 @@ decoding:
   cat_temp: 1.5
   ord_temp: 1.5
   seed: 42                    # random seed of every decoding (VAE checks, reconstructions, diffusion search, final table)
+  checks_draw: false          # how the check steps (check_categorical_vae, check_baseline, check_fusion) pick the
+                              # categorical and ordinal values. false: the most probable one (the joint checks take the
+                              # rounded expected ordinal level); true: drawn like the final table, with the settings
+                              # above (see docs/modules/DIAGNOSTIC.md, SCIENCE_NOTES.md §25)
 
 # ---- Report -----------------------------------------------------------------
 # Last stage: diffusion/report.html, the distribution of every variable (real vs synthetic) and the

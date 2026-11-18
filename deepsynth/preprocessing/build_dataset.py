@@ -15,6 +15,11 @@ Input format (every CSV, both modes)
           have NO type (it is not a variable to model): a typed id stops the run.
   Row 2+: patient data
 
+With a types file (input.types_file, see deepsynth/preprocessing/data_types_file.py) there is
+no type row: row 1 is already data, and the types come from the entry of the file in the types
+file. A column set to ignore or not listed is treated exactly like an empty type cell. A file
+set to ignore or not listed is skipped, and so is the visit table.
+
 The patient-id column (name starting with patient_id_prefix) is renamed patient_id_name,
 the name it keeps in the processed dataset and in the joins between tables.
 
@@ -49,6 +54,7 @@ from sklearn.preprocessing import QuantileTransformer
 
 from deepsynth.config import Config
 from deepsynth.experiment import Experiment, run_from_command_line
+from deepsynth.preprocessing.data_types_file import check_csv_against_types, read_types_file
 
 VALID_TYPES = {"cat", "ord", "continue", "heure"}   # the type labels of the input format
 
@@ -101,9 +107,55 @@ def check_id_column(path: str, columns: list, type_row: pd.Series, id_col: str, 
         )
 
 
-def read_table(path: str, keys: _Keys) -> tuple[pd.DataFrame, pd.Series] | None:
+def split_header(path: str, raw: pd.DataFrame,
+                 listed: dict[str, str] | None) -> tuple[pd.Series, pd.Series, pd.DataFrame]:
+    """Split a raw CSV into its column names, the type of each column, and the data rows.
+
+    The names row is the first row with more than one non-empty cell.
+
+    Args:
+        path (str): The CSV file, for the messages.
+        raw (pd.DataFrame): The cells of the file, read with header=None.
+        listed (dict[str, str] | None): The entry of the file in the types file (column -> type).
+            None: the types are the row under the names, and the data starts after it.
+
+    Returns:
+        tuple[pd.Series, pd.Series, pd.DataFrame]: The column names (lower-cased, stripped), the
+            type of each column (indexed by name), and the data rows (columns named).
+
+    Raises:
+        ValueError: With a types file, if a listed column is not in the file or if the row under
+            the names is still a type row (see check_csv_against_types).
+    """
+    header_idx = next(
+        i for i, row in raw.iterrows() if row.notna().sum() > 1
+    )
+    columns = raw.iloc[header_idx].astype(str).str.strip().str.lower()
+    if listed is None:
+        type_row = raw.iloc[header_idx + 1].astype(str).str.lower().str.strip()
+        first_data_row = header_idx + 2
+    else:
+        under = raw.iloc[header_idx + 1].tolist() if header_idx + 1 < len(raw) else []
+        problems = check_csv_against_types(path, columns.tolist(), under, listed)
+        if problems:
+            raise ValueError("\n".join(problems))
+        # A column set to ignore or not listed gets the text "nan": exactly what an empty type
+        # cell gives above, so that the processed dataset is the same byte for byte.
+        type_row = pd.Series([listed[c] if listed.get(c) in VALID_TYPES else "nan" for c in columns])
+        first_data_row = header_idx + 1
+    type_row.index = columns
+
+    df = raw.iloc[first_data_row:].copy()
+    df.columns = columns
+    df.reset_index(drop=True, inplace=True)
+    df.replace("#NOM?", np.nan, inplace=True)
+    return columns, type_row, df
+
+
+def read_table(path: str, keys: _Keys, listed: dict[str, str] | None = None) -> tuple[pd.DataFrame, pd.Series] | None:
     """Read one CSV, keep only typed columns + merge keys, drop high-missing cols.
 
+    `listed` is the entry of the file in the types file (None: the types are its row 2).
     Returns (df, metadata) or None when the table has no typed column.
     """
     enc = _detect_encoding(path)
@@ -116,18 +168,7 @@ def read_table(path: str, keys: _Keys) -> tuple[pd.DataFrame, pd.Series] | None:
     raw = raw.dropna(axis=1, how="all")
     raw.replace("#NOM?", np.nan, inplace=True)
 
-    # Find the header row (first row with more than 1 non-null cell)
-    header_idx = next(
-        i for i, row in raw.iterrows() if row.notna().sum() > 1
-    )
-    columns  = raw.iloc[header_idx].astype(str).str.strip().str.lower()
-    type_row = raw.iloc[header_idx + 1].astype(str).str.lower().str.strip()
-    type_row.index = columns
-
-    df = raw.iloc[header_idx + 2:].copy()
-    df.columns = columns
-    df.reset_index(drop=True, inplace=True)
-    df.replace("#NOM?", np.nan, inplace=True)
+    columns, type_row, df = split_header(path, raw, listed)
 
     # Identify typed data columns
     typed_cols = [c for c in columns if type_row[c] in VALID_TYPES]
@@ -181,8 +222,11 @@ def read_table(path: str, keys: _Keys) -> tuple[pd.DataFrame, pd.Series] | None:
     return df, type_row
 
 
-def read_single_table(path: str, keys: _Keys) -> tuple[pd.DataFrame, pd.Series]:
-    """Read the single merged CSV, keep the patient id + typed columns, drop high-missing cols."""
+def read_single_table(path: str, keys: _Keys, listed: dict[str, str] | None = None) -> tuple[pd.DataFrame, pd.Series]:
+    """Read the single merged CSV, keep the patient id + typed columns, drop high-missing cols.
+
+    `listed` is the entry of the file in the types file (None: the types are its row 2).
+    """
     enc = _detect_encoding(path)
     sep = _detect_separator(path)
 
@@ -193,18 +237,7 @@ def read_single_table(path: str, keys: _Keys) -> tuple[pd.DataFrame, pd.Series]:
     raw = raw.dropna(axis=1, how="all")
     raw.replace("#NOM?", np.nan, inplace=True)
 
-    # Find the header row (first row with more than 1 non-null cell)
-    header_idx = next(
-        i for i, row in raw.iterrows() if row.notna().sum() > 1
-    )
-    columns  = raw.iloc[header_idx].astype(str).str.strip().str.lower()
-    type_row = raw.iloc[header_idx + 1].astype(str).str.lower().str.strip()
-    type_row.index = columns
-
-    df = raw.iloc[header_idx + 2:].copy()
-    df.columns = columns
-    df.reset_index(drop=True, inplace=True)
-    df.replace("#NOM?", np.nan, inplace=True)
+    columns, type_row, df = split_header(path, raw, listed)
 
     # Identify typed data columns
     typed_cols = [c for c in columns if type_row[c] in VALID_TYPES]
@@ -420,6 +453,7 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
     inp, pre = cfg.input, cfg.preprocessing
     mode = inp.mode
     input_csv = inp.csv if mode == "single" else None
+    types_file = inp.types_file
     data_dir = inp.dir if mode == "tables" else None
     patient_id_prefix = inp.patient_id_prefix
     patient_id_name = inp.patient_id_name
@@ -448,12 +482,23 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
         max_missing=max_missing,
     )
 
+    # The column types: from the types file, or (None) from row 2 of each CSV.
+    types = read_types_file(types_file) if types_file is not None else None
+
     print("=" * 60)
     print(f"Reading {input_csv if mode == 'single' else 'tables from ' + data_dir}")
+    print(f"Types from {types_file if types is not None else 'row 2 of each CSV'}")
     print("=" * 60)
 
     if mode == "single":
-        df_merged, metadata = read_single_table(input_csv, keys)
+        listed = None
+        if types is not None:
+            name = os.path.basename(input_csv)
+            if types.get(name) is None:
+                raise ValueError(f"{input_csv}: '{name}' is not in the types file {types_file}, "
+                                 "or is set to ignore: there is nothing to model")
+            listed = types[name]
+        df_merged, metadata = read_single_table(input_csv, keys, listed)
         df_merged = df_merged.sort_values(
             patient_id_name, key=lambda x: pd.to_numeric(x, errors="coerce")
         ).reset_index(drop=True)
@@ -469,7 +514,16 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
         for fname in sorted(os.listdir(data_dir)):
             if not fname.endswith(".csv"):
                 continue
-            result = read_table(os.path.join(data_dir, fname), keys)
+            listed = None
+            if types is not None:
+                if fname == visit_table:                     # the visit table is never a data table
+                    print(f"  [SKIP] {fname} — the visit table")
+                    continue
+                if types.get(fname) is None:
+                    print(f"  [SKIP] {fname} — not used by the types file (ignore, or not listed)")
+                    continue
+                listed = types[fname]
+            result = read_table(os.path.join(data_dir, fname), keys, listed)
             if result is None:
                 continue
             df, meta = result

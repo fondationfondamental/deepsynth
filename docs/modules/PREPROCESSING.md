@@ -10,6 +10,11 @@ deepsynth/preprocessing/
 ├── build_dataset.py     the step build_dataset: raw CSV files -> processed/ of the experiment
 ├── check_input.py       the checks of the input files against the config (dry run, and start of every run)
 ├── decode_dataset.py    encoded table -> original units and labels (used by the step decode_synthetic)
+├── infer_data_types.py  a separate tool, not a pipeline step: guesses the type of every column of the input CSV
+│                        files and writes them in a types file (YAML); see START_HERE.md, "Input data"
+├── data_types_file.py   reading and checking of that types file (used by the tool, the checks and build_dataset)
+├── type_row_to_yaml.py  a separate tool: moves the type row of CSV files into the types file (the type of row 2
+│                        wins) and writes <name>_duplicate.csv without it, to reproduce past results
 └── add_type_row.py      a separate tool, not used by the pipeline: copies the type row of a processed
                          dataset onto another CSV with the same column names
 ```
@@ -17,8 +22,13 @@ deepsynth/preprocessing/
 ## Input
 
 One CSV with one row per patient (`input.mode: single`), or a folder of CSV files with one visit kept per patient
-(`input.mode: tables`). In every file: row 1 = column names, row 2 = types (`cat`, `ord`, `continue`, `heure`),
-then the data. The format, with examples: [START_HERE.md, Input data](../../START_HERE.md#input-data).
+(`input.mode: tables`). In every file: row 1 = column names, then the data. The types (`cat`, `ord`, `continue`,
+`heure`) come from the types file `input.types_file` (written by `infer_data_types` and checked by you), or, if it
+is `null`, from row 2 of each file. A column set to `ignore` or not listed in the types file is treated exactly
+like an empty cell of row 2, so both ways give the same processed dataset. For files that already have a type row,
+`type_row_to_yaml` moves it into the types file (the type of row 2 wins over the detected one) and writes copies of
+the files without it, so that past results are reproduced exactly. The format, the two tools and how to check a
+reproduction, with examples: [START_HERE.md, Input data](../../START_HERE.md#input-data).
 
 ## What `build_dataset` does, in order
 

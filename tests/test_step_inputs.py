@@ -248,6 +248,22 @@ def test_step_reads_what_the_original_received(variant: str, name: str, monkeypa
     assert typed({k: new[k] for k in want}) == typed(want)
 
 
+@pytest.mark.parametrize("variant", list(GOLDEN))
+def test_input_settings_match_build_dataset(variant: str) -> None:
+    """input_settings (used by evaluate_tails) reads the input exactly as build_dataset does.
+
+    Args:
+        variant (str): Config variant (tables_visit, tables_no_visit, single_csv, num_samples_real).
+    """
+    from deepsynth.preprocessing.build_dataset import input_settings, read_input
+
+    cfg = load_config(str(FIXTURE), GOLDEN[variant]["overrides"])
+    new = read_inputs(build_dataset, cfg, Experiment(EXPERIMENT_DIR))
+    settings = input_settings(cfg)
+    assert set(settings) == set(inspect.signature(read_input).parameters)
+    assert typed(settings) == typed({k: new[k] for k in settings})
+
+
 def test_the_steps_follow_the_pipeline_order() -> None:
     """The golden steps and the functions above are the same 19, in the same order."""
     names = [s["name"] for s in GOLDEN["tables_visit"]["steps"]]

@@ -20,8 +20,11 @@ deepsynth/evaluation/
 Both run in block 6 of `run_pipeline.py`, after `evaluate_fidelity` and before `write_report`:
 
 ```
-evaluate_fidelity  ->  evaluate_stages  ->  evaluate_latents  ->  evaluate_privacy  ->  write_report
+evaluate_fidelity  ->  evaluate_stages  ->  evaluate_tails  ->  evaluate_latents  ->  evaluate_privacy  ->  write_report
 ```
+
+`evaluate_tails` (extreme values of every stage, `deepsynth/evaluation/tails.py`) is described in
+`docs/TAIL_METRICS.html` and `docs/TAIL_FIDELITY_PLAN.md`.
 
 The report needs both score files: it stops and names the missing file if one of the two steps has not run.
 

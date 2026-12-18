@@ -246,3 +246,11 @@ privacy:                      # privacy of the synthetic data (step evaluate_pri
   k_density: 5                # nearest synthetic records used for the attacker's local-density feature
   decimals: 3                 # continuous values are rounded to this many decimals before looking for exact matches
   seed: 0                     # random seed of the held-out split and of the attack
+
+tails:                        # extreme values of the continuous variables (step evaluate_tails; see docs/TAIL_METRICS.html)
+  levels: [0.01, 0.05]        # tail mass ratios: share beyond the real p99 / p1 (0.01) and p95 / p5 (0.05)
+  quantiles: [0.01, 0.025, 0.05, 0.95, 0.975, 0.99]   # quantile errors; 0.01 to 0.99 only (privacy)
+  tail_wasserstein_cut: 0.05  # tail Wasserstein over the outer 5 % of each side
+  bootstrap: 200              # bootstrap samples of the real data: the noise floor of the ratios
+  worst_n: 15                 # worst variables shown in the tables and the QQ plots
+  seed: 0                     # random seed of the bootstrap

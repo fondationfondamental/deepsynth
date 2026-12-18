@@ -1,0 +1,242 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>DeepSynth: tail metrics, how they work and how to read them</title>
+<style>
+  :root { --ink:#1f2328; --muted:#59636e; --line:#d8dee4; --accent:#3366cc; --warn:#b35900; --good:#1a7f37; --bg:#ffffff; --soft:#f6f8fa; }
+  body { font: 16px/1.55 -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; color:var(--ink); background:var(--bg);
+         max-width: 880px; margin: 2.5rem auto; padding: 0 1.25rem; }
+  h1 { font-size: 1.8rem; margin-bottom: .2rem; }
+  h2 { font-size: 1.35rem; margin-top: 2.6rem; border-bottom: 1px solid var(--line); padding-bottom: .3rem; }
+  h3 { font-size: 1.08rem; margin-top: 1.6rem; }
+  .sub { color: var(--muted); margin-top: 0; }
+  code, .f { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .92em; }
+  .f { display:block; background:var(--soft); border:1px solid var(--line); border-radius:6px; padding:.6rem .8rem; margin:.6rem 0; overflow-x:auto; }
+  table { border-collapse: collapse; width: 100%; margin: .8rem 0; font-size: .95rem; }
+  th, td { border: 1px solid var(--line); padding: .4rem .6rem; text-align: left; vertical-align: top; }
+  th { background: var(--soft); }
+  td.n { text-align: right; font-variant-numeric: tabular-nums; }
+  .box { border-left: 4px solid var(--accent); background: var(--soft); padding: .6rem .9rem; margin: 1rem 0; border-radius: 0 6px 6px 0; }
+  .box.warn { border-color: var(--warn); }
+  .box.good { border-color: var(--good); }
+  nav ol { columns: 2; padding-left: 1.2rem; }
+  svg text { font: 12px -apple-system, "Segoe UI", Helvetica, Arial, sans-serif; fill: var(--ink); }
+</style>
+</head>
+<body>
+
+<h1>Tail metrics: how they work and how to read them</h1>
+<p class="sub">Reference for the step <code>evaluate_tails</code> (file <code>diffusion/tail_scores.json</code>, report section
+"Extreme values (tails)"). Companion to <code>docs/TAIL_FIDELITY_PLAN.md</code>.</p>
+
+<nav><ol>
+  <li><a href="#why">Why tail metrics</a></li>
+  <li><a href="#ref">The reference: unclipped real data</a></li>
+  <li><a href="#tmr">Tail mass ratio</a></li>
+  <li><a href="#boot">Bootstrap noise floor and "thin-tailed"</a></li>
+  <li><a href="#qe">Quantile error</a></li>
+  <li><a href="#tw">Tail Wasserstein</a></li>
+  <li><a href="#ord">Ordinal extremes</a></li>
+  <li><a href="#qq">QQ plots</a></li>
+  <li><a href="#stages">Reading the per-stage table</a></li>
+  <li><a href="#summary">Summary scores in the JSON</a></li>
+  <li><a href="#cheat">Cheat sheet</a></li>
+  <li><a href="#caveats">Caveats</a></li>
+</ol></nav>
+
+<h2 id="why">1. Why tail metrics</h2>
+<p>The usual fidelity scores (Wasserstein, JSD, correlations, MMD) are averages over the whole distribution. The
+extremes are the outer 1 to 5 % of patients: they weigh almost nothing in an average, so a synthetic dataset can
+score well everywhere and still have <em>no</em> patient as extreme as the real ones. The metrics below look only
+at the ends of each distribution.</p>
+<p>Notation, for one continuous variable: <code>r</code> = the real values (non-missing), <code>s</code> = the
+synthetic values (non-missing), <code>Q_r(u)</code> = the real quantile at level <code>u</code> (e.g.
+<code>Q_r(0.99)</code> = real p99), <code>share(…)</code> = the fraction of values meeting a condition.</p>
+
+<h2 id="ref">2. The reference: unclipped real data</h2>
+<p>Preprocessing clips every continuous variable at its p2 and p98 before training
+(<code>preprocessing.clip_percentiles</code>). <code>processed/dataset.csv</code> is already clipped, so comparing
+with it would hide that loss. All tail metrics compare against the real values <strong>before</strong> clipping, in
+original units (read from the input files, in memory only, never written to disk).</p>
+<div class="box warn">Consequence: with today's <code>[2, 98]</code> clip, the 1 % metrics of every stage are bad by
+construction, including the "Preprocessing (real, clipped)" row. That row is the ceiling: no later stage can do better
+than it.</div>
+
+<h2 id="tmr">3. Tail mass ratio</h2>
+<p><strong>Question it answers:</strong> "Does the synthetic data have as many patients beyond the real extreme
+thresholds as the real data?"</p>
+<span class="f">t_up  = Q_r(1 − L)          upper ratio = share(s &gt; t_up) / share(r &gt; t_up)
+t_low = Q_r(L)              lower ratio = share(s &lt; t_low) / share(r &lt; t_low)
+levels L = 0.01 and 0.05 (tails.levels)</span>
+
+<svg viewBox="0 0 640 170" width="100%" role="img" aria-label="Real and synthetic densities, upper tail beyond the real p99">
+  <line x1="20" y1="140" x2="620" y2="140" stroke="#59636e"/>
+  <path d="M20,139 C150,138 220,30 320,30 C420,30 490,128 620,137" fill="none" stroke="#3366cc" stroke-width="2.5"/>
+  <path d="M60,140 C170,139 240,18 320,18 C400,18 470,138 560,140" fill="none" stroke="#b35900" stroke-width="2.5" stroke-dasharray="6 4"/>
+  <line x1="520" y1="40" x2="520" y2="145" stroke="#1f2328" stroke-dasharray="3 3"/>
+  <text x="525" y="55">t_up = real p99</text>
+  <path d="M520,125 C560,132 590,135 620,137 L620,140 L520,140 Z" fill="#3366cc" fill-opacity=".25"/>
+  <text x="30" y="20" fill="#3366cc">real</text>
+  <text x="30" y="36" fill="#b35900">synthetic (thinner tails)</text>
+  <text x="525" y="162">real mass beyond t_up: 1 %; synthetic: 0.3 % → ratio 0.3</text>
+</svg>
+
+<h3>Why the denominator is share(r &gt; t), not L</h3>
+<p>Many clinical variables are scores or counts with ties. If p99 of a score is 41 and 1.5 % of patients have
+exactly 41, then <code>share(r &gt; 41)</code> is not 1 % (it may be 0.4 %). Dividing by <code>L</code> would give
+0.4 for a <em>perfect</em> copy of the real data. Dividing by the real share makes a perfect copy score exactly 1.</p>
+<p>If <code>share(r &gt; t) = 0</code> (the whole top 1 % sits on one value, typically the scale maximum) the ratio
+is <strong>undefined</strong>: stored as <code>null</code>, left out of the means, and counted. For those variables
+use the <a href="#qe">quantile error</a> and, if the variable is really bounded, the ordinal view.</p>
+
+<h3>How to read it</h3>
+<table>
+  <tr><th>Value</th><th>Meaning</th></tr>
+  <tr><td class="n">1.0</td><td>Same tail mass as the real data.</td></tr>
+  <tr><td class="n">&lt; 1</td><td><strong>Thin tail</strong>: too few extreme synthetic patients. 0 = none at all beyond the real threshold.</td></tr>
+  <tr><td class="n">&gt; 1</td><td><strong>Heavy tail</strong>: too many extreme patients (e.g. decoding noise, temperature too high).</td></tr>
+</table>
+<p><strong>Example.</strong> Real p99 of a score = 41, 1 % of real patients are above it. 0.3 % of synthetic
+patients are above 41: upper 1 % ratio = 0.3 / 1 = 0.3, i.e. the synthetic data has 30 % of the extreme patients it
+should have.</p>
+<p><strong>1 % vs 5 %.</strong> A low 1 % ratio with a fine 5 % ratio means only the very end is cut (typical of a
+clip). Both low means the whole flank of the distribution is pulled inward (typical of a shrinkage, e.g. the VAE or a
+std rescaling).</p>
+
+<h2 id="boot">4. Bootstrap noise floor and "thin-tailed"</h2>
+<p><strong>Question it answers:</strong> "Is this ratio worse than what a second, genuinely real sample of the same
+size would give?" With 500 patients, the 1 % tail is 5 patients: a ratio of 0.6 can be pure chance.</p>
+<span class="f">repeat B times (tails.bootstrap, seeded):
+    b = draw len(s) values from r, with replacement
+    ratio_b = share(b &gt; t_up) / share(r &gt; t_up)        (same for the lower side, each level)
+interval = [2.5th percentile, 97.5th percentile] of the B ratios</span>
+<p>The interval is what a perfect generator would give with that many samples. It depends on the number of
+synthetic rows: more rows, narrower interval.</p>
+<table>
+  <tr><th>Synthetic ratio vs interval</th><th>Reading</th></tr>
+  <tr><td>inside</td><td>Indistinguishable from real data at this sample size. Good.</td></tr>
+  <tr><td>below the lower bound</td><td><strong>Thin-tailed</strong> on that side and level (flag stored per side and level).</td></tr>
+  <tr><td>above the upper bound</td><td>Heavy-tailed.</td></tr>
+</table>
+<p>A variable is counted as <strong>thin-tailed</strong> in the summary when its upper <em>or</em> lower 1 % ratio is
+below its lower bound.</p>
+<p><strong>Example.</strong> Interval for the upper 1 % ratio = [0.55, 1.48]. Synthetic ratio 0.3 → thin-tailed.
+Synthetic ratio 0.7 → inside: low, but within chance.</p>
+
+<h2 id="qe">5. Quantile error</h2>
+<p><strong>Question it answers:</strong> "How far, and in which direction, are the synthetic extreme quantiles from
+the real ones?"</p>
+<span class="f">error(q) = (Q_s(q) − Q_r(q)) / IQR(r)        IQR(r) = Q_r(0.75) − Q_r(0.25)
+q in tails.quantiles = 0.01, 0.025, 0.05, 0.95, 0.975, 0.99</span>
+<p>Signed and expressed in units of the real interquartile range, so variables in different units compare.</p>
+<table>
+  <tr><th>Side</th><th>Negative error</th><th>Positive error</th></tr>
+  <tr><td>upper (p95, p97.5, p99)</td><td><strong>tail too short</strong></td><td>tail too long</td></tr>
+  <tr><td>lower (p1, p2.5, p5)</td><td>tail too long</td><td><strong>tail too short</strong></td></tr>
+</table>
+<p><strong>Example.</strong> Real p99 = 41, synthetic p99 = 35, real IQR = 12: error = (35 − 41) / 12 = −0.5,
+i.e. the synthetic top 1 % ends half an IQR too early.</p>
+<p>Rule of thumb: |error| &lt; 0.1 is small, 0.1 to 0.3 noticeable, &gt; 0.3 large. Compare with the run-to-run
+spread across decoding seeds before concluding.</p>
+<p>If IQR(r) = 0 (zero-inflated variables: most patients at 0), the error is <code>null</code>.</p>
+<p>The ratio and the quantile error complement each other: the ratio says <em>how many</em> patients are extreme,
+the quantile error says <em>how far</em> the extremes go.</p>
+
+<h2 id="tw">6. Tail Wasserstein</h2>
+<p><strong>Question it answers:</strong> "Over the whole outer 5 %, how far is the synthetic tail from the real tail,
+on average?"</p>
+<span class="f">upper = mean over u in [1 − c, 1] of |Q_s(u) − Q_r(u)|  /  std(r)
+lower = mean over u in [0, c]     of |Q_s(u) − Q_r(u)|  /  std(r)
+c = tails.tail_wasserstein_cut = 0.05, u on a fixed grid</span>
+<p>This is the Wasserstein-1 distance between the two tails, computed from the quantile functions. It is always
+defined, even when the synthetic data has no value beyond the real p95 (the case where the plain "values beyond p95"
+definition breaks down), and it grows with how short the tail is.</p>
+<p><strong>Reading:</strong> 0 = identical tails. 0.2 = the synthetic tail sits on average 0.2 real standard
+deviations away from the real one. No sign (use the quantile error for direction).</p>
+<p><strong>Example.</strong> The real top 5 % runs from 30 to 60, std = 10. The synthetic top 5 % is a clipped copy
+that stops at 38. The upper end differs by up to 22 points; averaged over the top 5 %, say 6 points → 0.6.</p>
+<p>Only this average goes to the JSON. It uses real values up to the maximum internally, but the maximum itself is
+never stored.</p>
+
+<h2 id="ord">7. Ordinal extremes</h2>
+<p><strong>Question it answers:</strong> "For clinical scales coded as ordinal (PANSS items...), is the lowest and
+highest observed level as frequent as in the real data?"</p>
+<span class="f">lowest-level ratio  = share_s(level = lowest observed)  / share_r(level = lowest observed)
+highest-level ratio = share_s(level = highest observed) / share_r(level = highest observed)</span>
+<p>Computed on the codes (final synthetic table vs processed real data), among non-missing values, with a bootstrap
+interval as in §4. Same reading as the tail mass ratio: 1 = same, &lt; 1 = extreme level under-represented, &gt; 1 =
+over-represented.</p>
+<div class="box">The decoding temperature (1.5) spreads the draws over the levels, so ratios &gt; 1 on rare extreme
+levels are expected. That is useful to see, not a bug of the metric.</div>
+
+<h2 id="qq">8. QQ plots</h2>
+<p>For the worst variables (<code>tails.worst_n</code>, by lowest upper or lower 1 % ratio): the synthetic quantiles
+plotted against the real ones, on a grid from p1 to p99, with the diagonal.</p>
+<table>
+  <tr><th>Shape</th><th>Reading</th></tr>
+  <tr><td>on the diagonal</td><td>same distribution</td></tr>
+  <tr><td>flattens to a horizontal line at the ends</td><td>tail cut (clip): synthetic quantiles stop growing</td></tr>
+  <tr><td>bends toward the centre on both ends (an S lying flat)</td><td>tails shrunk: too concentrated</td></tr>
+  <tr><td>bends away from the diagonal on both ends</td><td>tails too heavy</td></tr>
+  <tr><td>parallel to the diagonal, shifted</td><td>location shift (not a tail problem)</td></tr>
+</table>
+<p>The grid stops at p1/p99 on purpose: real quantiles further out are close to single patients' values.</p>
+
+<h2 id="stages">9. Reading the per-stage table</h2>
+<p>The metrics are computed for every table the pipeline produces, always against the unclipped real data:</p>
+<table>
+  <tr><th>Row</th><th>Table</th><th>Loss visible between this row and the previous one</th></tr>
+  <tr><td>Preprocessing (real, clipped)</td><td><code>processed/dataset.csv</code>, inverse-transformed</td><td>T1: the p2/p98 clip</td></tr>
+  <tr><td>Continuous VAE</td><td><code>vae_continue/reconstructed_cont.csv</code></td><td>T2: the continuous VAE (shrinkage toward the mean)</td></tr>
+  <tr><td>Both VAEs, no fusion</td><td><code>joint_latents_nocross/reconstructed_nocross.csv</code></td><td>joint decoding</td></tr>
+  <tr><td>With fusion</td><td><code>joint_latents/reconstructed_joint.csv</code></td><td>the cross-attention fusion</td></tr>
+  <tr><td>Final synthetic data</td><td><code>diffusion/synthetic_data_full.csv</code>, inverse-transformed</td><td>the diffusion and T3 to T6 (latent clip, moment matching, std rules)</td></tr>
+</table>
+<p><strong>How to read it:</strong> find the first row where the ratios drop. If the drop is already in the
+Preprocessing row, no model change can fix it; change the clip. If the drop appears at the final row, look at the
+diffusion and the post-hoc corrections (PR 2 switches).</p>
+<p>The first four rows rebuild the real patients (as many rows as real patients); the final row holds new patients.
+Their bootstrap intervals differ when the number of rows differs.</p>
+
+<h2 id="summary">10. Summary scores in the JSON (per stage)</h2>
+<table>
+  <tr><th>Score</th><th>Best</th><th>What it summarises</th></tr>
+  <tr><td>mean upper / lower tail mass ratio, at 1 % and 5 %</td><td class="n">1</td><td>average tail mass, over the variables with a defined ratio</td></tr>
+  <tr><td>share of variables inside their bootstrap interval, per side and level</td><td class="n">≈ 0.95</td><td>how many variables are indistinguishable from real (95 % intervals: about 5 % fall outside by chance)</td></tr>
+  <tr><td>number of thin-tailed variables</td><td class="n">≈ 0</td><td>variables whose upper or lower 1 % ratio is below the interval</td></tr>
+  <tr><td>mean |quantile error| at p1/p99 and at p5/p95</td><td class="n">0</td><td>how far the extremes go, in real IQRs</td></tr>
+  <tr><td>mean tail Wasserstein</td><td class="n">0</td><td>distance of the outer 5 %, in real stds</td></tr>
+  <tr><td>number of undefined ratios</td><td>—</td><td>variables where the top/bottom is all ties (not a quality score)</td></tr>
+</table>
+
+<h2 id="cheat">11. Cheat sheet</h2>
+<table>
+  <tr><th>You see</th><th>Likely cause</th></tr>
+  <tr><td>1 % ratio ≈ 0 in every row, from Preprocessing on</td><td>the preprocessing clip (T1)</td></tr>
+  <tr><td>1 % ratio low, 5 % ratio fine</td><td>a hard cut near the very end (clip)</td></tr>
+  <tr><td>1 % and 5 % ratios both low, quantile errors negative at p95 and p99</td><td>shrinkage (VAE KL, std rescaling, moment matching)</td></tr>
+  <tr><td>drop between "With fusion" and "Final"</td><td>diffusion or post-hoc corrections (T3 to T6)</td></tr>
+  <tr><td>drop between "Preprocessing" and "Continuous VAE"</td><td>the continuous VAE (T2)</td></tr>
+  <tr><td>ratio &gt; upper bound</td><td>heavy tails, e.g. decoding noise</td></tr>
+  <tr><td>ratio <code>null</code></td><td>ties at the extreme (bounded scale); use the quantile error</td></tr>
+  <tr><td>ordinal highest-level ratio ≫ 1</td><td>decoding temperature spreading draws to rare levels</td></tr>
+</table>
+
+<h2 id="caveats">12. Caveats</h2>
+<ul>
+  <li><strong>Small samples.</strong> The 1 % tail of 500 patients is 5 patients. Always read the ratios with the
+  bootstrap interval, and compare runs only when the difference is larger than the spread across decoding seeds.</li>
+  <li><strong>Better tails can mean copying.</strong> A generator that reproduces the real extremes perfectly may be
+  copying the extreme patients. Any tail gain must be checked against the privacy scores
+  (<code>close_to_real_share</code>, DCR p5); without a patient holdout this check is weak.</li>
+  <li><strong>Censored values.</strong> Values written <code>&lt;x</code> are read as <code>x</code>; values written
+  <code>&gt;x</code> are currently read as missing, which removes real upper-tail values from both the training data
+  and this reference.</li>
+  <li><strong>Privacy of the report.</strong> The JSON and the report never contain the real minimum or maximum, and
+  real quantiles only from p1 to p99.</li>
+  <li><strong>Time-of-day columns</strong> (<code>heure</code>) are circular and are skipped.</li>
+</ul>
+
+</body>
+</html>

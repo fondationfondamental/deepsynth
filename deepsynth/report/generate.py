@@ -51,6 +51,7 @@ import base64
 import html
 import io
 import json
+import os
 import warnings
 
 import numpy as np
@@ -1022,6 +1023,208 @@ def _latents_section_html(latent_scores: dict) -> str:
 """
 
 
+_THIN = "#B91C1C"   # tail ratio below its bootstrap interval (thin tail)
+
+
+def _tail_qq_figure(tail_scores: dict) -> str | None:
+    """QQ plots of the worst variables: synthetic against real quantiles, p1 to p99, with the diagonal.
+
+    Args:
+        tail_scores (dict): The scores of evaluate_tails.
+
+    Returns:
+        str | None: The figure as a base64 PNG, None if no variable is shown.
+    """
+    names = tail_scores["worst"]["variables"]
+    if not names:
+        return None
+    ncols = min(5, len(names))
+    nrows = -(-len(names) // ncols)
+    fig, axes = plt.subplots(nrows, ncols, figsize=(2.6 * ncols, 2.4 * nrows), squeeze=False)
+    for ax in axes.flat[len(names):]:
+        ax.set_visible(False)
+    for ax, name in zip(axes.flat, names):
+        qq = tail_scores["worst"]["qq"][name]
+        low, high = min(qq["real"] + qq["synthetic"]), max(qq["real"] + qq["synthetic"])
+        ax.plot([low, high], [low, high], color=_MUTED, lw=0.8, ls="--")
+        ax.scatter(qq["real"], qq["synthetic"], s=6, color=SYNTH_COLOR, linewidths=0)
+        ax.set_title(name, fontsize=8, color=_INK, loc="left")
+        _style_axes(ax)
+    for ax in axes[-1]:
+        ax.set_xlabel("real quantile", fontsize=7, color=_MUTED)
+    for ax in axes[:, 0]:
+        ax.set_ylabel("synthetic quantile", fontsize=7, color=_MUTED)
+    fig.tight_layout()
+    return _fig_to_base64(fig)
+
+
+def _tail_ratio_figure(tail_scores: dict) -> str | None:
+    """The tail mass ratio of every variable of the final table at the smallest level, with its interval.
+
+    One panel per side; bars below their interval (thin tails) are drawn in red.
+
+    Args:
+        tail_scores (dict): The scores of evaluate_tails.
+
+    Returns:
+        str | None: The figure as a base64 PNG, None if no variable has a defined ratio.
+    """
+    level = f"{min(tail_scores['settings']['levels']):g}"
+    variables = tail_scores["stages"][-1]["variables"]
+    panels = []
+    for side in ("upper", "lower"):
+        entries = sorted(((v["tail_mass"][side][level], name) for name, v in variables.items()
+                          if v["tail_mass"][side][level]["ratio"] is not None), key=lambda t: (t[0]["ratio"], t[1]))
+        panels.append((side, entries))
+    n = max(len(entries) for _, entries in panels)
+    if n == 0:
+        return None
+    fig, axes = plt.subplots(1, 2, figsize=(11, max(2.5, 0.16 * n + 1)), squeeze=False)
+    for ax, (side, entries) in zip(axes[0], panels):
+        y = np.arange(len(entries))
+        ratios = np.array([e["ratio"] for e, _ in entries])
+        lows = np.array([e["ci"][0] for e, _ in entries])
+        highs = np.array([e["ci"][1] for e, _ in entries])
+        colors = [_THIN if r < lo else _ACTIVE for r, lo in zip(ratios, lows)]
+        ax.barh(y, ratios, color=colors, height=0.7, linewidth=0)
+        ax.scatter(ratios, y, s=12, color=colors, zorder=3)   # a ratio of 0 has no bar: the dot shows it
+        ax.errorbar((lows + highs) / 2, y, xerr=(highs - lows) / 2, fmt="none", ecolor=_INK, elinewidth=0.8, capsize=2)
+        ax.axvline(1, color=_MUTED, lw=1, ls="--")
+        ax.set_yticks(y, [name for _, name in entries], fontsize=6)
+        ax.set_ylim(-1, n)
+        ax.set_title(f"{side} {float(level):.0%} tail mass ratio", fontsize=8, color=_MUTED, loc="left")
+        ax.set_xlabel("ratio (1 = as real); black: 95 % interval of real data", fontsize=7, color=_MUTED)
+        _style_axes(ax)
+        ax.grid(axis="x", color=_GRID, lw=0.6)
+    fig.tight_layout()
+    return _fig_to_base64(fig)
+
+
+def _cell(x: float | int | str | None, fmt: str) -> str:
+    """One number of a tail table as a cell: "n/a" when undefined.
+
+    Args:
+        x (float | int | str | None): The value (text is shown as it is).
+        fmt (str): The format of a number.
+
+    Returns:
+        str: The HTML cell.
+    """
+    if isinstance(x, str):
+        return f"<td class='num'>{html.escape(x)}</td>"
+    return f"<td class='num'>{'n/a' if x is None or pd.isna(x) else format(x, fmt)}</td>"
+
+
+def _tails_section_html(tail_scores: dict) -> str:
+    """The 'Extreme values (tails)' section: per-stage table, worst variables, QQ plots, ratios, ordinal extremes.
+
+    The numbers are the ones evaluate_tails saved (diffusion/tail_scores.json), only rounded here.
+
+    Args:
+        tail_scores (dict): The scores of evaluate_tails.
+
+    Returns:
+        str: The HTML of the section.
+    """
+    from deepsynth.evaluation.tails import stage_table, worst_table   # the tables the step prints
+
+    stages = stage_table(tail_scores)
+    head = "".join(f"<th>{html.escape(c)}</th>" for c in stages.columns)
+    stage_rows = "".join(
+        f"<tr><td>{html.escape(label)}<div class='hint'>{html.escape(s['table'])}</div></td>"
+        # counts come back as floats from iterrows: shown without decimals
+        + "".join(_cell(row[c], ",.0f" if c in ("rows", "thin-tailed") else ".2f") for c in stages.columns)
+        + "</tr>"
+        for (label, row), s in zip(stages.iterrows(), tail_scores["stages"])
+    )
+    worst = worst_table(tail_scores)
+    worst_head = "".join(f"<th>{html.escape(c)}</th>" for c in worst.columns)
+    worst_rows = "".join(
+        f"<tr><td>{html.escape(name)}</td>" + "".join(_cell(row[c], "") for c in worst.columns) + "</tr>"
+        for name, row in worst.iterrows()
+    )
+    qq = _tail_qq_figure(tail_scores)
+    ratios = _tail_ratio_figure(tail_scores)
+    qq_html = (f'<div class="card wide"><img src="data:image/png;base64,{qq}" alt="QQ plots of the worst variables"></div>'
+               if qq else "")
+    ratio_html = (f'<div class="card wide"><img src="data:image/png;base64,{ratios}" alt="tail mass ratios"></div>'
+                  if ratios else "")
+
+    o = tail_scores["ordinal"]
+    outside = sorted(((v[e]["ratio"], name, e, v[e]["ci"]) for name, v in o["variables"].items() for e in ("lowest", "highest")
+                      if v[e]["inside"] is False), key=lambda t: (t[0], t[1], t[2]))
+    outside_rows = "".join(
+        f"<tr><td>{html.escape(name)}</td><td>{e}</td><td class='num'>{r:.2f}</td>"
+        f"<td class='num'>[{ci[0]:.2f}, {ci[1]:.2f}]</td></tr>" for r, name, e, ci in outside[:tail_scores["settings"]["worst_n"]]
+    )
+    ordinal_html = (
+        f"<p>{o['columns']} ordinal columns of the final table. Mean ratio of the lowest level "
+        f"{_number(o['mean_ratio']['lowest'], '.2f')}, of the highest level {_number(o['mean_ratio']['highest'], '.2f')}; "
+        f"outside the interval: {o['outside']['lowest']} (lowest), {o['outside']['highest']} (highest).</p>"
+        + (f"<table class='scores'><thead><tr><th>Column</th><th>Level</th><th>Ratio</th><th>95 % interval</th></tr></thead>"
+           f"<tbody>{outside_rows}</tbody></table>" if outside_rows else "")
+    ) if o["columns"] else "<p>No ordinal column.</p>"
+
+    return f"""
+  <section id="tails">
+    <h2>Extreme values (tails)</h2>
+    <p class="note">Every stage against the real data <strong>before</strong> the preprocessing clip
+    ({tail_scores['real_rows']:,} patients), in original units. Tail mass ratio: the synthetic share beyond the real
+    p99 (upper 1 %) or below the real p1 (lower 1 %), divided by the real share: 1 = as real, &lt; 1 = thin tails.
+    "inside CI": share of the variables whose ratio is inside the 95 % interval of real data of the same size.
+    "thin-tailed": variables whose 1 % ratio is below that interval on either side. |qerr|: mean distance of the
+    extreme quantiles, in real interquartile ranges. tail W: Wasserstein distance of the outer 5 %, in real standard
+    deviations. How to read every number: docs/TAIL_METRICS.html.</p>
+    <table class="scores"><thead><tr><th>Stage</th>{head}</tr></thead><tbody>{stage_rows}</tbody></table>
+    <h3>The {len(worst)} worst variables ({html.escape(tail_scores['worst']['stage'])})</h3>
+    <table class="scores"><thead><tr><th>Variable</th>{worst_head}</tr></thead><tbody>{worst_rows}</tbody></table>
+    <h3>QQ plots of these variables (real quantiles p1 to p99 only)</h3>
+    <p class="note">On the diagonal: same distribution. Flattening at an end: the tail is cut.</p>
+    {qq_html}
+    <h3>Tail mass ratio of every variable (final table)</h3>
+    {ratio_html}
+    <h3>Ordinal extremes</h3>
+    {ordinal_html}
+    <p class="note">Computed by the step evaluate_tails; the exact values are in diffusion/tail_scores.json.</p>
+  </section>
+"""
+
+
+def write_tail_page(tail_scores: dict, output_path: str, title: str) -> str:
+    """Write the 'Extreme values (tails)' section as a page of its own (no other input needed).
+
+    Args:
+        tail_scores (dict): The scores of evaluate_tails.
+        output_path (str): The HTML file to write.
+        title (str): The title of the page.
+
+    Returns:
+        str: output_path.
+    """
+    page = f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{html.escape(title)}</title>
+<style>{_CSS}</style>
+</head>
+<body>
+<aside>
+  <div class="brand">{html.escape(title)}</div>
+  <nav><a href="#tails">Extreme values (tails)</a></nav>
+</aside>
+<main>
+{_tails_section_html(tail_scores)}
+</main>
+</body>
+</html>
+"""
+    with open(output_path, "w", encoding="utf-8") as f:
+        f.write(page)
+    return output_path
+
+
 def _scores_section_html(scores: dict, n_bins: int) -> str:
     """The 'Global scores' section: accuracy, similarity and distances, each next to its reference."""
     full, half_s, half_r = scores["full"], scores["half_synth"], scores["half_real"]
@@ -1106,6 +1309,7 @@ def generate_html_report(
     evaluation_scores: dict | None = None,
     stage_scores: dict | None = None,
     latent_scores: dict | None = None,
+    tail_scores: dict | None = None,
 ) -> str:
     """
     Builds a self-contained HTML page (images inlined, a few lines of JavaScript for sorting and
@@ -1139,6 +1343,9 @@ def generate_html_report(
 
     `latent_scores`: the scores saved by evaluate_latents. If given, a "Latent spaces of the VAEs" section
     shows them; if None, that section is left out.
+
+    `tail_scores`: the scores saved by evaluate_tails. If given, an "Extreme values (tails)" section shows
+    them; if None, that section is left out.
 
     Any failure stops the function: no variable or section is skipped silently.
     Returns the output_path written.
@@ -1294,6 +1501,10 @@ def generate_html_report(
     if latent_scores is not None:
         latents_html = _latents_section_html(latent_scores)
         latents_nav = '<a href="#latents">Latent spaces</a>'
+    tails_html, tails_nav = "", ""
+    if tail_scores is not None:
+        tails_html = _tails_section_html(tail_scores)
+        tails_nav = '<a href="#tails">Extreme values</a>'
     kpi_html = "".join(f'<div class="kpi"><div class="v">{v}</div><div class="l">{l}</div></div>' for v, l in kpis)
 
     page = f"""<!DOCTYPE html>
@@ -1311,6 +1522,7 @@ def generate_html_report(
     <a href="#summary">Summary</a>
     {evaluation_nav}
     {scores_nav}
+    {tails_nav}
     {latents_nav}
     {stages_nav}
     <a href="#variables">Variables</a>
@@ -1331,6 +1543,7 @@ def generate_html_report(
   </section>
 {evaluation_html}
 {scores_html}
+{tails_html}
 {latents_html}
 {stages_html}
   <section id="variables">
@@ -1421,19 +1634,19 @@ def read_report_inputs(real_csv: str, synthetic_csv: str, patient_id_name: str
 
 
 def write_report(cfg: Config, experiment: Experiment) -> None:
-    """Write the HTML report: fidelity and privacy, quality at each stage, latent spaces, distributions,
-    correlations and global scores.
+    """Write the HTML report: fidelity and privacy, global scores, extreme values, latent spaces, quality at
+    each stage, distributions and correlations.
 
     Args:
         cfg (Config): The run config (report, input.patient_id_name).
         experiment (Experiment): The experiment folder (reads the processed and the synthetic data and
-            the scores saved by evaluate_fidelity, evaluate_stages, evaluate_latents and evaluate_privacy,
-            writes diffusion/report.html).
+            the scores saved by evaluate_fidelity, evaluate_stages, evaluate_tails, evaluate_latents and
+            evaluate_privacy, writes diffusion/report.html).
 
     Raises:
         ValueError: If the inputs are not as expected (see read_report_inputs).
-        FileNotFoundError: If evaluate_fidelity, evaluate_stages, evaluate_latents or evaluate_privacy has not
-            run on this experiment.
+        FileNotFoundError: If evaluate_fidelity, evaluate_stages, evaluate_tails, evaluate_latents or
+            evaluate_privacy has not run on this experiment.
     """
     real = experiment.dataset_csv
     synthetic = experiment.synthetic_csv
@@ -1441,6 +1654,7 @@ def write_report(cfg: Config, experiment: Experiment) -> None:
     fidelity_json = experiment.fidelity_scores
     stages_json = experiment.stage_scores
     latents_json = experiment.latent_scores
+    tails_json = experiment.tail_scores
     privacy_json = experiment.privacy_scores
     patient_id_name = cfg.input.patient_id_name
     r = cfg.report
@@ -1461,6 +1675,10 @@ def write_report(cfg: Config, experiment: Experiment) -> None:
         stages = json.load(f)                     # saved by evaluate_stages
     with open(latents_json, encoding="utf-8") as f:
         latents = json.load(f)                    # saved by evaluate_latents
+    if not os.path.isfile(tails_json):
+        raise FileNotFoundError(f"{tails_json} not found: it is written by the step evaluate_tails")
+    with open(tails_json, encoding="utf-8") as f:
+        tails = json.load(f)                      # saved by evaluate_tails
     with open(privacy_json, encoding="utf-8") as f:
         privacy = json.load(f)                    # saved by evaluate_privacy
     real, syn, column_types = read_report_inputs(real, synthetic, patient_id_name)
@@ -1483,6 +1701,7 @@ def write_report(cfg: Config, experiment: Experiment) -> None:
         evaluation_scores={"fidelity": fidelity, "privacy": privacy},
         stage_scores=stages,
         latent_scores=latents,
+        tail_scores=tails,
     )
 
 

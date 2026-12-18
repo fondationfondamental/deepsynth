@@ -79,6 +79,8 @@ class Experiment:
         self.privacy_scores = p("diffusion", "privacy_scores.json")
         self.stage_scores = p("diffusion", "stage_scores.json")
         self.latent_scores = p("diffusion", "latent_scores.json")
+        self.tail_scores = p("diffusion", "tail_scores.json")
+        self.tail_report_html = p("diffusion", "tail_report.html")   # the tail section of the report, alone
 
     @classmethod
     def new(cls, name: str) -> "Experiment":

@@ -278,7 +278,8 @@ experiments/<date>_<run-name>/
 ├── joint_latents_nocross/       the no-fusion baseline: latents_joint.npy, reconstructed_nocross.csv
 └── diffusion/                   cond.npy, cond_cardinalities.json, search/, run/,
                                  synthetic_data_full.csv, synthetic_data_decoded.csv, fidelity_scores.json,
-                                 stage_scores.json, latent_scores.json, privacy_scores.json, the correlation matrices, report.html
+                                 stage_scores.json, tail_scores.json, tail_report.html, latent_scores.json,
+                                 privacy_scores.json, the correlation matrices, report.html
 ```
 
 **Which VAE run is used.** Each VAE is trained several times with different seeds. Every later step

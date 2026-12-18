@@ -553,6 +553,19 @@ def _validate(v: _Validator) -> None:
     v.integer("privacy.decimals", minimum=0)
     v.integer("privacy.seed", minimum=0)
 
+    # ---- tails (extreme values of the continuous variables, step evaluate_tails)
+    levels = v.numbers("tails.levels", minimum=0, min_open=True)
+    if levels is not None and not (levels and all(x < 0.5 for x in levels)):
+        v.problems.append(f"tails.levels: expected a non-empty list of numbers > 0 and < 0.5, got {levels!r}")
+    # real quantiles further out than p1 / p99 are close to single patients' values: not stored
+    quantiles = v.numbers("tails.quantiles", minimum=0.01)
+    if quantiles is not None and not (quantiles and all(x <= 0.99 for x in quantiles)):
+        v.problems.append(f"tails.quantiles: expected a non-empty list of numbers between 0.01 and 0.99, got {quantiles!r}")
+    v.number("tails.tail_wasserstein_cut", minimum=0, maximum=0.5, min_open=True)
+    v.integer("tails.bootstrap", minimum=1)
+    v.integer("tails.worst_n", minimum=1)
+    v.integer("tails.seed", minimum=0)
+
 
 def _leaves(node: dict, prefix: str = "") -> set[str]:
     """Dotted paths of all the values of a nested dict (an empty section counts as a value).

@@ -439,40 +439,70 @@ def _build_categorical_struct(legends):
     return struct
 
 
-def build_dataset(cfg: Config, experiment: Experiment) -> None:
-    """Build the processed dataset from the raw tables (encoded CSV, JSON legend, quantile transformers).
+InputValue = str | int | float | bool | None   # one setting of read_input
+
+
+def input_settings(cfg: Config) -> dict[str, InputValue]:
+    """The settings of read_input, read from the config exactly as build_dataset reads them.
 
     Args:
-        cfg (Config): The run config (input, preprocessing).
-        experiment (Experiment): The experiment folder (writes processed/dataset.csv, metadata.json and
-            quantile_transformers.pkl).
+        cfg (Config): The run config (input, preprocessing.max_missing).
+
+    Returns:
+        dict[str, InputValue]: The keyword arguments of read_input.
+    """
+    inp = cfg.input
+    mode = inp.mode
+    visit = inp.visit if mode == "tables" else None
+    return dict(
+        mode=mode,
+        input_csv=inp.csv if mode == "single" else None,
+        types_file=inp.types_file,
+        data_dir=inp.dir if mode == "tables" else None,
+        patient_id_prefix=inp.patient_id_prefix,
+        patient_id_name=inp.patient_id_name,
+        visit_table=visit.table if visit else None,
+        visit_column=visit.column if visit else None,
+        visit_value=visit.value if visit else None,
+        visit_key_prefix=visit.key_prefix if visit else None,
+        visit_key_name=visit.key_name if visit else None,
+        no_visit_filter=mode == "tables" and visit is None,
+        max_missing=cfg.preprocessing.max_missing,
+    )
+
+
+def read_input(*, mode: str, input_csv: str | None, types_file: str | None, data_dir: str | None,
+               patient_id_prefix: str, patient_id_name: str, visit_table: str | None, visit_column: str | None,
+               visit_value: str | int | float | None, visit_key_prefix: str | None, visit_key_name: str | None,
+               no_visit_filter: bool, max_missing: float) -> tuple[pd.DataFrame, pd.Series]:
+    """Read the input files into one table, one row per patient, sorted by patient id.
+
+    Reads the single CSV or every table of the folder, keeps the selected visit, joins the tables
+    on the patient id and drops near-empty columns. The values are the raw cells: nothing is
+    converted, clipped or encoded.
+
+    Args:
+        mode (str): "single" (one merged CSV) or "tables" (a folder of CSVs).
+        input_csv (str | None): The merged CSV (mode "single").
+        types_file (str | None): The types file (None: the types are row 2 of each CSV).
+        data_dir (str | None): The folder of tables (mode "tables").
+        patient_id_prefix (str): Name prefix of the patient-id column in the input files.
+        patient_id_name (str): Name given to the patient-id column.
+        visit_table (str | None): The visit table, in data_dir (None: no visit filter).
+        visit_column (str | None): The column of the visit table that selects the visit.
+        visit_value (str | int | float | None): The value of visit_column of the visit to keep.
+        visit_key_prefix (str | None): Name prefix of the visit-key column.
+        visit_key_name (str | None): Name given to the visit-key column while visits are compared.
+        no_visit_filter (bool): Mode "tables" without visit filter (one row per patient already).
+        max_missing (float): Drop the columns with a missing share above this.
+
+    Returns:
+        tuple[pd.DataFrame, pd.Series]: The merged table (patient id column + typed columns) and the
+            type of each of its columns (indexed by column name; the patient id has no type).
 
     Raises:
         ValueError: If the input files do not match the format (see the module docstring).
     """
-    inp, pre = cfg.input, cfg.preprocessing
-    mode = inp.mode
-    input_csv = inp.csv if mode == "single" else None
-    types_file = inp.types_file
-    data_dir = inp.dir if mode == "tables" else None
-    patient_id_prefix = inp.patient_id_prefix
-    patient_id_name = inp.patient_id_name
-    visit = inp.visit if mode == "tables" else None
-    visit_table = visit.table if visit else None
-    visit_column = visit.column if visit else None
-    visit_value = visit.value if visit else None
-    visit_key_prefix = visit.key_prefix if visit else None
-    visit_key_name = visit.key_name if visit else None
-    no_visit_filter = mode == "tables" and visit is None
-    max_missing = pre.max_missing
-    max_dominance = pre.max_dominance
-    clip_lower, clip_upper = pre.clip_percentiles
-    qt_n_quantiles = pre.quantile_transformer.n_quantiles
-    qt_seed = pre.quantile_transformer.seed
-    output_csv = experiment.dataset_csv
-    output_meta = experiment.metadata_json
-    output_qt = experiment.quantile_transformers
-
     use_visit_filter = mode == "tables" and not no_visit_filter
     keys = _Keys(
         patient_id_prefix=patient_id_prefix,
@@ -556,6 +586,87 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
         metadata = metadata[~metadata.index.duplicated(keep="first")]
         metadata = metadata.reindex(df_merged.columns)
 
+    return df_merged, metadata
+
+
+def continuous_to_numeric(df: pd.DataFrame, cols: list[str]) -> None:
+    """Convert the continuous columns to numbers, in place.
+
+    A leading "<" is removed ("<5" becomes 5). Any other text that is not a number, including
+    ">300", becomes missing.
+
+    Args:
+        df (pd.DataFrame): The merged table (see read_input).
+        cols (list[str]): The continuous columns to convert.
+    """
+    for col in cols:
+        df[col] = pd.to_numeric(
+            df[col].astype(str).str.replace("<", "", regex=False),
+            errors="coerce",
+        )
+
+
+def load_raw_continuous(cfg: Config) -> pd.DataFrame:
+    """The real continuous values in original units, before any clipping (used by evaluate_tails).
+
+    The same patients, in the same order, as the processed dataset. Nothing is written to disk.
+
+    Args:
+        cfg (Config): The run config (input, preprocessing.max_missing).
+
+    Returns:
+        pd.DataFrame: One column per continuous variable (type "continue"; time-of-day columns are
+            not included), indexed by patient id.
+
+    Raises:
+        ValueError: If the input files do not match the format (see the module docstring).
+    """
+    df_merged, metadata = read_input(**input_settings(cfg))
+    continuous_cols = metadata[metadata == "continue"].index.tolist()
+    continuous_to_numeric(df_merged, continuous_cols)
+    return df_merged.set_index(cfg.input.patient_id_name)[continuous_cols]
+
+
+def build_dataset(cfg: Config, experiment: Experiment) -> None:
+    """Build the processed dataset from the raw tables (encoded CSV, JSON legend, quantile transformers).
+
+    Args:
+        cfg (Config): The run config (input, preprocessing).
+        experiment (Experiment): The experiment folder (writes processed/dataset.csv, metadata.json and
+            quantile_transformers.pkl).
+
+    Raises:
+        ValueError: If the input files do not match the format (see the module docstring).
+    """
+    inp, pre = cfg.input, cfg.preprocessing
+    mode = inp.mode
+    input_csv = inp.csv if mode == "single" else None
+    types_file = inp.types_file
+    data_dir = inp.dir if mode == "tables" else None
+    patient_id_prefix = inp.patient_id_prefix
+    patient_id_name = inp.patient_id_name
+    visit = inp.visit if mode == "tables" else None
+    visit_table = visit.table if visit else None
+    visit_column = visit.column if visit else None
+    visit_value = visit.value if visit else None
+    visit_key_prefix = visit.key_prefix if visit else None
+    visit_key_name = visit.key_name if visit else None
+    no_visit_filter = mode == "tables" and visit is None
+    max_missing = pre.max_missing
+    max_dominance = pre.max_dominance
+    clip_lower, clip_upper = pre.clip_percentiles
+    qt_n_quantiles = pre.quantile_transformer.n_quantiles
+    qt_seed = pre.quantile_transformer.seed
+    output_csv = experiment.dataset_csv
+    output_meta = experiment.metadata_json
+    output_qt = experiment.quantile_transformers
+
+    df_merged, metadata = read_input(
+        mode=mode, input_csv=input_csv, types_file=types_file, data_dir=data_dir,
+        patient_id_prefix=patient_id_prefix, patient_id_name=patient_id_name, visit_table=visit_table,
+        visit_column=visit_column, visit_value=visit_value, visit_key_prefix=visit_key_prefix,
+        visit_key_name=visit_key_name, no_visit_filter=no_visit_filter, max_missing=max_missing,
+    )
 
     continuous_cols = metadata[metadata == "continue"].index.tolist()
     cat_cols        = metadata[metadata == "cat"].index.tolist()
@@ -568,12 +679,7 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
     # ------------------------------------------------------------------
     # Continuous: clip + QuantileTransformer
     # ------------------------------------------------------------------
-    for col in continuous_cols:
-        df_merged[col] = pd.to_numeric(
-            df_merged[col].astype(str).str.replace("<", "", regex=False),
-            errors="coerce",
-        )
-
+    continuous_to_numeric(df_merged, continuous_cols)
 
     X_num_raw = df_merged[continuous_cols].to_numpy(dtype=np.float32)
     for i in range(X_num_raw.shape[1]):

@@ -36,6 +36,7 @@ from pathlib import Path
 
 import numpy as np
 import pandas as pd
+import yaml
 
 from deepsynth.config import Config
 from deepsynth.evaluation.fidelity import load_synthetic, load_typed_real
@@ -277,7 +278,8 @@ def score_variable(real: np.ndarray, synth: np.ndarray, settings: Config, rng_ke
             interval does not depend on the order in which the variables are scored.
 
     Returns:
-        dict: real_n, synthetic_n, tail_mass (side -> level -> Ratio), thin_tailed (the ratio at the
+        dict: real_n, real_iqr_over_std (the real middle-50% range in standard deviations, None if std
+            is 0), synthetic_n, tail_mass (side -> level -> Ratio), thin_tailed (the ratio at the
             smallest level is below its interval on either side), quantile_error (level -> error) and
             tail_wasserstein (side -> distance).
 
@@ -285,6 +287,8 @@ def score_variable(real: np.ndarray, synth: np.ndarray, settings: Config, rng_ke
         ValueError: If an array is empty or not finite.
     """
     rng = np.random.default_rng([settings.seed, *rng_key, len(synth)])
+    std = float(np.std(real))
+    iqr = float(np.subtract(*np.quantile(real, [0.75, 0.25])))
     tail_mass = {side: {f"{level:g}": _ratio_entry(
         tail_mass_ratio(real, synth, level, side),
         bootstrap_ratio_interval(real, len(synth), level, side, settings.bootstrap, rng))
@@ -294,6 +298,7 @@ def score_variable(real: np.ndarray, synth: np.ndarray, settings: Config, rng_ke
                and tail_mass[side][smallest]["ratio"] < tail_mass[side][smallest]["ci"][0] for side in SIDES)
     return {
         "real_n": int(len(real)),
+        "real_iqr_over_std": None if std == 0 else iqr / std,   # about 1.35 for a normal variable
         "synthetic_n": int(len(synth)),
         "tail_mass": tail_mass,
         "thin_tailed": thin,
@@ -320,8 +325,24 @@ def _mean(values: list[float | None]) -> float | None:
     return float(np.mean(defined)) if defined else None
 
 
+def _median(values: list[float | None]) -> float | None:
+    """The median of the defined values.
+
+    Args:
+        values (list[float | None]): The values (None: undefined, left out).
+
+    Returns:
+        float | None: The median, None if no value is defined.
+    """
+    defined = [v for v in values if v is not None]
+    return float(np.median(defined)) if defined else None
+
+
 def summarize_stage(variables: dict[str, dict], settings: Config) -> dict:
     """The summary scores of one stage, over its variables.
+
+    The distances are summarized by their median: a variable with almost no spread in the middle 50 %
+    of its real values can have a quantile error of 100 real IQRs, which would dominate a mean.
 
     Args:
         variables (dict[str, dict]): Variable -> its metrics (see score_variable).
@@ -329,7 +350,7 @@ def summarize_stage(variables: dict[str, dict], settings: Config) -> dict:
 
     Returns:
         dict: mean_ratio, share_inside and undefined (side -> level), thin_tailed (count),
-            mean_abs_quantile_error (level -> mean |error|) and mean_tail_wasserstein (side -> mean).
+            median_abs_quantile_error (level -> median |error|) and median_tail_wasserstein (side -> median).
     """
     scores = list(variables.values())
 
@@ -343,10 +364,10 @@ def summarize_stage(variables: dict[str, dict], settings: Config) -> dict:
                                                          for r in rs])),
         "undefined": per_side_level(lambda rs: sum(r["ratio"] is None for r in rs)),
         "thin_tailed": sum(v["thin_tailed"] for v in scores),
-        "mean_abs_quantile_error": {f"{q:g}": _mean([None if v["quantile_error"][f"{q:g}"] is None
-                                                     else abs(v["quantile_error"][f"{q:g}"]) for v in scores])
-                                    for q in settings.quantiles},
-        "mean_tail_wasserstein": {side: _mean([v["tail_wasserstein"][side] for v in scores]) for side in SIDES},
+        "median_abs_quantile_error": {f"{q:g}": _median([None if v["quantile_error"][f"{q:g}"] is None
+                                                         else abs(v["quantile_error"][f"{q:g}"]) for v in scores])
+                                      for q in settings.quantiles},
+        "median_tail_wasserstein": {side: _median([v["tail_wasserstein"][side] for v in scores]) for side in SIDES},
     }
 
 
@@ -510,7 +531,9 @@ def tail_scores(raw: pd.DataFrame, stages: list[tuple[str, str, pd.DataFrame]], 
         "real_rows": int(len(raw)),
         "settings": {"levels": list(settings.levels), "quantiles": list(settings.quantiles),
                      "tail_wasserstein_cut": settings.tail_wasserstein_cut, "bootstrap": settings.bootstrap,
-                     "worst_n": settings.worst_n, "seed": settings.seed},
+                     "worst_n": settings.worst_n, "seed": settings.seed, "lost_ratio": settings.lost_ratio,
+                     "stage_drop": settings.stage_drop, "heavy_ratio": settings.heavy_ratio,
+                     "large_shift": settings.large_shift},
         "stages": out_stages,
         "worst": {"stage": final_label, "variables": worst, "grid": [float(q) for q in QQ_GRID],
                   "qq": {c: qq_points(real[c], _values(final_table[c], f"{final_name}, column '{c}'")) for c in worst}},
@@ -519,9 +542,8 @@ def tail_scores(raw: pd.DataFrame, stages: list[tuple[str, str, pd.DataFrame]], 
 
 
 # ---------------------------------------------------------------------------
-# Terminal tables
+# Tables and sentences (terminal and report)
 # ---------------------------------------------------------------------------
-
 
 def _fmt(x: float | None, fmt: str = ".2f") -> str:
     """A number as text, "n/a" when undefined.
@@ -534,6 +556,31 @@ def _fmt(x: float | None, fmt: str = ".2f") -> str:
         str: The text.
     """
     return "n/a" if x is None else format(x, fmt)
+
+
+def _pct(level: float | str) -> str:
+    """A tail level as a percentage, e.g. 0.01 -> "1%", 0.025 -> "2.5%".
+
+    Args:
+        level (float | str): The level (a number, or its key, e.g. "0.01").
+
+    Returns:
+        str: The percentage.
+    """
+    return f"{float(level) * 100:g}%"
+
+
+def ratio_column(side: str, level: float | str) -> str:
+    """The name of a tail mass ratio column, e.g. "Top 1%: synthetic ÷ real".
+
+    Args:
+        side (str): "upper" or "lower".
+        level (float | str): The tail level.
+
+    Returns:
+        str: The column name.
+    """
+    return f"{'Top' if side == 'upper' else 'Bottom'} {_pct(level)}: synthetic ÷ real"
 
 
 def outer_inner_quantiles(quantiles: list[float]) -> tuple[list[str], list[str]]:
@@ -552,6 +599,47 @@ def outer_inner_quantiles(quantiles: list[float]) -> tuple[list[str], list[str]]
     return [f"{q:g}" for q in outer], [f"{q:g}" for q in inner]
 
 
+def _pair_name(keys: list[str]) -> str:
+    """A pair of quantile keys as text, e.g. ["0.01", "0.99"] -> "p1/p99".
+
+    Args:
+        keys (list[str]): The quantile keys.
+
+    Returns:
+        str: The text.
+    """
+    return "/".join(f"p{float(q) * 100:g}" for q in keys)
+
+
+def stage_columns(scores: dict) -> dict[str, str]:
+    """The columns of the per-stage table, each with one line saying how to read it.
+
+    Args:
+        scores (dict): The tail scores (see tail_scores).
+
+    Returns:
+        dict[str, str]: Column name -> how to read it, in the order of the table.
+    """
+    settings = scores["settings"]
+    smallest = min(settings["levels"])
+    n_vars = len(scores["stages"][0]["variables"])
+    outer, inner = outer_inner_quantiles(settings["quantiles"])
+    columns = {"Rows": "patients in the table"}
+    for level in settings["levels"]:
+        for side in SIDES:
+            columns[ratio_column(side, level)] = "1 = as real · 0 = none · below 1 = too few extremes (mean over variables)"
+    columns[f"Within chance, {_pct(smallest)} (% of variables)"] = (
+        f"variables whose {_pct(smallest)} ratio is what real data of this size gives · higher is better")
+    columns[f"Variables with cut tails (of {n_vars})"] = (
+        f"{_pct(smallest)} ratio clearly below what chance gives, top or bottom · lower is better")
+    for pair in (outer, inner):
+        columns[f"Shift of {_pair_name(pair)}"] = (
+            "distance of these quantiles from the real ones, in real middle-50% ranges · 0 = same (median)")
+    columns[f"Distance of outer {_pct(settings['tail_wasserstein_cut'])}"] = (
+        "how far the whole outer tail is from the real one, in real standard deviations · 0 = same (median)")
+    return columns
+
+
 def stage_table(scores: dict) -> pd.DataFrame:
     """The summary of every stage, one row per stage (shown in the terminal and in the report).
 
@@ -559,29 +647,23 @@ def stage_table(scores: dict) -> pd.DataFrame:
         scores (dict): The tail scores (see tail_scores).
 
     Returns:
-        pd.DataFrame: Indexed by stage; columns: rows, the mean ratio per side and level, the share of
-            variables inside their interval and the number of thin-tailed variables, the mean |quantile
-            error| of the outer and inner pairs, the mean tail Wasserstein.
+        pd.DataFrame: Indexed by stage, the columns of stage_columns.
     """
-    levels = [f"{level:g}" for level in scores["settings"]["levels"]]
-    smallest = f"{min(scores['settings']['levels']):g}"
-    outer, inner = outer_inner_quantiles(scores["settings"]["quantiles"])
+    settings = scores["settings"]
+    smallest = f"{min(settings['levels']):g}"
+    outer, inner = outer_inner_quantiles(settings["quantiles"])
+    names = list(stage_columns(scores))
     rows = []
     for stage in scores["stages"]:
         s = stage["summary"]
-        row = {"rows": stage["rows"]}
-        for level in levels:
-            for side in SIDES:
-                row[f"{side} {float(level):.0%}"] = s["mean_ratio"][side][level]
-        row[f"inside CI {float(smallest):.0%}"] = _mean([s["share_inside"][side][smallest] for side in SIDES])
-        row["thin-tailed"] = s["thin_tailed"]
-        row["|qerr| " + "/".join(f"p{float(q) * 100:g}" for q in outer)] = _mean(
-            [s["mean_abs_quantile_error"][q] for q in outer])
-        row["|qerr| " + "/".join(f"p{float(q) * 100:g}" for q in inner)] = _mean(
-            [s["mean_abs_quantile_error"][q] for q in inner])
-        row["tail W"] = _mean(list(s["mean_tail_wasserstein"].values()))
-        rows.append(row)
-    return pd.DataFrame(rows, index=[s["stage"] for s in scores["stages"]])
+        values = [stage["rows"]]
+        values += [s["mean_ratio"][side][f"{level:g}"] for level in settings["levels"] for side in SIDES]
+        inside = _mean([s["share_inside"][side][smallest] for side in SIDES])
+        values += [None if inside is None else 100 * inside, s["thin_tailed"]]
+        values += [_mean([s["median_abs_quantile_error"][q] for q in pair]) for pair in (outer, inner)]
+        values.append(_mean(list(s["median_tail_wasserstein"].values())))
+        rows.append(dict(zip(names, values)))
+    return pd.DataFrame(rows, index=[s["stage"] for s in scores["stages"]], columns=names)
 
 
 def worst_table(scores: dict) -> pd.DataFrame:
@@ -591,11 +673,13 @@ def worst_table(scores: dict) -> pd.DataFrame:
         scores (dict): The tail scores (see tail_scores).
 
     Returns:
-        pd.DataFrame: Indexed by variable; the ratios at the smallest level with their intervals, the
-            quantile errors of the outer pair, the tail Wasserstein of each side.
+        pd.DataFrame: Indexed by variable; the ratios at the smallest level with their chance range, the
+            shifts of the outer quantiles, the distance of each outer tail.
     """
-    smallest = f"{min(scores['settings']['levels']):g}"
-    outer, _ = outer_inner_quantiles(scores["settings"]["quantiles"])
+    settings = scores["settings"]
+    smallest = f"{min(settings['levels']):g}"
+    outer, _ = outer_inner_quantiles(settings["quantiles"])
+    cut = _pct(settings["tail_wasserstein_cut"])
     final = scores["stages"][-1]["variables"]
     rows = []
     for name in scores["worst"]["variables"]:
@@ -604,18 +688,97 @@ def worst_table(scores: dict) -> pd.DataFrame:
         for side in SIDES:
             entry = v["tail_mass"][side][smallest]
             ci = entry["ci"]
-            row[f"{side} {float(smallest):.0%}"] = _fmt(entry["ratio"])
-            row[f"{side} CI"] = "n/a" if ci is None else f"[{ci[0]:.2f}, {ci[1]:.2f}]"
+            label = "Top" if side == "upper" else "Bottom"
+            row[ratio_column(side, smallest)] = _fmt(entry["ratio"])
+            row[f"{label} {_pct(smallest)}: chance range"] = "n/a" if ci is None else f"{ci[0]:.2f} to {ci[1]:.2f}"
         for q in outer:
-            row[f"qerr p{float(q) * 100:g}"] = _fmt(v["quantile_error"][q])
+            row[f"Shift of p{float(q) * 100:g}"] = _fmt(v["quantile_error"][q])
         for side in SIDES:
-            row[f"tail W {side}"] = _fmt(v["tail_wasserstein"][side])
+            row[f"Distance of {'top' if side == 'upper' else 'bottom'} {cut}"] = _fmt(v["tail_wasserstein"][side])
         rows.append(row)
     return pd.DataFrame(rows, index=scores["worst"]["variables"])
 
 
+def _both_sides(summary: dict, level: str) -> float | None:
+    """The mean tail mass ratio of a stage at one level, top and bottom together.
+
+    Args:
+        summary (dict): The summary of the stage (see summarize_stage).
+        level (str): The level key, e.g. "0.05".
+
+    Returns:
+        float | None: The mean of the two sides, None if both are undefined.
+    """
+    return _mean([summary["mean_ratio"][side][level] for side in SIDES])
+
+
+def findings(scores: dict) -> list[str]:
+    """What the numbers say, in a few sentences (shown above the tables).
+
+    Args:
+        scores (dict): The tail scores (see tail_scores); its clip_percentiles, if given, are quoted.
+
+    Returns:
+        list[str]: The sentences.
+    """
+    settings = scores["settings"]
+    smallest, largest = f"{min(settings['levels']):g}", f"{max(settings['levels']):g}"
+    stages = scores["stages"]
+    first, final = stages[0], stages[-1]
+    n_vars = len(final["variables"])
+    clip_percentiles = scores.get("clip_percentiles")
+    clip = f" (clip at p{clip_percentiles[0]:g} / p{clip_percentiles[1]:g})" if clip_percentiles else ""
+    out = []
+
+    at_start = _both_sides(first["summary"], smallest)
+    if at_start is not None and at_start < settings["lost_ratio"]:
+        out.append(f"The top and bottom {_pct(smallest)} are already lost at preprocessing{clip}: synthetic ÷ real = "
+                   f"{at_start:.2f} in the first row. No later stage can bring them back.")
+
+    ratios = [_both_sides(s["summary"], largest) for s in stages]
+    drops = [(prev - cur, i) for i, (prev, cur) in enumerate(zip(ratios, ratios[1:]), start=1)
+             if prev is not None and cur is not None]
+    if drops:
+        drop, i = max(drops)
+        if drop >= settings["stage_drop"]:
+            out.append(f"The outer {_pct(largest)} is lost mostly at the stage '{stages[i]['stage']}': synthetic ÷ real "
+                       f"goes from {ratios[i - 1]:.2f} ('{stages[i - 1]['stage']}') to {ratios[i]:.2f}, about "
+                       f"{100 * drop / ratios[i - 1]:.0f}% of the outer-{_pct(largest)} patients lost there.")
+        else:
+            out.append(f"No stage loses much of the outer {_pct(largest)} (largest drop of synthetic ÷ real: {drop:.2f}).")
+    if ratios[-1] is not None and ratios[-1] > settings["heavy_ratio"]:
+        out.append(f"The final data has too many extreme patients in the outer {_pct(largest)} "
+                   f"(synthetic ÷ real = {ratios[-1]:.2f}).")
+
+    out.append(f"{final['summary']['thin_tailed']} of {n_vars} variables have cut tails in the final data "
+               f"(their {_pct(smallest)} ratio is clearly below what chance gives).")
+
+    undefined = max(final["summary"]["undefined"][side][smallest] for side in SIDES)
+    if undefined:
+        out.append(f"For up to {undefined} variables the {_pct(smallest)} ratio is undefined: their top or bottom "
+                   "is all one value (e.g. a scale maximum or 0). They are left out of the averages.")
+
+    large = []   # (|error|, variable, quantile): the largest shift of each variable above the threshold
+    for name, v in final["variables"].items():
+        errors = [(abs(e), q) for q, e in v["quantile_error"].items() if e is not None]
+        if errors and max(errors)[0] > settings["large_shift"]:
+            large.append((*max(errors), name))
+    if large:
+        shown = []
+        for _, q, name in sorted(large, reverse=True)[:5]:
+            v = final["variables"][name]
+            spread = v.get("real_iqr_over_std")
+            shown.append(f"{name} ({v['quantile_error'][q]:+.1f} at p{float(q) * 100:g}; real middle-50% range = "
+                         f"{_fmt(spread)} standard deviations)")
+        out.append(f"Very large shifts (over {settings['large_shift']:g} middle-50% ranges) in the final data: "
+                   f"{', '.join(shown)}. For a normal variable the middle-50% range is about 1.35 standard deviations. "
+                   "The shift columns use the median over the variables, so they are not driven by these variables.")
+    return out
+
+
 def describe(scores: dict) -> str:
-    """The tables printed by the step: per stage, the worst variables, the ordinal extremes.
+    """The text printed by the step: the sentences, the per-stage table with its legend, the worst
+    variables, the ordinal extremes.
 
     Args:
         scores (dict): The tail scores (see tail_scores).
@@ -623,20 +786,43 @@ def describe(scores: dict) -> str:
     Returns:
         str: The text to print.
     """
+    columns = stage_columns(scores)
     stages = stage_table(scores)
-    lines = [f"=== Extreme values (tails), against the unclipped real data ({scores['real_rows']:,} patients) ===",
-             "tail mass ratios: 1 = as real, < 1 = thin tails; |qerr| in real IQRs; tail W in real SDs",
-             stages.to_string(float_format=lambda x: f"{x:.2f}", na_rep="n/a"), ""]
+    # the counts and the share within chance (in %) without decimals, the other numbers with two
+    whole = [name for i, name in enumerate(columns) if i == 0 or name.startswith(("Within chance", "Variables with"))]
+    shown = pd.DataFrame({c: [_fmt(None if pd.isna(x) else x, ",.0f" if c in whole else ".2f") for x in stages[c]]
+                          for c in stages.columns}, index=stages.index)
+    lines = [f"=== Extreme values (tails), against the real data before the clip ({scores['real_rows']:,} patients) ==="]
+    lines += [f"- {sentence}" for sentence in findings(scores)] + [""]
+    lines += [shown.T.to_string(), "", "How to read the rows above:"]
+    lines += [f"  {name}: {hint}" for name, hint in columns.items()] + [""]
     worst = worst_table(scores)
     lines += [f"=== {len(worst)} worst variables ({scores['worst']['stage']}) ===",
               worst.to_string() if len(worst) else "(no variable with a defined ratio)", ""]
     o = scores["ordinal"]
     lines.append(f"=== Ordinal extremes ({scores['worst']['stage']}, {o['columns']} ordinal columns) ===")
     if o["columns"]:
-        lines.append(f"mean ratio of the lowest level {_fmt(o['mean_ratio']['lowest'])}, "
-                     f"of the highest level {_fmt(o['mean_ratio']['highest'])}; outside the interval: "
-                     f"{o['outside']['lowest']} (lowest), {o['outside']['highest']} (highest)")
+        lines.append(f"lowest level: synthetic ÷ real = {_fmt(o['mean_ratio']['lowest'])} (mean), "
+                     f"{o['outside']['lowest']} columns outside the chance range; highest level: "
+                     f"{_fmt(o['mean_ratio']['highest'])}, {o['outside']['highest']} outside")
     return "\n".join(lines)
+
+
+def experiment_clip(experiment: Experiment) -> list[float] | None:
+    """The preprocessing clip the experiment ran with, from its saved config.yaml.
+
+    Args:
+        experiment (Experiment): The experiment folder.
+
+    Returns:
+        list[float] | None: [lower, upper] percentiles, None if the saved config does not give them.
+    """
+    path = experiment.root / "config.yaml"
+    if not path.is_file():
+        return None
+    saved = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    clip = (saved.get("preprocessing") or {}).get("clip_percentiles")
+    return [float(x) for x in clip] if isinstance(clip, list) and len(clip) == 2 else None
 
 
 # ---------------------------------------------------------------------------
@@ -733,6 +919,7 @@ def evaluate_tails(cfg: Config, experiment: Experiment) -> None:
     real, _, ordinal_cols, _ = load_typed_real(experiment.dataset_csv)
     synthetic = load_synthetic(experiment.synthetic_csv, ordinal_cols, categorical_cols=ordinal_cols)
     scores = tail_scores(raw, stages, real[ordinal_cols], synthetic[ordinal_cols], settings)
+    scores["clip_percentiles"] = experiment_clip(experiment)   # quoted by the sentences of the report
 
     print("\n" + describe(scores))
     with open(experiment.tail_scores, "w", encoding="utf-8") as f:

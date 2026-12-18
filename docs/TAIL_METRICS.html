@@ -201,14 +201,20 @@ Their bootstrap intervals differ when the number of rows differs.</p>
 
 <h2 id="summary">10. Summary scores in the JSON (per stage)</h2>
 <table>
-  <tr><th>Score</th><th>Best</th><th>What it summarises</th></tr>
-  <tr><td>mean upper / lower tail mass ratio, at 1 % and 5 %</td><td class="n">1</td><td>average tail mass, over the variables with a defined ratio</td></tr>
-  <tr><td>share of variables inside their bootstrap interval, per side and level</td><td class="n">≈ 0.95</td><td>how many variables are indistinguishable from real (95 % intervals: about 5 % fall outside by chance)</td></tr>
-  <tr><td>number of thin-tailed variables</td><td class="n">≈ 0</td><td>variables whose upper or lower 1 % ratio is below the interval</td></tr>
-  <tr><td>mean |quantile error| at p1/p99 and at p5/p95</td><td class="n">0</td><td>how far the extremes go, in real IQRs</td></tr>
-  <tr><td>mean tail Wasserstein</td><td class="n">0</td><td>distance of the outer 5 %, in real stds</td></tr>
-  <tr><td>number of undefined ratios</td><td>—</td><td>variables where the top/bottom is all ties (not a quality score)</td></tr>
+  <tr><th>Column in the report and the terminal</th><th>Score</th><th>Best</th><th>What it summarises</th></tr>
+  <tr><td>Top 1% / Bottom 1% / Top 5% / Bottom 5%: synthetic ÷ real</td><td>mean tail mass ratio</td><td class="n">1</td><td>average tail mass, over the variables with a defined ratio</td></tr>
+  <tr><td>Within chance, 1% (% of variables)</td><td>share of variables inside their bootstrap interval</td><td class="n">≈ 95</td><td>how many variables are indistinguishable from real (95 % intervals: about 5 % fall outside by chance). A ratio of 0 can be "within chance" for a variable whose real top 1 % holds only a handful of patients (ties).</td></tr>
+  <tr><td>Variables with cut tails (of N)</td><td>number of thin-tailed variables</td><td class="n">≈ 0</td><td>variables whose top or bottom 1 % ratio is below the interval</td></tr>
+  <tr><td>Shift of p1/p99, Shift of p5/p95</td><td><strong>median</strong> |quantile error|</td><td class="n">0</td><td>how far the extremes go, in real IQRs ("middle-50% ranges"). The median, not the mean: a variable with almost no real spread in its middle 50 % can have an error of 100 IQRs and would dominate a mean; such variables are named in the sentences above the table.</td></tr>
+  <tr><td>Distance of outer 5%</td><td><strong>median</strong> tail Wasserstein</td><td class="n">0</td><td>distance of the outer 5 %, in real stds</td></tr>
+  <tr><td>(sentences only)</td><td>number of undefined ratios</td><td>—</td><td>variables where the top/bottom is all ties (not a quality score)</td></tr>
 </table>
+<p>Above the table, a few sentences say what the numbers mean: whether the 1 % tails are already lost at
+preprocessing (and with which clip), at which stage the outer 5 % is lost, how many variables have cut tails, and
+which variables have very large shifts (each with its real middle-50% range in standard deviations, about 1.35 for a
+normal variable, so you can judge whether a tiny spread explains the shift). The sentences are generated from the
+scores; their thresholds are settings of the config (<code>tails.lost_ratio</code>, <code>stage_drop</code>,
+<code>heavy_ratio</code>, <code>large_shift</code>) and change no score.</p>
 
 <h2 id="cheat">11. Cheat sheet</h2>
 <table>

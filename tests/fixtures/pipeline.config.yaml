@@ -254,3 +254,8 @@ tails:                        # extreme values of the continuous variables (step
   bootstrap: 200              # bootstrap samples of the real data: the noise floor of the ratios
   worst_n: 15                 # worst variables shown in the tables and the QQ plots
   seed: 0                     # random seed of the bootstrap
+  # thresholds of the sentences written above the tables (they change no score)
+  lost_ratio: 0.5             # smallest-level ratio below this at the first stage: "already lost at preprocessing"
+  stage_drop: 0.1             # largest-level ratio falling by at least this between two stages: "lost mostly at stage X"
+  heavy_ratio: 1.2            # largest-level ratio above this in the final data: "too many extreme patients"
+  large_shift: 5.0            # quantile shift above this many real middle-50% ranges: the variable is named

@@ -11,9 +11,10 @@ import pytest
 import yaml
 
 from deepsynth.config import Config, load_config
-from deepsynth.evaluation.tails import (bootstrap_ratio_interval, describe, evaluate_tails, ordinal_extremes,
+from deepsynth.evaluation.tails import (bootstrap_ratio_interval, describe, evaluate_tails, findings, ordinal_extremes,
                                         outer_inner_quantiles, quantile_errors, real_tail_share, score_variable,
-                                        tail_mass_ratio, tail_scores, tail_wasserstein, worst_variables)
+                                        stage_columns, stage_table, summarize_stage, tail_mass_ratio, tail_scores,
+                                        tail_wasserstein, worst_variables)
 from deepsynth.experiment import Experiment
 from deepsynth.preprocessing.build_dataset import build_dataset
 from deepsynth.report.generate import write_tail_page
@@ -21,7 +22,8 @@ from test_pipeline_smoke import N_PATIENTS, _single_input, _tiny_config
 
 FIXTURE = Path(__file__).parent / "fixtures" / "pipeline.config.yaml"
 SETTINGS = SimpleNamespace(levels=[0.01, 0.05], quantiles=[0.01, 0.025, 0.05, 0.95, 0.975, 0.99],
-                           tail_wasserstein_cut=0.05, bootstrap=200, worst_n=15, seed=0)
+                           tail_wasserstein_cut=0.05, bootstrap=200, worst_n=15, seed=0,
+                           lost_ratio=0.5, stage_drop=0.1, heavy_ratio=1.2, large_shift=5.0)
 
 
 def _normal(n: int, seed: int = 0) -> np.ndarray:
@@ -313,6 +315,77 @@ def test_the_page_shows_the_scores_and_escapes_names(tmp_path: Path) -> None:
     assert "a&lt;b&gt;" in page and "<b>" not in page.split('<section id="tails">')[1] and "T &amp; T" in page
 
 
+def test_the_summary_uses_the_median_of_the_distances() -> None:
+    """One variable with a huge quantile error (almost no real spread) does not drive the stage summary."""
+    raw, stages, real_ord, synth_ord = _frames(2000)
+    variables = tail_scores(raw, stages, real_ord, synth_ord, SETTINGS)["stages"][1]["variables"]
+    variables["dose"]["quantile_error"]["0.99"] = -118.0
+    summary = summarize_stage(variables, SETTINGS)
+    others = [abs(v["quantile_error"]["0.99"]) for name, v in variables.items() if name != "dose"]
+    assert summary["median_abs_quantile_error"]["0.99"] == pytest.approx(float(np.median(others + [118.0])))
+    assert summary["median_abs_quantile_error"]["0.99"] < 1
+
+
+def test_every_column_of_the_stage_table_has_a_reading_hint() -> None:
+    """The per-stage table has exactly the columns of stage_columns, each with a non-empty hint."""
+    raw, stages, real_ord, synth_ord = _frames(500)
+    scores = tail_scores(raw, stages, real_ord, synth_ord, SETTINGS)
+    columns = stage_columns(scores)
+    assert list(stage_table(scores).columns) == list(columns)
+    assert all(hint for hint in columns.values())
+    assert "Top 1%: synthetic ÷ real" in columns and "Variables with cut tails (of 3)" in columns
+
+
+def test_the_sentences_name_the_clip_and_the_stage_that_loses_the_tails() -> None:
+    """Clipped data in the first row: the sentence names the clip; the drop of the outer 5% is placed at the
+    stage where it happens; a variable with a huge shift is named."""
+    raw, stages, real_ord, synth_ord = _frames()
+    shrunk = raw.apply(lambda c: (c - c.mean()) * 0.6 + c.mean())        # the last stage pulls everything inward
+    stages = [stages[0], ("With fusion", "joint_latents/reconstructed_joint.csv", raw.copy()),
+              ("Final synthetic data", "diffusion/synthetic_data_full.csv", shrunk)]
+    scores = tail_scores(raw, stages, real_ord, synth_ord, SETTINGS)
+    scores["clip_percentiles"] = [2.0, 98.0]
+    scores["stages"][-1]["variables"]["dose"]["quantile_error"]["0.95"] = -118.7
+    text = " ".join(findings(scores))
+    assert "already lost at preprocessing (clip at p2 / p98)" in text
+    assert "lost mostly at the stage 'Final synthetic data'" in text and "from 1.00 ('With fusion')" in text
+    assert "dose (-118.7 at p95; real middle-50% range = " in text
+    assert "almost no spread" not in text                               # a measured fact, no guessed cause
+    assert findings(scores)[0] in describe(scores)
+
+
+def test_the_sentences_follow_the_thresholds_of_the_config() -> None:
+    """The same scores give other sentences when the thresholds change: nothing about the data is fixed in the code."""
+    raw, stages, real_ord, synth_ord = _frames()
+    scores = tail_scores(raw, stages, real_ord, synth_ord, SETTINGS)
+    scores["stages"][-1]["variables"]["dose"]["quantile_error"]["0.95"] = -7.0
+    assert any("dose (-7.0 at p95" in x for x in findings(scores))
+    assert any("already lost at preprocessing" in x for x in findings(scores))
+    scores["settings"].update(large_shift=10.0, lost_ratio=0.0)
+    assert not any("Very large shifts" in x or "already lost" in x for x in findings(scores))
+    scores["settings"]["heavy_ratio"] = 0.5                       # final 5% ratio 1.0 is now "too many"
+    assert any("too many extreme patients" in x for x in findings(scores))
+
+
+def test_a_variable_is_named_once_with_its_largest_shift() -> None:
+    """A variable over the threshold at several quantiles is named once, with its largest shift."""
+    raw, stages, real_ord, synth_ord = _frames()
+    scores = tail_scores(raw, stages, real_ord, synth_ord, SETTINGS)
+    errors = scores["stages"][-1]["variables"]["age"]["quantile_error"]
+    errors.update({"0.95": 6.0, "0.99": -9.0})
+    sentence = next(x for x in findings(scores) if "Very large shifts" in x)
+    assert sentence.count("age (") == 1 and "age (-9.0 at p99" in sentence
+
+
+def test_no_sentence_about_a_loss_when_every_stage_keeps_the_tails() -> None:
+    """Every stage a copy of the real data: no loss is reported, and no variable has cut tails."""
+    raw, _, real_ord, synth_ord = _frames()
+    stages = [("A", "a.csv", raw.copy()), ("B", "b.csv", raw.copy())]
+    text = " ".join(findings(tail_scores(raw, stages, real_ord, synth_ord, SETTINGS)))
+    assert "already lost" not in text and "lost mostly" not in text
+    assert "No stage loses much" in text and "0 of 3 variables have cut tails" in text
+
+
 # ---------------------------------------------------------------------------
 # The step, on a fake experiment
 # ---------------------------------------------------------------------------
@@ -423,6 +496,11 @@ def test_a_missing_stage_table_is_named_with_its_step(built: tuple[Config, Exper
     ("tails.bootstrap=0", "tails.bootstrap"),
     ("tails.worst_n=0", "tails.worst_n"),
     ("tails.seed=-1", "tails.seed"),
+    ("tails.lost_ratio=0", "tails.lost_ratio"),
+    ("tails.lost_ratio=1.5", "tails.lost_ratio"),
+    ("tails.stage_drop=0", "tails.stage_drop"),
+    ("tails.heavy_ratio=1", "tails.heavy_ratio"),
+    ("tails.large_shift=0", "tails.large_shift"),
 ])
 def test_invalid_tail_settings_are_refused(override: str, problem: str) -> None:
     """An invalid tails setting stops the config with a message naming it.

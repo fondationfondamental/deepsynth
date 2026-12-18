@@ -1092,8 +1092,9 @@ def _tail_ratio_figure(tail_scores: dict) -> str | None:
         ax.axvline(1, color=_MUTED, lw=1, ls="--")
         ax.set_yticks(y, [name for _, name in entries], fontsize=6)
         ax.set_ylim(-1, n)
-        ax.set_title(f"{side} {float(level):.0%} tail mass ratio", fontsize=8, color=_MUTED, loc="left")
-        ax.set_xlabel("ratio (1 = as real); black: 95 % interval of real data", fontsize=7, color=_MUTED)
+        ax.set_title(f"{'Top' if side == 'upper' else 'Bottom'} {float(level) * 100:g}%: synthetic ÷ real "
+                     "(red: cut tail)", fontsize=8, color=_MUTED, loc="left")
+        ax.set_xlabel("1 = as real; black line: range that chance alone gives", fontsize=7, color=_MUTED)
         _style_axes(ax)
         ax.grid(axis="x", color=_GRID, lw=0.6)
     fig.tight_layout()
@@ -1126,19 +1127,24 @@ def _tails_section_html(tail_scores: dict) -> str:
     Returns:
         str: The HTML of the section.
     """
-    from deepsynth.evaluation.tails import stage_table, worst_table   # the tables the step prints
+    from deepsynth.evaluation.tails import findings, stage_columns, stage_table, worst_table   # as the step prints them
 
+    columns = stage_columns(tail_scores)
     stages = stage_table(tail_scores)
-    head = "".join(f"<th>{html.escape(c)}</th>" for c in stages.columns)
+    wrap = "style='white-space:normal; vertical-align:bottom; min-width:7.5rem'"   # long names: wrap, not one line
+    head = "".join(f"<th {wrap}>{html.escape(name)}<div class='hint'>{html.escape(hint)}</div></th>"
+                   for name, hint in columns.items())
+    # Rows, the share within chance (in %) and the count of cut tails have no decimals (iterrows gives floats)
+    whole = {name for i, name in enumerate(columns) if i == 0 or name.startswith(("Within chance", "Variables with"))}
     stage_rows = "".join(
         f"<tr><td>{html.escape(label)}<div class='hint'>{html.escape(s['table'])}</div></td>"
-        # counts come back as floats from iterrows: shown without decimals
-        + "".join(_cell(row[c], ",.0f" if c in ("rows", "thin-tailed") else ".2f") for c in stages.columns)
+        + "".join(_cell(row[c], ",.0f" if c in whole else ".2f") for c in stages.columns)
         + "</tr>"
         for (label, row), s in zip(stages.iterrows(), tail_scores["stages"])
     )
+    sentences = "".join(f"<li>{html.escape(sentence)}</li>" for sentence in findings(tail_scores))
     worst = worst_table(tail_scores)
-    worst_head = "".join(f"<th>{html.escape(c)}</th>" for c in worst.columns)
+    worst_head = "".join(f"<th {wrap}>{html.escape(c)}</th>" for c in worst.columns)
     worst_rows = "".join(
         f"<tr><td>{html.escape(name)}</td>" + "".join(_cell(row[c], "") for c in worst.columns) + "</tr>"
         for name, row in worst.iterrows()
@@ -1155,27 +1161,31 @@ def _tails_section_html(tail_scores: dict) -> str:
                       if v[e]["inside"] is False), key=lambda t: (t[0], t[1], t[2]))
     outside_rows = "".join(
         f"<tr><td>{html.escape(name)}</td><td>{e}</td><td class='num'>{r:.2f}</td>"
-        f"<td class='num'>[{ci[0]:.2f}, {ci[1]:.2f}]</td></tr>" for r, name, e, ci in outside[:tail_scores["settings"]["worst_n"]]
+        f"<td class='num'>{ci[0]:.2f} to {ci[1]:.2f}</td></tr>" for r, name, e, ci in outside[:tail_scores["settings"]["worst_n"]]
     )
     ordinal_html = (
-        f"<p>{o['columns']} ordinal columns of the final table. Mean ratio of the lowest level "
-        f"{_number(o['mean_ratio']['lowest'], '.2f')}, of the highest level {_number(o['mean_ratio']['highest'], '.2f')}; "
-        f"outside the interval: {o['outside']['lowest']} (lowest), {o['outside']['highest']} (highest).</p>"
-        + (f"<table class='scores'><thead><tr><th>Column</th><th>Level</th><th>Ratio</th><th>95 % interval</th></tr></thead>"
+        f"<p>{o['columns']} ordinal columns (clinical scales) of the final table. How often the lowest and the highest "
+        f"level of each scale appear, synthetic ÷ real (1 = as real): lowest level "
+        f"{_number(o['mean_ratio']['lowest'], '.2f')}, highest level {_number(o['mean_ratio']['highest'], '.2f')} "
+        f"(mean over the columns). Outside the chance range: {o['outside']['lowest']} columns for the lowest level, "
+        f"{o['outside']['highest']} for the highest.</p>"
+        + (f"<table class='scores'><thead><tr><th>Column</th><th>Level</th><th>Synthetic ÷ real</th>"
+           f"<th>Chance range</th></tr></thead>"
            f"<tbody>{outside_rows}</tbody></table>" if outside_rows else "")
     ) if o["columns"] else "<p>No ordinal column.</p>"
 
     return f"""
   <section id="tails">
     <h2>Extreme values (tails)</h2>
-    <p class="note">Every stage against the real data <strong>before</strong> the preprocessing clip
-    ({tail_scores['real_rows']:,} patients), in original units. Tail mass ratio: the synthetic share beyond the real
-    p99 (upper 1 %) or below the real p1 (lower 1 %), divided by the real share: 1 = as real, &lt; 1 = thin tails.
-    "inside CI": share of the variables whose ratio is inside the 95 % interval of real data of the same size.
-    "thin-tailed": variables whose 1 % ratio is below that interval on either side. |qerr|: mean distance of the
-    extreme quantiles, in real interquartile ranges. tail W: Wasserstein distance of the outer 5 %, in real standard
-    deviations. How to read every number: docs/TAIL_METRICS.html.</p>
-    <table class="scores"><thead><tr><th>Stage</th>{head}</tr></thead><tbody>{stage_rows}</tbody></table>
+    <p class="note">Are the very high and very low values of the real patients still there at each stage of the
+    pipeline? Each row compares one table with the real data <strong>before</strong> the preprocessing clip
+    ({tail_scores['real_rows']:,} patients), in original units. "Top 1%: synthetic ÷ real" counts the patients above the
+    real 99th percentile, synthetic divided by real: 1 = as many as real, 0 = none. The line under each column name says
+    how to read it; every metric is explained in docs/TAIL_METRICS.html.</p>
+    <h3>What the numbers say</h3>
+    <ul>{sentences}</ul>
+    <table class="scores"><thead><tr><th {wrap}>Stage<div class='hint'>the table compared</div></th>{head}</tr></thead>
+    <tbody>{stage_rows}</tbody></table>
     <h3>The {len(worst)} worst variables ({html.escape(tail_scores['worst']['stage'])})</h3>
     <table class="scores"><thead><tr><th>Variable</th>{worst_head}</tr></thead><tbody>{worst_rows}</tbody></table>
     <h3>QQ plots of these variables (real quantiles p1 to p99 only)</h3>

@@ -565,6 +565,11 @@ def _validate(v: _Validator) -> None:
     v.integer("tails.bootstrap", minimum=1)
     v.integer("tails.worst_n", minimum=1)
     v.integer("tails.seed", minimum=0)
+    # thresholds of the sentences written above the tables
+    v.number("tails.lost_ratio", minimum=0, maximum=1, min_open=True)
+    v.number("tails.stage_drop", minimum=0, maximum=1, min_open=True)
+    v.number("tails.heavy_ratio", minimum=1, min_open=True)
+    v.number("tails.large_shift", minimum=0, min_open=True)
 
 
 def _leaves(node: dict, prefix: str = "") -> set[str]:

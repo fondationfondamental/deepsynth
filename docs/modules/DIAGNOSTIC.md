@@ -219,6 +219,24 @@ the encoder that goes with the decoder, not exactly the one that made those late
 
 ---
 
+## Latent size by PCA (`deepsynth/analysis/latent_pca.py`, run by hand)
+
+Not a pipeline step. It checks how many dimensions the latents really use (plan: `docs/LATENT_SIZE_PCA_PLAN.md`).
+
+- Run: `.venv/bin/python -m deepsynth.analysis.latent_pca --config <config> --experiment experiments/<folder>`.
+- Inputs: the joint latents, the categorical and continuous blocks, the continuous μ and log-variance
+  (re-encoded), and the generated latents. A missing file stops the run and names the step that writes it.
+- What it reports for each set:
+  - the explained-variance curve;
+  - the components needed for 80/90/95/99 % of the variance;
+  - the effective dimension, compared with Gaussian noise of the same shape.
+- It also reports:
+  - the noise share of the continuous draws (how much of each dimension is σ·ε);
+  - a Mahalanobis check of whether the generated latents reach the outer shell of the real ones. It is fitted on half
+    the real patients and scored on the other half.
+- Output: `diagnostics/latent_pca.json` and `diagnostics/latent_pca.png`. It writes aggregate numbers only, never a
+  patient row.
+
 ## Tests
 
 - `tests/test_evaluation_steps.py`:

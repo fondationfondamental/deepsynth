@@ -81,6 +81,10 @@ class Experiment:
         self.latent_scores = p("diffusion", "latent_scores.json")
         self.tail_scores = p("diffusion", "tail_scores.json")
         self.tail_report_html = p("diffusion", "tail_report.html")   # the tail section of the report, alone
+        # diagnostics run by hand, outside the pipeline (deepsynth/analysis/)
+        self.diagnostics_dir = p("diagnostics")
+        self.latent_pca_json = p("diagnostics", "latent_pca.json")
+        self.latent_pca_png = p("diagnostics", "latent_pca.png")
 
     @classmethod
     def new(cls, name: str) -> "Experiment":

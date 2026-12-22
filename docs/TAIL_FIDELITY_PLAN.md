@@ -1,6 +1,7 @@
 # Plan: measure and fix the loss of extreme values (distribution tails)
 
-Status: plan, not started. Written 2026-12-17 for a coding agent working in this repository.
+Status (checked in the code 2026-12-22): PR 1 (tail metrics, step `evaluate_tails`, `tails:` config section) done;
+PR 2 (switches T3–T6) not done; the rules file of Plan 2 not done. Written 2026-12-17 for a coding agent.
 Two testing plans, in order: **Plan 1 (§1–§6)** on the current data; **Plan 2 (§7)** the same tests on the
 QA-cleaned data, started only after Plan 1 is finished and decided.
 Owner: Engin. Context: `CONTEXT.md` (folder above the repo), `SCIENCE_NOTES.md` §1, §14, §24, §26.
@@ -17,8 +18,8 @@ Owner: Engin. Context: `CONTEXT.md` (folder above the repo), `SCIENCE_NOTES.md` 
    Engin's approval.** Do this for each PR below.
 3. Style: PEP8, type hints, docstrings (summary, Args, Returns, Raises) on every function, pytest only, normal +
    edge + invalid cases, "fix the implementation, not the tests".
-4. Every new setting goes in `run.config.example.yaml`, `schizo.config.yaml`, `bipolar.config.yaml`,
-   `tests/fixtures/pipeline.config.yaml`, and is validated in `deepsynth/config.py` (every key required, no
+4. Every new setting goes in `run.config.example.yaml`, `tests/fixtures/pipeline.config.yaml`, every config file of
+   the repository, and is validated in `deepsynth/config.py` (every key required, no
    defaults in code). See `docs/ARCHITECTURE.md` §7 and §10.
 5. **Default values must reproduce the reference runs bit for bit.** After each PR, rerun the reference config
    (or the affected steps on a copy of the experiment) and check with
@@ -109,7 +110,7 @@ Summary scores in the JSON (per stage):
 
 ### 2.5 Ordinal extremes
 
-Many clinical scales are `ord` (PANSS items etc.). For every ordinal column: ratio of synthetic to real share of
+Many clinical scales are `ord` (questionnaire items). For every ordinal column: ratio of synthetic to real share of
 the **lowest** and **highest** observed level (on `synthetic_data_full.csv` vs `processed/dataset.csv`, codes are
 fine). Report the mean ratio and the columns whose ratio is outside its bootstrap interval. Note the decoding
 temperature 1.5 (§12) probably inflates these; that is useful to see.
@@ -178,11 +179,11 @@ and the same seed, and writes `diffusion/run/X_num_train.npy`. Test: with defaul
 
 ## 4. PR 3 (no code): the ablation runs
 
-Run on both cohorts (schizo, bipolar). Always work on **copies** of the reference experiment folders for A-runs.
+Run on every dataset the user has a reference run for. Always work on **copies** of the reference experiment folders for A-runs.
 
 ### 4.1 A-series: no retraining (cheap)
 
-On a copy of `experiments/2026-11-10_schizo-engin` (and the bipolar one):
+On a copy of each reference experiment folder (the user gives the paths):
 
 | Run | T5 | T6 | T4 | T3 | Steps to rerun |
 |---|---|---|---|---|---|
@@ -254,16 +255,16 @@ noise, and what is the right clipping once the data is clean?
 
 ## 7.2 Setup (ask Engin; do not open the files)
 
-1. Ask Engin for the path of the QA versions of FACE-SZ and FACE-BD and for where the QA rules live (a file, the
+1. Ask Engin for the paths of the quality-checked versions of the inputs and for where their rules live (a file, the
    thesauri, code...). Do not guess.
-2. New configs `schizo_qa.config.yaml` and `bipolar_qa.config.yaml`: copies of the current ones with only the input
-   paths (and types file) changed.
+2. New configs `<dataset>_qa.config.yaml` (outside the repository, like every dataset config): copies of the current
+   ones with only the input paths (and types file) changed.
 3. Write a structure-only script (`scripts/qa/compare_structure.py`) that prints, for raw vs QA input: column names
    present in one and not the other, row counts, number of distinct patient ids, and for each common column its
    declared type. **It must print no values, no category labels, no patient ids.** Engin runs it and shares the
    output.
 4. Re-run `infer_data_types` on the QA inputs and have Engin review the types file (QA may change levels or ranges).
-5. `python run_pipeline.py --config schizo_qa.config.yaml --dry-run` (and bipolar).
+5. `python run_pipeline.py --config <dataset>_qa.config.yaml --dry-run` for each dataset.
 
 ## 7.3 New metric: rule violations
 
@@ -273,16 +274,16 @@ Clinical validity is not measured by any fidelity score. Add it to `evaluate_tai
 **Rules file** (format to confirm with Engin once we know how the QA rules are stored; proposal):
 
 ```yaml
-ranges:                      # clinically valid ranges, NOT the observed min/max of the data
-  age: [15, 90]
-  panss_total: [30, 210]
+ranges:                      # valid ranges written by the user, NOT the observed min/max of the data
+  var_a: [0, 100]
+  score_total: [0, 40]
 levels:                      # allowed codes / labels for cat and ord columns
-  sex: [F, M]
+  var_b: [L1, L2]
 logic:                       # row-level rules, evaluated with pandas.eval on the decoded table
-  - name: onset_before_age
-    expr: "age_onset <= age"
-  - name: panss_total_is_sum
-    expr: "abs(panss_total - (panss_pos + panss_neg + panss_gen)) < 0.5"
+  - name: a_before_c
+    expr: "var_a <= var_c"
+  - name: total_is_sum
+    expr: "abs(score_total - (item_1 + item_2 + item_3)) < 0.5"
 ```
 
 - New key `tails.rules_file` (path or `null` = skip). Validate in `config.py`; refuse unknown columns with a clear
@@ -294,7 +295,8 @@ logic:                       # row-level rules, evaluated with pandas.eval on th
   violation; the 15 most violated rules.
 - Tests (fake data): no violation → 0; known violations counted exactly; missing ignored; bad column → error;
   bad expression → error naming the rule.
-- Note: ranges are clinical bounds written by humans, not data-derived values, so they are safe to store.
+- Note: the rules file is user input supplied at run time (`rules.md`, Rule 2); the repository ships no rules
+  for any dataset, only the fake-data test fixtures.
 
 ## 7.4 Runs
 

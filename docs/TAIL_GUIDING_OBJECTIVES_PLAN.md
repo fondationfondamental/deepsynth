@@ -1,7 +1,7 @@
 # Plan: make training and selection care about extreme values (three levels)
 
 Status: plan, not started. Written 2026-12-21 for a coding agent working in this repository.
-Owner: Engin. Background: `losses_metrics_and_tail_hypotheses.md` (project notes), `docs/TAIL_FIDELITY_PLAN.md`,
+Owner: Engin. Background: `docs/TAIL_FIDELITY_PLAN.md`,
 `docs/TAIL_METRICS.html`, `deepsynth/evaluation/tails.py`.
 
 ---
@@ -13,8 +13,8 @@ Owner: Engin. Background: `losses_metrics_and_tail_hypotheses.md` (project notes
 2. `CLAUDE.md`: before writing code, explain what, why and how, with examples, and wait for Engin's approval.
    Do it **level by level** (one PR per level).
 3. PEP8, type hints, docstrings, pytest (normal + edge + invalid cases).
-4. Every new setting: in `run.config.example.yaml`, `schizo.config.yaml`, `bipolar.config.yaml`,
-   `tests/fixtures/pipeline.config.yaml`, validated in `deepsynth/config.py` (all keys required). **Every default
+4. Every new setting: in `run.config.example.yaml`, `tests/fixtures/pipeline.config.yaml`, every config file of the
+   repository, validated in `deepsynth/config.py` (all keys required). **Every default
    switches the new behaviour off**, and `compare_experiments.py` on the reference must show no difference.
 
 ---
@@ -23,9 +23,9 @@ Owner: Engin. Background: `losses_metrics_and_tail_hypotheses.md` (project notes
 
 Every loss and every selection score in the pipeline is an average over all patients and all variables (MSE,
 negative log-likelihood, mean JSD, mean Wasserstein). The outer 5 % of a variable is about 5 % of those averages, so
-nothing pushes the models to get it right. Measured on SZ: the outer 5 % ratio is ~1.0 after the VAEs and 0.74 / 0.69
-in the final synthetic data; guidance 1.0 did not change it; the post-sampling corrections barely act (generated
-latent std 1.056 → 1.000, the two std rules never fired).
+nothing pushes the models to get it right. Measured on the reference run (see its tail report): the outer 5 % ratio is about 1.0
+after the VAEs and clearly below 1 in the final synthetic data; guidance 1.0 did not change it; the post-sampling
+corrections barely act (the two std rules never fired).
 
 Three levels, from cheapest to deepest. Do them in this order; each one is evaluated before the next.
 
@@ -48,10 +48,12 @@ shrinkage < 0.
 
 ### 2.2 One tail number for selection
 
-Add a function `tail_score(real, synthetic, levels) -> float` to `tails.py`:
+Add a function `tail_score(real, synthetic, levels) -> float` to `deepsynth/evaluation/tails.py` (the module already
+has `tail_scores`, plural, which returns all stage scores: pick a name that cannot be confused with it, e.g.
+`tail_mass_error`):
 mean over continuous variables, both sides and the given levels of |log(ratio + 0.05)|, skipping undefined ratios.
 0 = same tail mass as real; it grows when tails are too thin **or** too heavy (log makes 0.5 and 2.0 equally bad).
-Example: ratios 0.74 and 0.69 → |log 0.79| and |log 0.74| ≈ 0.24 and 0.30. Tests on fake data.
+Example (made-up): ratios 0.75 and 0.70 → |log 0.80| and |log 0.75| ≈ 0.22 and 0.29. Tests on fake data.
 
 ---
 
@@ -72,7 +74,7 @@ Example: ratios 0.74 and 0.69 → |log 0.79| and |log 0.74| ≈ 0.24 and 0.30. T
 - Same idea for the VAE run choice (optional, after the above): add the VAE-stage tail recall to the continuous VAE
   score with a weight defaulting to 0.
 
-**Runs**: `configs/tail_guiding/schizo_select_tail.config.yaml` with `score_tail_weight: 1.0` and the widened
+**Runs**: `configs/tail_guiding/<dataset>_select_tail.config.yaml` with `score_tail_weight: 1.0` and the widened
 search. Compare with the reference (§6).
 
 **Limit**: selection only picks among what training produces; if no candidate keeps the tails, this level cannot
@@ -109,7 +111,7 @@ over-represented (by exactly the weights). Two ways to handle it; implement A fi
 **Tests**: alpha 0 → identical batches to today (same seed); weights drawn in the right proportions over many
 batches; misaligned ids → clear error; debias on a toy set restores the original share of extremes.
 
-**Runs**: `configs/tail_guiding/schizo_weight_a05.config.yaml`, `_a1`, `_a2` (one change each).
+**Runs**: `configs/tail_guiding/<dataset>_weight_a05.config.yaml`, `_a1`, `_a2` (one change each).
 
 **Risk**: extreme patients are the easiest to memorise. Watch the privacy section (distance to closest record,
 close-to-real share) and, above all, get the patient holdout (SCIENCE_NOTES §1) before trusting any gain.
@@ -147,8 +149,8 @@ Two places; start with the VAE (cheap), then the diffusion.
 - Tests: weight 0 → identical training to today (same seed); the term is 0 when `pred_xstart == x`; it ignores
   steps above `max_t_share`.
 
-**Runs**: `configs/tail_guiding/schizo_qloss_vae.config.yaml` (quantile loss weight 0.1, 0.5) and
-`schizo_swd_diffusion.config.yaml` (weight 0.05, 0.2). Weights are starting points; report the loss magnitudes of
+**Runs**: `configs/tail_guiding/<dataset>_qloss_vae.config.yaml` (quantile loss weight 0.1, 0.5) and
+`<dataset>_swd_diffusion.config.yaml` (weight 0.05, 0.2). Weights are starting points; report the loss magnitudes of
 each term in the log so they can be balanced.
 
 **Option kept for later**: a tail loss in data space (decode `pred_xstart` through the frozen decoders inside the
@@ -158,8 +160,8 @@ diffusion training). Closest to what we measure, but much slower; only if 5.2 is
 
 ## 6. How to evaluate every run (same for all levels)
 
-Compare with the reference SZ run (2026-11-10, or its exact reproduction 2026-12-18) using the reports:
-1. **Tails**: final outer-5 % ratios (today 0.74 / 0.69), tail_score, share of variables inside their chance range,
+Compare with the user's reference run using the reports:
+1. **Tails**: final outer-5 % ratios (vs the reference), tail_score, share of variables inside their chance range,
    tail recall at the VAE stage; 1 % ratios only once the clip is relaxed or removed.
 2. **Bulk must hold**: JSD, Wasserstein, Frobenius, MMD, Fréchet, 2-/3-way accuracy gap to the real-vs-real ceiling,
    discriminator AUC.

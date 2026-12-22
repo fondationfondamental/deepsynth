@@ -47,7 +47,7 @@ def test_scores_increase_with_the_values_and_come_back() -> None:
     z = qt.fit_transform(_col(x)).ravel()
     order = np.argsort(x)
     assert np.all(np.diff(z[order]) > 0)
-    np.testing.assert_allclose(qt.inverse_transform(z.reshape(-1, 1)).ravel(), x)
+    np.testing.assert_array_equal(qt.inverse_transform(z.reshape(-1, 1)).ravel(), x)     # exactly, not almost
 
 
 def test_the_extreme_of_n_distinct_values_is_at_the_mid_rank_quantile() -> None:
@@ -90,13 +90,56 @@ def test_a_constant_column_comes_back_to_its_value() -> None:
 
 
 def test_values_between_and_outside_the_training_range() -> None:
-    """Between two training values: linear interpolation. Outside: the score (or value) of the nearest end."""
+    """transform: linear interpolation between two training values, the nearest end outside.
+    inverse_transform: never leaves the observed range, even for infinite scores."""
     qt = MidRankNormalTransformer().fit(_col([0.0, 10.0, 20.0]))
     z = qt.transform(_col([5.0, -100.0, 100.0])).ravel()
     assert z[0] == pytest.approx(norm.ppf(1 / 6) / 2)      # halfway between Phi^-1(1/6) (for 0) and 0 (for 10)
     assert z[1] == pytest.approx(norm.ppf(1 / 6)) and z[2] == pytest.approx(norm.ppf(5 / 6))
-    back = qt.inverse_transform(_col([-9.0, 9.0])).ravel()
-    assert back.tolist() == [0.0, 20.0]                     # never leaves the observed range
+    back = qt.inverse_transform(_col([-9.0, 9.0, -np.inf, np.inf])).ravel()
+    assert back.tolist() == [0.0, 20.0, 0.0, 20.0]
+
+
+def test_a_score_between_two_levels_gives_the_level_whose_ranks_hold_it() -> None:
+    """26 patients at 0, 4 at 1, 70 at 2: 0 owns the ranks 0-26 %, 1 owns 26-30 %. A score of -0.85 (rank 19.8 %)
+    gives 0, where linear interpolation gave 0.51; a score at rank 28 % gives 1. Only training values come out."""
+    qt = MidRankNormalTransformer().fit(_col(np.repeat([0.0, 1.0, 2.0], [26, 4, 70])))
+    back = qt.inverse_transform(_col([-0.85, norm.ppf(0.28), norm.ppf(0.5)])).ravel()
+    assert back.tolist() == [0.0, 1.0, 2.0]
+
+
+@pytest.mark.parametrize("floor", [0.26, 0.98])
+def test_random_scores_give_back_the_floor_share(floor: float) -> None:
+    """200,000 standard normal scores on a column with a floor of 26 % (or one value at 98 %): that share of them
+    comes back at the floor, within 1 point, and every output is a training value.
+
+    Args:
+        floor (float): The share of the rows on the lowest value.
+    """
+    n_floor = int(round(100 * floor))
+    rest = np.linspace(1.0, 5.0, 100 - n_floor)
+    qt = MidRankNormalTransformer().fit(_col(np.r_[np.zeros(n_floor), rest]))
+    back = qt.inverse_transform(_col(np.random.default_rng(0).standard_normal(200_000))).ravel()
+    assert np.mean(back == 0.0) == pytest.approx(floor, abs=0.01)
+    assert np.isin(back, np.r_[0.0, rest]).all()
+
+
+def test_a_transformer_saved_before_the_fix_converts_like_a_new_one() -> None:
+    """A transformer pickled by an earlier run holds only values_ and scores_: it gives the same values back."""
+    x = _col(np.repeat([0.0, 1.0, 2.0, 3.0], [40, 25, 20, 15]))
+    new = MidRankNormalTransformer().fit(x)
+    old = MidRankNormalTransformer()
+    old.__dict__.update({"values_": new.values_.copy(), "scores_": new.scores_.copy()})
+    old = pickle.loads(pickle.dumps(old))
+    z = _col(np.random.default_rng(2).standard_normal(1000))
+    np.testing.assert_array_equal(old.inverse_transform(z), new.inverse_transform(z))
+
+
+def test_integers_stay_integers() -> None:
+    """A column of whole numbers comes back as whole numbers, whatever the scores."""
+    qt = MidRankNormalTransformer().fit(_col(np.random.default_rng(3).integers(0, 7, size=150)))
+    back = qt.inverse_transform(_col(np.random.default_rng(4).normal(0, 2, size=5000))).ravel()
+    assert np.array_equal(back, np.round(back))
 
 
 def test_missing_values_stay_missing() -> None:

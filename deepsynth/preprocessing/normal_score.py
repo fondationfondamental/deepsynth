@@ -18,6 +18,9 @@ preprocessing.normal_score says how, with three values:
                        value) share one score next to their neighbours (a 25 % floor: Phi^-1(0.125) =
                        -1.15); the most extreme of n distinct values gets Phi^-1(1 - 0.5/n) (2.89 for
                        n = 263). On an ordinary column the scores are almost those of sklearn_quantile.
+                       Back to values: each distinct value owns its range of ranks, and a score gives the
+                       value whose range holds its rank (a 25 % floor gets 25 % of the scores back). The
+                       output holds only values of the training data: integers stay integers.
     auto               decided per column, from the column's own data (choose_normal_score): the column is
                        fitted with sklearn_quantile; if any of its patients gets -5.199 or +5.199, the method
                        broke on this column and it is fitted again with mid_rank; otherwise it keeps the
@@ -62,7 +65,7 @@ def _column(x: np.ndarray, name: str) -> np.ndarray:
 
 
 class MidRankNormalTransformer:
-    """Map one column to normal scores by mid-ranks, and back by linear interpolation.
+    """Map one column to normal scores by mid-ranks, and back to the training value whose ranks hold the score.
 
     Attributes:
         values_ (np.ndarray): The distinct training values, increasing.
@@ -131,8 +134,13 @@ class MidRankNormalTransformer:
         return _interpolate(_column(x, "transform"), values, scores)
 
     def inverse_transform(self, z: np.ndarray) -> np.ndarray:
-        """Scores to values, by linear interpolation; a score outside the training scores gives the
-        nearest end value, so a value never leaves the observed (clipped) range.
+        """Scores to values: the training value whose range of ranks holds the score's rank.
+
+        Each distinct value v_j owns the ranks (upper_{j-1}, upper_j] (see _rank_limits). A score z has the
+        rank p = Phi(z) and gives back the first value whose upper limit is >= p. A training score gives back
+        exactly its own value, a floor level held by 26 % of the patients gets 26 % of the scores, and a score
+        beyond either end gives the end value, so a value never leaves the observed (clipped) range. The output
+        holds only training values (no interpolation between them).
 
         Args:
             z (np.ndarray): The scores, shape (n, 1); missing values stay missing.
@@ -144,7 +152,12 @@ class MidRankNormalTransformer:
             ValueError: If the transformer is not fitted or z is not one column.
         """
         values, scores = self._fitted()
-        return _interpolate(_column(z, "inverse_transform"), scores, values)
+        z = _column(z, "inverse_transform")
+        out = np.full(z.shape, np.nan)
+        known = ~np.isnan(z)
+        index = np.searchsorted(_rank_limits(scores), norm.cdf(z[known]), side="left")
+        out[known] = values[np.minimum(index, values.size - 1)]
+        return out.reshape(-1, 1)
 
     def fit_transform(self, x: np.ndarray) -> np.ndarray:
         """fit, then transform the same values.
@@ -159,6 +172,30 @@ class MidRankNormalTransformer:
             ValueError: See fit.
         """
         return self.fit(x).transform(x)
+
+
+def _rank_limits(scores: np.ndarray) -> np.ndarray:
+    """The upper rank limit of each distinct training value, rebuilt from the saved scores.
+
+    fit gives v_j the mid-rank p_j = Phi(score_j), the middle of its range (upper_{j-1}, upper_j], so
+    upper_j = 2 p_j - upper_{j-1}, with upper_0 = 0. Only the scores are needed, so transformers pickled
+    before this function existed work too. The last limit is set to 1 and the limits are made non-decreasing,
+    against rounding errors.
+
+    Args:
+        scores (np.ndarray): The increasing scores of the distinct training values.
+
+    Returns:
+        np.ndarray: The upper limits, same shape, non-decreasing, the last one exactly 1.
+    """
+    ranks = norm.cdf(scores)
+    limits = np.empty_like(ranks)
+    previous = 0.0
+    for j, rank in enumerate(ranks):
+        previous = 2.0 * rank - previous
+        limits[j] = previous
+    limits[-1] = 1.0
+    return np.maximum.accumulate(limits)
 
 
 def _interpolate(x: np.ndarray, xp: np.ndarray, fp: np.ndarray) -> np.ndarray:

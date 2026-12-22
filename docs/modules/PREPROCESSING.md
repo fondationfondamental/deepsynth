@@ -75,11 +75,23 @@ same scores anyway.
 **Example.** A sleep item 0–4 with 25 % of the patients at 0. scikit-learn: those patients at −5.2, the next level
 at −0.3. Mid-rank: those patients at −1.15, next to the others.
 
+**Back to original units (mid-rank).** Each distinct value owns a range of ranks: in a column with 26 % of the
+patients at 0 and 4 % at 1, the value 0 owns the ranks 0–26 % and 1 owns 26–30 %. A generated score z has the rank
+Φ(z) and gives back the value whose range holds it: −0.85 (rank 19.8 %) gives 0. Linear interpolation between the two
+scores would give 0.51, and only about half of the floor would come back. Consequences:
+- a floor or ceiling level comes back with its real share, and a training score gives back exactly its own value;
+- the output holds only values that exist in the training data: integers stay integers, and a value held by a
+  single patient can be generated again (a privacy question, see `docs/PREPROCESSING_FIXES_PLAN.md`, open decisions);
+- the ranges are rebuilt from the saved scores, so transformers saved by earlier runs give the same result.
+
+scikit-learn's transform (`sklearn_quantile`) is unchanged: it still interpolates between its quantiles.
+
 **What you see.** `build_dataset` prints the choice, with names and shares only, e.g.:
 ```
 Normal score (preprocessing.normal_score: auto): 4 of 20 columns use mid_rank, 16 use sklearn_quantile.
-  switched to mid_rank (share of patients at +-5.2 with sklearn_quantile): ctq33 25.1%, psqi_ 12.4%, ...
+  switched to mid_rank (share of patients at +-5.2 with sklearn_quantile): item_a 25.0%, score_b 12.0%, ...
 ```
+(made-up column names and shares)
 The same is saved in `processed/normal_scores.json` (for every setting: method, share at ±5.2 with scikit-learn,
 reason) and shown in the report, section **Preprocessing**, one row per column. Older experiments have no such
 file; the section then says that every column used `sklearn_quantile`.

@@ -269,7 +269,7 @@ experiments/<date>_<run-name>/
 ├── config.yaml                  the settings used (after --set), with date, command, git commit
 ├── types.yaml                   a copy of the types file of the input (only if input.types_file is set)
 ├── logs/<step>.log              the full output of each step
-├── processed/                   dataset.csv, metadata.json, quantile_transformers.pkl
+├── processed/                   dataset.csv, metadata.json, quantile_transformers.pkl, normal_scores.json
 ├── vae_cat/                     phased_search_results.csv, best_vae_config.json, run_metrics.csv,
 │                                trained_model/, reconstructed_cat.csv
 ├── vae_continue/                same files for the continuous VAE (reconstructed_cont.csv)
@@ -302,7 +302,7 @@ picks the same run itself, from the metrics file: the lowest score among the run
 
 | Step | Seeding |
 |---|---|
-| preprocessing | `QuantileTransformer(random_state=preprocessing.quantile_transformer.seed)` with `normal_score: sklearn_quantile`; nothing with `mid_rank` (no randomness) |
+| preprocessing | `QuantileTransformer(random_state=preprocessing.quantile_transformer.seed)` for the columns that use sklearn_quantile (`normal_score`: `sklearn_quantile`, or `auto`); mid-rank has no randomness |
 | VAE search | before every candidate run: Python `random`, NumPy, torch, CUDA ← `first_seed + run` |
 | VAE training | before every run: NumPy, torch, CUDA ← `first_seed + run` (not Python `random`) |
 | VAE checks, decoders | NumPy, torch ← `decoding.seed` |

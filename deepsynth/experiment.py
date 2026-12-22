@@ -36,6 +36,7 @@ class Experiment:
         self.dataset_csv = p("processed", "dataset.csv")
         self.metadata_json = p("processed", "metadata.json")
         self.quantile_transformers = p("processed", "quantile_transformers.pkl")
+        self.normal_scores_json = p("processed", "normal_scores.json")   # the normal score of each column, and why
         # categorical/ordinal VAE
         self.vae_cat_search_results = p("vae_cat", "phased_search_results.csv")
         self.vae_cat_best_config = p("vae_cat", "best_vae_config.json")

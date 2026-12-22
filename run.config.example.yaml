@@ -36,9 +36,13 @@ preprocessing:
   max_missing: 0.95           # drop columns with more than this share of missing values
   max_dominance: 0.98         # drop cat/ord columns where one value exceeds this share
   clip_percentiles: [2, 98]   # continuous columns are clipped to these percentiles
-  normal_score: sklearn_quantile   # continuous columns to N(0, 1): sklearn_quantile (today; min/max sent to +-5.2)
-                                   # or mid_rank (extremes at about +-Phi^-1(1 - 0.5/n)); see preprocessing/normal_score.py
-  quantile_transformer:       # used by sklearn_quantile only
+  normal_score: auto               # how continuous columns become bell-curve scores (docs/modules/PREPROCESSING.md):
+                                   #   sklearn_quantile  scikit-learn for every column (before this setting existed);
+                                   #                     can put patients on an isolated -5.2/+5.2 (e.g. a floor at 0)
+                                   #   mid_rank          middle-rank scores for every column (no isolated point)
+                                   #   auto              per column: sklearn_quantile, switched to mid_rank only for the
+                                   #                     columns where it puts patients on +-5.2 (listed in the report)
+  quantile_transformer:       # scikit-learn's settings (sklearn_quantile, and the auto check)
     n_quantiles: 1000
     seed: 42
 

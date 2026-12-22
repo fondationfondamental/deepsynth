@@ -32,7 +32,7 @@ from deepsynth.utils.score_config import SCORE_KEYS
 from deepsynth.utils.training_config import TRAINING_KEYS
 
 # preprocessing.normal_score: how continuous columns are mapped to N(0, 1) (deepsynth/preprocessing/normal_score.py)
-NORMAL_SCORES = ("sklearn_quantile", "mid_rank")
+NORMAL_SCORES = ("sklearn_quantile", "mid_rank", "auto")
 
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")    # run name (used in a folder name)
 IDENT_RE = re.compile(r"^[A-Za-z0-9_]+$")    # column-name prefixes, column names, phase names

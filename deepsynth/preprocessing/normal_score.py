@@ -1,20 +1,35 @@
 """Normal scores of a continuous column: the map from original units to N(0, 1) used by build_dataset.
 
-Two kinds, chosen by preprocessing.normal_score:
+Before any model sees the data, each continuous column (and each sin/cos column of a time of day) is turned
+into scores on a bell curve: the median patient gets about 0, a patient above 98 % of the others about +2.
+preprocessing.normal_score says how, with three values:
 
-    sklearn_quantile   scikit-learn's QuantileTransformer(output_distribution="normal"). It can send the
-                       lowest and highest training values to -5.199 and +5.199 (a fixed bound of
-                       scikit-learn, not a property of the data): on build_dataset's float32 values, the
-                       lowest level of few-level columns (often 10-50 % of the rows), constant and two-value
-                       columns, and the clipped minimum of some continuous columns (float rounding).
-    mid_rank           MidRankNormalTransformer below: each distinct value gets the normal quantile of its
-                       mid-rank, so the most extreme of n values gets about Phi^-1(1 - 0.5/n) (2.89 for
-                       n = 263), and tied values (a floor level, the rows on a clip value) share one score
-                       next to their neighbours (a 25 % floor: Phi^-1(0.125) = -1.15).
+    sklearn_quantile   scikit-learn's QuantileTransformer(output_distribution="normal"), for every column
+                       (the behaviour of every run before this setting existed). It can send patients to
+                       the isolated scores -5.199 / +5.199, a fixed bound of scikit-learn where a bell curve
+                       puts 1 patient in 10 million. On build_dataset's float32 values this happens to the
+                       lowest level of columns whose lowest value is 0 or small (Likert items, sum scores,
+                       counts: often 10-50 % of the patients), to every patient of a constant column whose value is 0
+                       or small, to
+                       both levels of a 0/1 column, and to the lowest and highest patient of an unclipped
+                       column.
+    mid_rank           MidRankNormalTransformer below, for every column: each distinct value gets the normal
+                       quantile of its middle rank. Tied patients (a floor level, the patients on a clip
+                       value) share one score next to their neighbours (a 25 % floor: Phi^-1(0.125) =
+                       -1.15); the most extreme of n distinct values gets Phi^-1(1 - 0.5/n) (2.89 for
+                       n = 263). On an ordinary column the scores are almost those of sklearn_quantile.
+    auto               decided per column, from the column's own data (choose_normal_score): the column is
+                       fitted with sklearn_quantile; if any of its patients gets -5.199 or +5.199, the method
+                       broke on this column and it is fitted again with mid_rank; otherwise it keeps the
+                       sklearn_quantile scores unchanged. No column is named anywhere: the same rule decides
+                       for any dataset.
 
-Both have fit_transform / inverse_transform on one column of shape (n, 1), and both are pickled in
-processed/quantile_transformers.pkl, so the code that maps synthetic values back to original units
-(decode_dataset.inverse_quantile, evaluation/tails.py, evaluation/tstr_trtr.py) works with either.
+The choice of every column, and why, is printed by build_dataset, saved in processed/normal_scores.json and
+shown in the report (section "Preprocessing").
+
+Both transformers have fit_transform / inverse_transform on one column of shape (n, 1), and both are
+pickled in processed/quantile_transformers.pkl, so the code that maps synthetic values back to original
+units (decode_dataset.inverse_quantile, evaluation/tails.py, evaluation/tstr_trtr.py) works with either.
 """
 
 import numpy as np
@@ -22,6 +37,9 @@ from scipy.stats import norm
 from sklearn.preprocessing import QuantileTransformer
 
 from deepsynth.config import NORMAL_SCORES
+
+SKLEARN_BOUND = float(norm.ppf(1 - 1e-7))   # scikit-learn's bound for the normal output: 5.1993...
+BOUND_TOLERANCE = 1e-3                       # a score this close to the bound counts as on it
 
 
 def _column(x: np.ndarray, name: str) -> np.ndarray:
@@ -165,7 +183,7 @@ def normal_transformer(kind: str, n_quantiles: int, seed: int,
     """A new, unfitted normal-score transformer of one column.
 
     Args:
-        kind (str): "sklearn_quantile" or "mid_rank" (preprocessing.normal_score).
+        kind (str): "sklearn_quantile" or "mid_rank" (one method; "auto" is decided by choose_normal_score).
         n_quantiles (int): Quantiles of the scikit-learn transformer (preprocessing.quantile_transformer),
             capped at the number of observed values. Not used by mid_rank.
         seed (int): Seed of the scikit-learn transformer. Not used by mid_rank.
@@ -183,3 +201,84 @@ def normal_transformer(kind: str, n_quantiles: int, seed: int,
     if kind == "mid_rank":
         return MidRankNormalTransformer()
     raise ValueError(f"unknown normal score {kind!r}, expected one of {list(NORMAL_SCORES)}")
+
+
+def share_at_bound(scores: np.ndarray) -> float:
+    """The share of the observed scores at scikit-learn's -5.199 or +5.199.
+
+    Args:
+        scores (np.ndarray): The scores of one column, any shape; NaN = missing.
+
+    Returns:
+        float: The share (0 without an observed score).
+    """
+    observed = np.asarray(scores, dtype=np.float64).ravel()
+    observed = observed[~np.isnan(observed)]
+    if observed.size == 0:
+        return 0.0
+    return float(np.mean(np.abs(observed) >= SKLEARN_BOUND - BOUND_TOLERANCE))
+
+
+def choose_normal_score(setting: str, values: np.ndarray, n_quantiles: int,
+                        seed: int) -> tuple[QuantileTransformer | MidRankNormalTransformer, np.ndarray,
+                                            dict[str, object]]:
+    """Fit the normal score of one column as preprocessing.normal_score says, and record the choice.
+
+    The column is always fitted with sklearn_quantile first, to measure the share of its patients at
+    +-5.199 (shown in the report as the reason). Then:
+        sklearn_quantile: that fit is used;
+        mid_rank: the column is fitted with mid_rank;
+        auto: mid_rank if that share is above 0 (the method broke on this column), else that fit is used.
+
+    Args:
+        setting (str): preprocessing.normal_score: "sklearn_quantile", "mid_rank" or "auto".
+        values (np.ndarray): The observed (clipped) values of the column, shape (n, 1), no missing value.
+        n_quantiles (int): preprocessing.quantile_transformer.n_quantiles.
+        seed (int): preprocessing.quantile_transformer.seed.
+
+    Returns:
+        tuple: The fitted transformer, the scores (shape (n, 1)), and the record of the choice:
+            method ("sklearn_quantile" or "mid_rank"), share_at_bound_with_sklearn (share of the patients
+            at +-5.199 with sklearn_quantile) and reason (one sentence).
+
+    Raises:
+        ValueError: If the setting is unknown.
+    """
+    if setting not in NORMAL_SCORES:
+        raise ValueError(f"unknown normal score {setting!r}, expected one of {list(NORMAL_SCORES)}")
+    sklearn = normal_transformer("sklearn_quantile", n_quantiles, seed, len(values))
+    sklearn_scores = sklearn.fit_transform(values)
+    share = share_at_bound(sklearn_scores)
+    at_bound = f"{100 * share:.1f}% of its patients at +-5.2 with sklearn_quantile"
+    if setting == "sklearn_quantile":
+        method, reason = "sklearn_quantile", f"set in the config ({at_bound})"
+    elif setting == "mid_rank":
+        method, reason = "mid_rank", f"set in the config ({at_bound})"
+    elif share > 0:
+        method, reason = "mid_rank", f"auto: {at_bound}, so mid_rank"
+    else:
+        method, reason = "sklearn_quantile", "auto: no patient at +-5.2 with sklearn_quantile, so kept"
+    record = {"method": method, "share_at_bound_with_sklearn": share, "reason": reason}
+    if method == "sklearn_quantile":
+        return sklearn, sklearn_scores, record
+    mid = MidRankNormalTransformer()
+    return mid, mid.fit_transform(values), record
+
+
+def describe_choices(setting: str, choices: dict[str, dict[str, object]]) -> str:
+    """The choices of build_dataset in a few lines: names and shares only, never a value.
+
+    Args:
+        setting (str): preprocessing.normal_score.
+        choices (dict[str, dict[str, object]]): column -> record (see choose_normal_score).
+
+    Returns:
+        str: The text printed by build_dataset.
+    """
+    mid = [c for c, r in choices.items() if r["method"] == "mid_rank"]
+    lines = [f"Normal score (preprocessing.normal_score: {setting}): {len(mid)} of {len(choices)} columns use "
+             f"mid_rank, {len(choices) - len(mid)} use sklearn_quantile."]
+    if setting == "auto" and mid:
+        lines.append("  switched to mid_rank (share of patients at +-5.2 with sklearn_quantile): "
+                     + ", ".join(f"{c} {100 * float(choices[c]['share_at_bound_with_sklearn']):.1f}%" for c in mid))
+    return "\n".join(lines)

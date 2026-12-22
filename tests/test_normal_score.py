@@ -19,8 +19,11 @@ from deepsynth.config import load_config
 from deepsynth.experiment import Experiment
 from deepsynth.preprocessing.build_dataset import build_dataset, clip_continuous, load_raw_continuous
 from deepsynth.preprocessing.decode_dataset import inverse_quantile
-from deepsynth.preprocessing.normal_score import MidRankNormalTransformer, normal_transformer
-from test_pipeline_smoke import ROOT, _single_input, _tables_input, _tiny_config
+from deepsynth.preprocessing.normal_score import (MidRankNormalTransformer, choose_normal_score, describe_choices,
+                                                  normal_transformer, share_at_bound)
+from deepsynth.report.generate import _normal_scores_section_html
+from test_pipeline_smoke import (N_PATIENTS, ROOT, _fake_columns, _single_input, _tables_input, _tiny_config,
+                                 _write_csv)
 
 
 def _col(values: list[float] | np.ndarray) -> np.ndarray:
@@ -374,17 +377,169 @@ def test_the_diagnostic_names_the_missing_step(tmp_path: Path) -> None:
 
 
 @pytest.mark.slow
-def test_the_whole_pipeline_runs_with_mid_rank(tmp_path: Path) -> None:
-    """run_pipeline.py runs to the end with preprocessing.normal_score = mid_rank.
+@pytest.mark.parametrize("setting", ["mid_rank", "auto"])
+def test_the_whole_pipeline_runs_with_another_normal_score(setting: str, tmp_path: Path) -> None:
+    """run_pipeline.py runs to the end with mid_rank or auto, on fake data with a Likert-like column (so auto
+    mixes both methods), and the report shows the choice of each column.
 
     Args:
+        setting (str): preprocessing.normal_score.
         tmp_path (Path): Temporary folder (pytest fixture); the experiment folder is created in it.
     """
     config = tmp_path / "smoke.config.yaml"
-    _tiny_config(config, _single_input(tmp_path))
+    _tiny_config(config, _likert_input(tmp_path))
     done = subprocess.run([sys.executable, str(ROOT / "run_pipeline.py"), "--config", str(config),
-                           "--set", "preprocessing.normal_score=mid_rank"],
+                           "--set", f"preprocessing.normal_score={setting}",
+                           "--set", "preprocessing.quantile_transformer.n_quantiles=1000"],
                           cwd=tmp_path, capture_output=True, text=True, timeout=1800)
     assert done.returncode == 0, f"the pipeline failed:\n{done.stdout[-3000:]}\n{done.stderr[-3000:]}"
     exp = next((tmp_path / "experiments").iterdir())
-    assert (exp / "diffusion" / "report.html").is_file()
+    report = (exp / "diffusion" / "report.html").read_text(encoding="utf-8")
+    assert f"Setting: <b>{setting}</b>" in report and "<td>item</td><td>mid_rank</td>" in report
+
+
+# ---- auto: the normal score chosen per column -------------------------------------------------------
+
+def _float32(values: np.ndarray) -> np.ndarray:
+    """Values as build_dataset gives them to the normal score: float32, shape (n, 1).
+
+    Args:
+        values (np.ndarray): The values.
+
+    Returns:
+        np.ndarray: Shape (n, 1), float32.
+    """
+    return np.asarray(values, dtype=np.float32).reshape(-1, 1)
+
+
+LIKERT = np.repeat([0.0, 1.0, 2.0, 3.0, 4.0], [100, 120, 80, 60, 40])        # 25 % floor at 0
+
+
+def test_auto_keeps_an_ordinary_column_unchanged() -> None:
+    """An ordinary continuous column (clipped, values around 40): no patient at +-5.2, today's scores kept."""
+    x = clip_continuous(_float32(np.random.default_rng(0).normal(40, 12, 400).round(1)), 2.0, 98.0)
+    qt, scores, record = choose_normal_score("auto", x, 1000, 42)
+    expected = QuantileTransformer(n_quantiles=400, output_distribution="normal", random_state=42).fit_transform(x)
+    assert isinstance(qt, QuantileTransformer) and record["method"] == "sklearn_quantile"
+    np.testing.assert_array_equal(scores, expected)
+    assert record["share_at_bound_with_sklearn"] == 0.0 and "kept" in record["reason"]
+
+
+@pytest.mark.parametrize("values, share", [(LIKERT, 0.25), (np.full(50, 1.0), 1.0), (np.repeat([0.0, 1.0], [40, 10]), 1.0)],
+                         ids=["25% floor at 0", "constant at 1", "0/1"])
+def test_auto_switches_a_broken_column_to_mid_rank(values: np.ndarray, share: float) -> None:
+    """Columns with patients at +-5.2 under today's method are switched; the reason gives the share.
+
+    Args:
+        values (np.ndarray): The column.
+        share (float): Its share of patients at +-5.2 with sklearn_quantile.
+    """
+    qt, scores, record = choose_normal_score("auto", _float32(values), 1000, 42)
+    assert isinstance(qt, MidRankNormalTransformer) and record["method"] == "mid_rank"
+    assert record["share_at_bound_with_sklearn"] == pytest.approx(share)
+    assert np.abs(scores).max() < 3 and f"{100 * share:.1f}%" in record["reason"]
+
+
+def test_auto_keeps_a_large_constant_that_sklearn_does_not_break() -> None:
+    """A constant column at 40 (float32): scikit-learn gives it 0, not -5.2, so auto keeps it."""
+    _, scores, record = choose_normal_score("auto", _float32(np.full(50, 40.0)), 1000, 42)
+    assert record["method"] == "sklearn_quantile" and np.all(scores == 0)
+
+
+def test_one_method_settings_apply_to_every_column() -> None:
+    """sklearn_quantile keeps a broken column as it is; mid_rank switches an ordinary one; both say why."""
+    _, scores, record = choose_normal_score("sklearn_quantile", _float32(LIKERT), 1000, 42)
+    assert record["method"] == "sklearn_quantile" and share_at_bound(scores) == pytest.approx(0.25)
+    assert record["reason"].startswith("set in the config")
+    qt, _, record = choose_normal_score("mid_rank", _float32(np.arange(100.0)), 1000, 42)
+    # unclipped: the lowest and the highest of 100 patients are at +-5.2 with sklearn_quantile
+    assert isinstance(qt, MidRankNormalTransformer) and record["share_at_bound_with_sklearn"] == 0.02
+
+
+def test_an_unknown_setting_is_refused_by_the_choice() -> None:
+    """A setting that does not exist: a ValueError naming the valid ones."""
+    with pytest.raises(ValueError, match="auto"):
+        choose_normal_score("ranks", _float32(LIKERT), 1000, 42)
+
+
+def test_share_at_bound_counts_both_sides_and_ignores_missing() -> None:
+    """Patients at -5.199 and +5.199 are counted; missing scores are not; no score gives 0."""
+    assert share_at_bound(np.array([-SKLEARN_BOUND, SKLEARN_BOUND, 0.0, np.nan])) == pytest.approx(2 / 3)
+    assert share_at_bound(np.array([np.nan])) == 0.0
+
+
+def test_the_printed_choices_hold_names_and_shares_only() -> None:
+    """auto: how many columns use each method, and the switched ones with their share; no value."""
+    choices = {"item": {"method": "mid_rank", "share_at_bound_with_sklearn": 0.25, "reason": "auto"},
+               "age": {"method": "sklearn_quantile", "share_at_bound_with_sklearn": 0.0, "reason": "auto"}}
+    text = describe_choices("auto", choices)
+    assert "1 of 2 columns use mid_rank, 1 use sklearn_quantile" in text and "item 25.0%" in text
+    assert "age" not in text
+
+
+def _likert_input(folder: Path) -> dict:
+    """The fake single CSV of the smoke test, plus a Likert-like continuous column with a 25 % floor at 0.
+
+    Args:
+        folder (Path): Where to write it.
+
+    Returns:
+        dict: The input section of the config.
+    """
+    columns = _fake_columns(N_PATIENTS, seed=0)
+    columns["item"] = ("continue", np.random.default_rng(3).choice(
+        ["0", "1", "2", "3", "4"], N_PATIENTS, p=[0.25, 0.3, 0.2, 0.15, 0.1]))
+    _write_csv(folder / "patients.csv", columns)
+    return {"mode": "single", "csv": str(folder / "patients.csv")}
+
+
+def test_build_dataset_with_auto_switches_only_the_broken_column(tmp_path: Path) -> None:
+    """auto on fake data: the Likert-like column uses mid_rank, the others keep exactly today's scores, and the
+    choices are saved with their reason.
+
+    Args:
+        tmp_path (Path): Temporary folder (pytest fixture).
+    """
+    built = {}
+    for setting in ("sklearn_quantile", "auto"):
+        folder = tmp_path / setting
+        folder.mkdir()
+        built[setting], _ = _build(folder, _likert_input, setting)
+    data = {k: pd.read_csv(e.dataset_csv, low_memory=False).iloc[1:] for k, e in built.items()}
+    record = json.loads(Path(built["auto"].normal_scores_json).read_text(encoding="utf-8"))
+    assert record["setting"] == "auto"
+    assert {c for c, r in record["columns"].items() if r["method"] == "mid_rank"} == {"item"}
+    assert data["auto"]["item"].astype(float).abs().max() < 3
+    assert data["sklearn_quantile"]["item"].astype(float).abs().max() == pytest.approx(SKLEARN_BOUND, abs=1e-3)
+    for col in ("age", "bmi", "score", "dose"):
+        pd.testing.assert_series_equal(data["auto"][col], data["sklearn_quantile"][col])
+
+
+def test_the_report_section_lists_each_column_and_why() -> None:
+    """The Preprocessing section: the setting, the counts, one row per column with its method and reason."""
+    record = {"setting": "auto", "columns": {
+        "item": {"method": "mid_rank", "share_at_bound_with_sklearn": 0.25,
+                 "reason": "auto: 25.0% of its patients at +-5.2 with sklearn_quantile, so mid_rank"},
+        "age": {"method": "sklearn_quantile", "share_at_bound_with_sklearn": 0.0,
+                "reason": "auto: no patient at +-5.2 with sklearn_quantile, so kept"}}}
+    page = _normal_scores_section_html(record)
+    assert "<b>auto</b>" in page and "1 of 2 columns use mid_rank" in page
+    assert page.index("<td>item</td>") < page.index("<td>age</td>")          # switched columns first
+    assert "25.0% of its patients" in page and "so kept" in page
+
+
+def test_the_report_section_of_an_older_experiment_says_it_is_not_recorded() -> None:
+    """No processed/normal_scores.json (older experiment): the section says so, every column used sklearn_quantile."""
+    page = _normal_scores_section_html(None)
+    assert "Not recorded" in page and "sklearn_quantile" in page and "<table>" not in page
+
+
+def test_the_config_accepts_auto(tmp_path: Path) -> None:
+    """preprocessing.normal_score: auto is a valid setting.
+
+    Args:
+        tmp_path (Path): Temporary folder (pytest fixture).
+    """
+    config = tmp_path / "cfg.yaml"
+    _tiny_config(config, _single_input(tmp_path))
+    assert load_config(str(config), ["preprocessing.normal_score=auto"]).preprocessing.normal_score == "auto"

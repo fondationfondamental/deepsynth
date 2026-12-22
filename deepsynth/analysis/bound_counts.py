@@ -31,18 +31,16 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 import numpy as np  # noqa: E402
 import pandas as pd  # noqa: E402
-from scipy.stats import norm  # noqa: E402
 
 from deepsynth.config import Config  # noqa: E402
 from deepsynth.evaluation.fidelity import load_synthetic  # noqa: E402
 from deepsynth.evaluation.tails import check_same_patients  # noqa: E402
 from deepsynth.experiment import Experiment, run_from_command_line  # noqa: E402
 from deepsynth.preprocessing.build_dataset import clip_continuous, load_raw_continuous  # noqa: E402
-from deepsynth.preprocessing.normal_score import normal_transformer  # noqa: E402
+from deepsynth.preprocessing.normal_score import (BOUND_TOLERANCE, SKLEARN_BOUND,  # noqa: E402
+                                                 normal_transformer)
 from deepsynth.report.generate import _ACTIVE, _CSS, _INK, _MUTED, _THIN, _fig_to_base64, _style_axes  # noqa: E402
 
-SKLEARN_BOUND = float(norm.ppf(1 - 1e-7))   # scikit-learn's bound for the normal output: 5.1993...
-TOLERANCE = 1e-3                             # a score this close to the bound counts as on it
 
 
 def bound_shares(scores: np.ndarray) -> tuple[float | None, float | None]:
@@ -57,8 +55,8 @@ def bound_shares(scores: np.ndarray) -> tuple[float | None, float | None]:
     observed = scores[~np.isnan(scores)]
     if observed.size == 0:
         return None, None
-    return (float(np.mean(observed <= -SKLEARN_BOUND + TOLERANCE)),
-            float(np.mean(observed >= SKLEARN_BOUND - TOLERANCE)))
+    return (float(np.mean(observed <= -SKLEARN_BOUND + BOUND_TOLERANCE)),
+            float(np.mean(observed >= SKLEARN_BOUND - BOUND_TOLERANCE)))
 
 
 def unclipped_bound_share(values: np.ndarray, n_quantiles: int, seed: int) -> float | None:
@@ -365,7 +363,7 @@ curve</b> (mean 0, spread 1): the median patient gets about 0, a patient above 9
 +2. On a bell curve almost everyone is between -3 and +3.</p>
 <p>scikit-learn's transform can give a column's lowest (or highest) patients the score <b>-5.2 (+5.2)</b>:
 on the float32 values of the pipeline, this happens when the lowest value is 0 or small (Likert items,
-sum scores, counts), to every patient of a constant column, and to both levels of a 0/1 column. If 15&nbsp;%
+sum scores, counts), to every patient of a constant column whose value is 0 or small, and to both levels of a 0/1 column. If 15&nbsp;%
 of the patients have the lowest value, 15&nbsp;% sit on an isolated point that a bell curve would give to
 1 patient in 10 million. The models cannot reproduce such a spike and smear it.</p>
 <p><b>Fix 1</b> (<code>preprocessing.normal_score: mid_rank</code>) gives tied patients the score of their

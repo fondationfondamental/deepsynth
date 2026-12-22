@@ -173,3 +173,5 @@ def test_the_whole_pipeline_runs_on_a_tiny_dataset(make_input: Callable[[Path], 
     report = (exp / "diffusion" / "report.html").read_text(encoding="utf-8")
     assert "Fidelity and privacy" in report and "Quality at each stage" in report
     assert "Latent spaces of the VAEs" in report and "Extreme values (tails)" in report
+    assert "Preprocessing: normal score of each column" in report
+    assert (exp / "processed" / "normal_scores.json").is_file()

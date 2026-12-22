@@ -40,6 +40,7 @@ Output
   <output_meta> : JSON legend (categorical/ordinal code -> original value)
   <output_qt>   : pickled dict of fitted normal-score transformers (continuous cols;
                   preprocessing.normal_score, see normal_score.py)
+  normal_scores.json : the normal score chosen for each column, and why (shown in the report)
 """
 
 import csv
@@ -55,7 +56,7 @@ import pandas as pd
 from deepsynth.config import Config
 from deepsynth.experiment import Experiment, run_from_command_line
 from deepsynth.preprocessing.data_types_file import check_csv_against_types, read_types_file
-from deepsynth.preprocessing.normal_score import normal_transformer
+from deepsynth.preprocessing.normal_score import choose_normal_score, describe_choices
 
 VALID_TYPES = {"cat", "ord", "continue", "heure"}   # the type labels of the input format
 
@@ -680,6 +681,7 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
     output_csv = experiment.dataset_csv
     output_meta = experiment.metadata_json
     output_qt = experiment.quantile_transformers
+    output_choices = experiment.normal_scores_json
 
     df_merged, metadata = read_input(
         mode=mode, input_csv=input_csv, types_file=types_file, data_dir=data_dir,
@@ -719,18 +721,23 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
     else:
         num_cols = continuous_cols
 
-    quantile_transformers = {}
+    # Normal score of each column: one method for all, or decided per column (auto); see normal_score.py
+    quantile_transformers, choices = {}, {}
     for i in range(X_num.shape[1]):
         col  = X_num[:, i]
         mask = ~np.isnan(col)
         if mask.sum() > 0:
-            qt = normal_transformer(normal_score, qt_n_quantiles, qt_seed, int(mask.sum()))
-            col[mask] = qt.fit_transform(col[mask].reshape(-1, 1)).flatten()
+            qt, scores, choices[num_cols[i]] = choose_normal_score(normal_score, col[mask].reshape(-1, 1),
+                                                                   qt_n_quantiles, qt_seed)
+            col[mask] = scores.flatten()
             quantile_transformers[num_cols[i]] = qt
         X_num[:, i] = col
 
     with open(output_qt, "wb") as f:
         pickle.dump(quantile_transformers, f)
+    print(describe_choices(normal_score, choices))
+    with open(output_choices, "w", encoding="utf-8") as f:
+        json.dump({"setting": normal_score, "columns": choices}, f, indent=2)
 
     # ------------------------------------------------------------------
     # Cat / Ord: dominance filter then encode

@@ -284,8 +284,9 @@ With these files, patient 1001 keeps `visitnum` 2 (age 35) and patient 1002 keep
 
 `build_dataset` (`deepsynth/preprocessing/build_dataset.py`):
 - drops columns with more than `max_missing` missing values, and cat/ord columns where one value exceeds `max_dominance`;
-- continuous: clipped to `clip_percentiles`, then mapped to N(0, 1) by `normal_score`: `sklearn_quantile` (today;
-  can send a floor level or a constant column to ±5.2) or `mid_rank` (each value gets the normal quantile of its
+- continuous: clipped to `clip_percentiles`, then mapped to N(0, 1) by `normal_score`: `auto` decides per column
+  (details: docs/modules/PREPROCESSING.md), or one method for all: `sklearn_quantile` (today;
+  can send a floor level at 0 or a small constant to ±5.2) or `mid_rank` (each value gets the normal quantile of its
   mid-rank; `deepsynth/preprocessing/normal_score.py`);
 - cat/ord: integer-encoded, missing = -1;
 - time (`heure`): sin/cos.

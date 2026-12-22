@@ -1116,6 +1116,64 @@ def _cell(x: float | int | str | None, fmt: str) -> str:
     return f"<td class='num'>{'n/a' if x is None or pd.isna(x) else format(x, fmt)}</td>"
 
 
+def _normal_scores_section_html(record: dict | None) -> str:
+    """The 'Preprocessing' section: the normal score of each continuous column, and why.
+
+    Args:
+        record (dict | None): processed/normal_scores.json written by build_dataset ({"setting", "columns":
+            column -> {method, share_at_bound_with_sklearn, reason}}); None for an experiment made before
+            this record existed.
+
+    Returns:
+        str: The HTML section.
+    """
+    intro = """<p>Before any model sees the data, each continuous column is turned into scores on a bell curve
+    (the median patient about 0, a patient above 98&nbsp;% of the others about +2). Two methods:</p>
+    <ul>
+      <li><b>sklearn_quantile</b> (scikit-learn): can put patients on the isolated score <b>-5.2 or +5.2</b>,
+      where a bell curve has 1 patient in 10 million: the lowest level of columns whose lowest value is 0 or
+      small (Likert items, sum scores), every patient of a constant column whose value is 0 or small, both levels of a 0/1 column. The
+      models cannot reproduce such a spike.</li>
+      <li><b>mid_rank</b>: tied patients get the score of their middle rank, next to the others (a 25&nbsp;%
+      floor: -1.15). On an ordinary column the scores are almost the same as sklearn_quantile.</li>
+    </ul>
+    <p>The setting <code>preprocessing.normal_score</code> uses one of them for every column, or
+    <b>auto</b>: each column is fitted with sklearn_quantile, and switched to mid_rank only if some of its
+    patients land on -5.2 or +5.2.</p>"""
+    if record is None:
+        return f"""<section id="preprocessing">
+    <h2>Preprocessing: normal score of each column</h2>
+    {intro}
+    <p class="note">Not recorded: this experiment was made before build_dataset saved
+    processed/normal_scores.json. Every continuous column used sklearn_quantile.</p>
+  </section>"""
+    columns = record["columns"]
+    mid = [c for c, r in columns.items() if r["method"] == "mid_rank"]
+    hit = [c for c, r in columns.items() if r["share_at_bound_with_sklearn"] > 0]
+    ordered = sorted(columns.items(), key=lambda kv: (kv[1]["method"] != "mid_rank",
+                                                      -kv[1]["share_at_bound_with_sklearn"], kv[0]))
+    rows = "".join(
+        f"<tr><td>{html.escape(name)}</td><td>{html.escape(r['method'])}</td>"
+        f"<td class='num'>{100 * r['share_at_bound_with_sklearn']:.1f}%</td><td>{html.escape(r['reason'])}</td></tr>"
+        for name, r in ordered)
+    return f"""<section id="preprocessing">
+    <h2>Preprocessing: normal score of each column</h2>
+    <ul>
+      <li>Setting: <b>{html.escape(record["setting"])}</b>. {len(mid)} of {len(columns)} columns use mid_rank,
+      {len(columns) - len(mid)} use sklearn_quantile.</li>
+      <li>{len(hit)} of {len(columns)} columns would have patients on -5.2 or +5.2 with sklearn_quantile.</li>
+    </ul>
+    {intro}
+    <table>
+      <thead><tr><th>Column</th><th>Method used</th>
+      <th title="share of the column's patients that sklearn_quantile puts on -5.2 or +5.2">% at ±5.2 with sklearn_quantile ⓘ</th>
+      <th>Why</th></tr></thead>
+      <tbody>{rows}</tbody>
+    </table>
+    <p class="note">Chosen by the step build_dataset; saved in processed/normal_scores.json.</p>
+  </section>"""
+
+
 def _tails_section_html(tail_scores: dict) -> str:
     """The 'Extreme values (tails)' section: per-stage table, worst variables, QQ plots, ratios, ordinal extremes.
 
@@ -1320,6 +1378,7 @@ def generate_html_report(
     stage_scores: dict | None = None,
     latent_scores: dict | None = None,
     tail_scores: dict | None = None,
+    normal_scores: dict | None = None,
 ) -> str:
     """
     Builds a self-contained HTML page (images inlined, a few lines of JavaScript for sorting and
@@ -1356,6 +1415,10 @@ def generate_html_report(
 
     `tail_scores`: the scores saved by evaluate_tails. If given, an "Extreme values (tails)" section shows
     them; if None, that section is left out.
+
+    `normal_scores`: processed/normal_scores.json of build_dataset (the normal score of each continuous
+    column, and why). A "Preprocessing" section always shows it; if None (an experiment made before this
+    record existed), the section says so.
 
     Any failure stops the function: no variable or section is skipped silently.
     Returns the output_path written.
@@ -1511,6 +1574,7 @@ def generate_html_report(
     if latent_scores is not None:
         latents_html = _latents_section_html(latent_scores)
         latents_nav = '<a href="#latents">Latent spaces</a>'
+    preprocessing_html = _normal_scores_section_html(normal_scores)
     tails_html, tails_nav = "", ""
     if tail_scores is not None:
         tails_html = _tails_section_html(tail_scores)
@@ -1535,6 +1599,7 @@ def generate_html_report(
     {tails_nav}
     {latents_nav}
     {stages_nav}
+    <a href="#preprocessing">Preprocessing</a>
     <a href="#variables">Variables</a>
     <a href="#distributions">Distributions</a>
     <a href="#correlations">Correlations</a>
@@ -1556,6 +1621,7 @@ def generate_html_report(
 {tails_html}
 {latents_html}
 {stages_html}
+{preprocessing_html}
   <section id="variables">
     <h2>Variables, ranked by distance</h2>
     <p class="note">The two distances are not on the same scale, so each bar is relative to the largest distance of its own metric.</p>
@@ -1691,6 +1757,10 @@ def write_report(cfg: Config, experiment: Experiment) -> None:
         tails = json.load(f)                      # saved by evaluate_tails
     with open(privacy_json, encoding="utf-8") as f:
         privacy = json.load(f)                    # saved by evaluate_privacy
+    normal_scores = None                          # saved by build_dataset; absent in older experiments
+    if os.path.isfile(experiment.normal_scores_json):
+        with open(experiment.normal_scores_json, encoding="utf-8") as f:
+            normal_scores = json.load(f)
     real, syn, column_types = read_report_inputs(real, synthetic, patient_id_name)
 
     generate_html_report(
@@ -1712,6 +1782,7 @@ def write_report(cfg: Config, experiment: Experiment) -> None:
         stage_scores=stages,
         latent_scores=latents,
         tail_scores=tails,
+        normal_scores=normal_scores,
     )
 
 

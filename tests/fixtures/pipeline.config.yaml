@@ -37,6 +37,7 @@ preprocessing:
   max_missing: 0.95           # drop columns with more than this share of missing values
   max_dominance: 0.98         # drop cat/ord columns where one value exceeds this share
   clip_percentiles: [2, 98]   # continuous columns are clipped to these percentiles
+  normal_score: sklearn_quantile
   quantile_transformer:
     n_quantiles: 1000
     seed: 42

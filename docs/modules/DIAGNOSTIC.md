@@ -237,6 +237,23 @@ Not a pipeline step. It checks how many dimensions the latents really use (plan:
 - Output: `diagnostics/latent_pca.json` and `diagnostics/latent_pca.png`. It writes aggregate numbers only, never a
   patient row.
 
+## Values on scikit-learn's ±5.2 bounds (`deepsynth/analysis/bound_counts.py`, run by hand)
+
+Not a pipeline step (plan: `docs/PREPROCESSING_FIXES_PLAN.md`, Fix 1).
+
+- Run: `.venv/bin/python -m deepsynth.analysis.bound_counts --config <config> --experiment experiments/<folder>`.
+- Why: scikit-learn's quantile transform can send a column's lowest or highest values to exactly ±5.199. On the
+  float32 values of `build_dataset`, this happens to:
+  - the lowest level of few-level columns (Likert items, sum scores);
+  - constant and two-value columns;
+  - the clipped minimum of some continuous columns (it depends on float rounding).
+- Output, per continuous column:
+  - the number of observed rows and of distinct values;
+  - the share of rows at −5.2 and at +5.2 in the experiment's dataset;
+  - the share at ±5.2 without the clip;
+  - the largest score `normal_score: mid_rank` would give.
+- It also writes `diagnostics/bound_counts.json`, with counts and shares only and no value.
+
 ## Tests
 
 - `tests/test_evaluation_steps.py`:

@@ -302,7 +302,7 @@ picks the same run itself, from the metrics file: the lowest score among the run
 
 | Step | Seeding |
 |---|---|
-| preprocessing | `QuantileTransformer(random_state=preprocessing.quantile_transformer.seed)` |
+| preprocessing | `QuantileTransformer(random_state=preprocessing.quantile_transformer.seed)` with `normal_score: sklearn_quantile`; nothing with `mid_rank` (no randomness) |
 | VAE search | before every candidate run: Python `random`, NumPy, torch, CUDA ← `first_seed + run` |
 | VAE training | before every run: NumPy, torch, CUDA ← `first_seed + run` (not Python `random`) |
 | VAE checks, decoders | NumPy, torch ← `decoding.seed` |

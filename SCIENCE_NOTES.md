@@ -14,6 +14,7 @@ Contents
 - Found during the refactoring (behaviour kept unchanged): 14–24
 - Found with the stage and latent checks: 25 the decoded tables use different decoding rules, **26 the continuous
   latents are random draws**
+- Found with the tail checks: **27 the quantile transform sends every minimum and maximum value to ±5.2**
 
 > **⚠ High impact: read §26 first.** The fusion and the diffusion learn the categorical latents as the encoder's
 > means, but the continuous latents as one random draw per patient. The two halves of the joint latents are not the
@@ -468,3 +469,46 @@ the checkpoint of the **best** epoch.
 
 (A) and (B) change the fusion, the diffusion and every later result. Decide it together with §14, so that the saved
 latents and the decoder come from the same weights.
+
+---
+
+### 27. The quantile transform sends every minimum and maximum value to ±5.2
+**What the code does.** `build_dataset` turns each continuous (and time) column into a normal score with
+scikit-learn's `QuantileTransformer(output_distribution="normal")` (`deepsynth/preprocessing/build_dataset.py`,
+continuous block). It first turns a value into its rank fraction u (0 = smallest, 1 = largest), then into
+z = Φ⁻¹(u). Φ⁻¹(0) and Φ⁻¹(1) are −∞ and +∞, so scikit-learn caps them. In the installed version (1.5.2,
+`.venv/lib/python3.10/site-packages/sklearn/preprocessing/_data.py`, `_transform_col`, lines ~2827–2862):
+
+```python
+BOUNDS_THRESHOLD = 1e-7                                            # line 47
+lower_bounds_idx = X_col - BOUNDS_THRESHOLD < lower_bound_x        # value == fitted minimum
+upper_bounds_idx = X_col + BOUNDS_THRESHOLD > upper_bound_x        # value == fitted maximum
+...
+X_col[upper_bounds_idx] = upper_bound_y                            # u = 1
+X_col[lower_bounds_idx] = lower_bound_y                            # u = 0
+X_col = stats.norm.ppf(X_col)
+clip_min = stats.norm.ppf(BOUNDS_THRESHOLD - np.spacing(1))        # ≈ −5.199
+clip_max = stats.norm.ppf(1 - (BOUNDS_THRESHOLD - np.spacing(1)))  # ≈ +5.199
+X_col = np.clip(X_col, clip_min, clip_max)
+```
+
+So **every value equal to the column's minimum goes to −5.199 and every value equal to its maximum to +5.199**,
+whatever the number of patients.
+
+**What it does, with an example.** `wurstot` has 263 observed values. Its second-largest patient gets
+u ≈ 262/263, z ≈ +2.7; its largest gets z = +5.2. Nobody sits between 2.7 and 5.2: one patient looks 2.5 standard
+deviations further out than the next one, even if the raw values differ by one point. The same happens at the
+bottom. It is visible in the report as isolated bars at ±5.2 (e.g. psqi_, wurstot, ctq33 in the no-clip run
+2026-12-21_schizo-tails-noclip_2). Consequences:
+- the VAEs and the diffusion are trained on artificial outliers at ±5.2 that a smooth model cannot reproduce;
+- **ties**: all patients sharing the minimum or the maximum land at ±5.2 together: a scale floor or ceiling (e.g. a
+  Likert item where 25 % answer the lowest level), or, with `preprocessing.clip_percentiles` other than [0, 100],
+  every value piled onto the clip bound (about 2 % per side with [2, 98]);
+- a constant column (e.g. `eq5d_` in FACE-SZ: real −5.20 ± 0.00) is entirely at −5.199.
+
+**Possible fix.** A mid-rank normal score: u = (rank − 0.5) / n (ties get their average rank), z = Φ⁻¹(u). The ends
+never reach 0 or 1: for n = 263 the largest value maps to ≈ +2.9 (next ≈ +2.5); for n = 2,311 to ≈ +3.5 (next
+≈ +3.2). The order of the patients is unchanged and the inverse transform still maps back into the observed range.
+
+**Decide:** keep scikit-learn's transform (and state the artefact), or switch to the mid-rank normal score. Switching
+changes the processed data and every later result. Plan: `docs/PREPROCESSING_FIXES_PLAN.md`.

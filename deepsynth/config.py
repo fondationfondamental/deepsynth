@@ -31,6 +31,9 @@ from deepsynth.utils.search_grid import SEARCH_KEYS
 from deepsynth.utils.score_config import SCORE_KEYS
 from deepsynth.utils.training_config import TRAINING_KEYS
 
+# preprocessing.normal_score: how continuous columns are mapped to N(0, 1) (deepsynth/preprocessing/normal_score.py)
+NORMAL_SCORES = ("sklearn_quantile", "mid_rank")
+
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")    # run name (used in a folder name)
 IDENT_RE = re.compile(r"^[A-Za-z0-9_]+$")    # column-name prefixes, column names, phase names
 LOWER_IDENT_RE = re.compile(r"^[a-z0-9_]+$")  # names given to columns (the input column names are read in lower case)
@@ -439,6 +442,7 @@ def _validate(v: _Validator) -> None:
     if not ok:
         v.problems.append("preprocessing.clip_percentiles: expected [lower, upper] "
                           f"with 0 <= lower < upper <= 100, got {clip!r}")
+    v.choice("preprocessing.normal_score", NORMAL_SCORES)
     v.integer("preprocessing.quantile_transformer.n_quantiles", minimum=2)
     v.integer("preprocessing.quantile_transformer.seed")
 
@@ -736,7 +740,11 @@ def load_config(path: str, overrides: tuple[str, ...] | list[str] = ()) -> Confi
     try:
         return _read_config(path, overrides)
     except ConfigError as error:
-        sys.exit(f"ERROR: invalid config ({len(error.problems)} problem(s)):\n  - " + "\n  - ".join(error.problems))
+        message = f"ERROR: invalid config ({len(error.problems)} problem(s)):\n  - " + "\n  - ".join(error.problems)
+        if any("required (missing or empty)" in p for p in error.problems):
+            message += ("\n\nPlease update your config: add the missing keys, with the values of "
+                        "run.config.example.yaml (they keep the behaviour of runs made before the key existed).")
+        sys.exit(message)
 
 
 def _git_commit(root: Path = Path(".")) -> str | None:

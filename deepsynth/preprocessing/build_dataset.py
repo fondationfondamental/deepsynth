@@ -38,7 +38,8 @@ Output
 ------
   <output_csv>  Row 0 : metadata (column types), Row 1+ : encoded patient data
   <output_meta> : JSON legend (categorical/ordinal code -> original value)
-  <output_qt>   : pickled dict of fitted QuantileTransformers (continuous cols)
+  <output_qt>   : pickled dict of fitted normal-score transformers (continuous cols;
+                  preprocessing.normal_score, see normal_score.py)
 """
 
 import csv
@@ -50,11 +51,11 @@ from functools import reduce
 
 import numpy as np
 import pandas as pd
-from sklearn.preprocessing import QuantileTransformer
 
 from deepsynth.config import Config
 from deepsynth.experiment import Experiment, run_from_command_line
 from deepsynth.preprocessing.data_types_file import check_csv_against_types, read_types_file
+from deepsynth.preprocessing.normal_score import normal_transformer
 
 VALID_TYPES = {"cat", "ord", "continue", "heure"}   # the type labels of the input format
 
@@ -606,6 +607,24 @@ def continuous_to_numeric(df: pd.DataFrame, cols: list[str]) -> None:
         )
 
 
+def clip_continuous(values: np.ndarray, lower: float, upper: float) -> np.ndarray:
+    """Clip each column to its own percentiles (preprocessing.clip_percentiles), ignoring missing values.
+
+    Args:
+        values (np.ndarray): The continuous values, shape (patients, columns); NaN = missing. Changed in place.
+        lower (float): The lower percentile, e.g. 2.
+        upper (float): The upper percentile, e.g. 98.
+
+    Returns:
+        np.ndarray: The same array, clipped (missing values stay missing; an empty column is left as is).
+    """
+    for i in range(values.shape[1]):
+        col = values[:, i]
+        if (~np.isnan(col)).sum() > 0:
+            values[:, i] = np.clip(col, np.nanpercentile(col, lower), np.nanpercentile(col, upper))
+    return values
+
+
 def load_raw_continuous(cfg: Config) -> pd.DataFrame:
     """The real continuous values in original units, before any clipping (used by evaluate_tails).
 
@@ -655,6 +674,7 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
     max_missing = pre.max_missing
     max_dominance = pre.max_dominance
     clip_lower, clip_upper = pre.clip_percentiles
+    normal_score = pre.normal_score
     qt_n_quantiles = pre.quantile_transformer.n_quantiles
     qt_seed = pre.quantile_transformer.seed
     output_csv = experiment.dataset_csv
@@ -677,17 +697,11 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
           f"{len(cat_cols)} cat, {len(ord_cols)} ord, {len(time_cols)} heure")
 
     # ------------------------------------------------------------------
-    # Continuous: clip + QuantileTransformer
+    # Continuous: clip + normal score (preprocessing.normal_score)
     # ------------------------------------------------------------------
     continuous_to_numeric(df_merged, continuous_cols)
 
-    X_num_raw = df_merged[continuous_cols].to_numpy(dtype=np.float32)
-    for i in range(X_num_raw.shape[1]):
-        col = X_num_raw[:, i]
-        valid = ~np.isnan(col)
-        if valid.sum() > 0:
-            X_num_raw[:, i] = np.clip(col, np.nanpercentile(col, clip_lower),
-                                           np.nanpercentile(col, clip_upper))
+    X_num_raw = clip_continuous(df_merged[continuous_cols].to_numpy(dtype=np.float32), clip_lower, clip_upper)
 
     # Time columns → sin/cos
     time_features, time_names = [], []
@@ -710,11 +724,7 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
         col  = X_num[:, i]
         mask = ~np.isnan(col)
         if mask.sum() > 0:
-            qt = QuantileTransformer(
-                n_quantiles=min(qt_n_quantiles, int(mask.sum())),
-                output_distribution="normal",
-                random_state=qt_seed,
-            )
+            qt = normal_transformer(normal_score, qt_n_quantiles, qt_seed, int(mask.sum()))
             col[mask] = qt.fit_transform(col[mask].reshape(-1, 1)).flatten()
             quantile_transformers[num_cols[i]] = qt
         X_num[:, i] = col

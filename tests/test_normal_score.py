@@ -1,0 +1,312 @@
+"""The normal score of continuous columns (preprocessing.normal_score) and the +-5.2 diagnostic, on fake data only."""
+
+import json
+import pickle
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import pytest
+from scipy.stats import norm
+from sklearn.preprocessing import QuantileTransformer
+
+from deepsynth.analysis.bound_counts import (SKLEARN_BOUND, bound_counts, bound_counts_table, bound_shares, describe,
+                                             mid_rank_max)
+from deepsynth.config import load_config
+from deepsynth.experiment import Experiment
+from deepsynth.preprocessing.build_dataset import build_dataset, clip_continuous, load_raw_continuous
+from deepsynth.preprocessing.decode_dataset import inverse_quantile
+from deepsynth.preprocessing.normal_score import MidRankNormalTransformer, normal_transformer
+from test_pipeline_smoke import ROOT, _single_input, _tables_input, _tiny_config
+
+
+def _col(values: list[float] | np.ndarray) -> np.ndarray:
+    """Values as one column of shape (n, 1).
+
+    Args:
+        values (list[float] | np.ndarray): The values.
+
+    Returns:
+        np.ndarray: Shape (n, 1).
+    """
+    return np.asarray(values, dtype=np.float64).reshape(-1, 1)
+
+
+# ---- MidRankNormalTransformer ----------------------------------------------------------------------
+
+def test_scores_increase_with_the_values_and_come_back() -> None:
+    """Scores are strictly increasing in the values; inverse(transform(x)) gives the training values back."""
+    x = np.random.default_rng(0).gamma(2.0, 10.0, size=263)
+    qt = MidRankNormalTransformer()
+    z = qt.fit_transform(_col(x)).ravel()
+    order = np.argsort(x)
+    assert np.all(np.diff(z[order]) > 0)
+    np.testing.assert_allclose(qt.inverse_transform(z.reshape(-1, 1)).ravel(), x)
+
+
+def test_the_extreme_of_n_distinct_values_is_at_the_mid_rank_quantile() -> None:
+    """n distinct values: the largest gets Phi^-1(1 - 0.5/n), the next Phi^-1(1 - 1.5/n); 263 -> 2.89 and 2.53."""
+    x = np.arange(263, dtype=float)
+    z = MidRankNormalTransformer().fit_transform(_col(x)).ravel()
+    assert z[-1] == pytest.approx(norm.ppf(1 - 0.5 / 263)) and z[-1] == pytest.approx(2.89, abs=0.01)
+    assert z[-2] == pytest.approx(2.53, abs=0.01)
+    assert z[0] == pytest.approx(-z[-1])                    # symmetric
+
+
+def test_tied_values_share_one_score_next_to_their_neighbours() -> None:
+    """Rows on a clip value (ties) share the score of their mid-rank, not an isolated +-5.2."""
+    x = np.r_[np.full(5, -1.0), np.linspace(0, 1, 90), np.full(5, 2.0)]    # 5 % on each "clip" value
+    z = MidRankNormalTransformer().fit_transform(_col(x)).ravel()
+    assert len(set(z[:5])) == 1 and len(set(z[-5:])) == 1
+    assert z[-1] == pytest.approx(norm.ppf(1 - 2.5 / 100))
+    assert z[-1] - z[-6] < 0.5                              # close to the largest untied value
+
+
+def test_a_floor_level_gets_the_score_of_its_mid_rank() -> None:
+    """A Likert-like column with 25 % of its rows on the lowest level: they score Phi^-1(0.125) = -1.15, not -5.2."""
+    x = np.repeat([0.0, 1.0, 2.0, 3.0, 4.0], [25, 30, 20, 15, 10])
+    z = MidRankNormalTransformer().fit_transform(_col(x)).ravel()
+    np.testing.assert_allclose(z[x == 0], norm.ppf(0.125))
+    assert z.max() == pytest.approx(norm.ppf(1 - 0.05))
+
+
+def test_a_constant_column_scores_zero_and_two_values_two_points() -> None:
+    """One distinct value: score 0, never +-5.2. Two values 50/50: +-Phi^-1(0.75) = +-0.674."""
+    assert np.all(MidRankNormalTransformer().fit_transform(_col(np.full(20, 3.0))) == 0)
+    z = MidRankNormalTransformer().fit_transform(_col([1.0, 2.0] * 10)).ravel()
+    np.testing.assert_allclose(sorted(set(z)), [-norm.ppf(0.75), norm.ppf(0.75)])
+
+
+def test_a_constant_column_comes_back_to_its_value() -> None:
+    """One distinct value: every score maps back to it."""
+    qt = MidRankNormalTransformer().fit(_col(np.full(10, 7.5)))
+    assert np.all(qt.inverse_transform(_col([-3.0, 0.0, 4.0])) == 7.5)
+
+
+def test_values_between_and_outside_the_training_range() -> None:
+    """Between two training values: linear interpolation. Outside: the score (or value) of the nearest end."""
+    qt = MidRankNormalTransformer().fit(_col([0.0, 10.0, 20.0]))
+    z = qt.transform(_col([5.0, -100.0, 100.0])).ravel()
+    assert z[0] == pytest.approx(norm.ppf(1 / 6) / 2)      # halfway between Phi^-1(1/6) (for 0) and 0 (for 10)
+    assert z[1] == pytest.approx(norm.ppf(1 / 6)) and z[2] == pytest.approx(norm.ppf(5 / 6))
+    back = qt.inverse_transform(_col([-9.0, 9.0])).ravel()
+    assert back.tolist() == [0.0, 20.0]                     # never leaves the observed range
+
+
+def test_missing_values_stay_missing() -> None:
+    """NaN in transform and inverse_transform stays NaN; the other values are mapped."""
+    qt = MidRankNormalTransformer().fit(_col([1.0, 2.0, 3.0]))
+    z = qt.transform(_col([np.nan, 2.0])).ravel()
+    assert np.isnan(z[0]) and z[1] == 0.0
+    assert np.isnan(qt.inverse_transform(_col([np.nan])).ravel()[0])
+
+
+def test_a_pickled_transformer_gives_the_same_scores() -> None:
+    """Saved and loaded (as in quantile_transformers.pkl): the same scores and values."""
+    x = _col(np.random.default_rng(1).normal(size=50))
+    qt = MidRankNormalTransformer().fit(x)
+    again = pickle.loads(pickle.dumps(qt))
+    np.testing.assert_array_equal(again.transform(x), qt.transform(x))
+    np.testing.assert_array_equal(again.inverse_transform(_col([0.3])), qt.inverse_transform(_col([0.3])))
+
+
+@pytest.mark.parametrize("x", [np.array([[1.0, np.nan]]).T, np.empty((0, 1)), np.ones((4, 2)), np.ones(4),
+                               _col([1.0, np.inf])],
+                         ids=["nan", "empty", "two columns", "1-D", "infinite"])
+def test_invalid_training_values_are_refused(x: np.ndarray) -> None:
+    """fit refuses missing or infinite values, no value, and anything but one column.
+
+    Args:
+        x (np.ndarray): The invalid values.
+    """
+    with pytest.raises(ValueError):
+        MidRankNormalTransformer().fit(x)
+
+
+def test_an_unfitted_transformer_is_refused() -> None:
+    """transform or inverse_transform before fit: a ValueError that says to fit first."""
+    with pytest.raises(ValueError, match="fit"):
+        MidRankNormalTransformer().transform(_col([1.0]))
+    with pytest.raises(ValueError, match="fit"):
+        MidRankNormalTransformer().inverse_transform(_col([1.0]))
+
+
+# ---- the switch ------------------------------------------------------------------------------------
+
+def test_sklearn_quantile_builds_todays_transformer() -> None:
+    """sklearn_quantile: the same QuantileTransformer as before the switch (quantiles capped at the rows)."""
+    qt = normal_transformer("sklearn_quantile", 1000, 42, 263)
+    assert isinstance(qt, QuantileTransformer)
+    assert qt.get_params() == QuantileTransformer(n_quantiles=263, output_distribution="normal",
+                                                  random_state=42).get_params()
+    assert isinstance(normal_transformer("mid_rank", 1000, 42, 263), MidRankNormalTransformer)
+
+
+def test_an_unknown_normal_score_is_refused(tmp_path: Path) -> None:
+    """normal_transformer and the config both refuse a kind that does not exist.
+
+    Args:
+        tmp_path (Path): Temporary folder (pytest fixture).
+    """
+    with pytest.raises(ValueError, match="mid_rank"):
+        normal_transformer("ranks", 1000, 42, 10)
+    config = tmp_path / "cfg.yaml"
+    _tiny_config(config, _single_input(tmp_path))
+    with pytest.raises(SystemExit, match="preprocessing.normal_score"):
+        load_config(str(config), ["preprocessing.normal_score=ranks"])
+
+
+def _build(tmp_path: Path, make_input, normal_score: str) -> tuple[Experiment, str]:
+    """Build the processed dataset of fake data with a normal score.
+
+    Args:
+        tmp_path (Path): Temporary folder.
+        make_input: Writes the fake input and gives the input section (_single_input or _tables_input).
+        normal_score (str): preprocessing.normal_score.
+
+    Returns:
+        tuple[Experiment, str]: The experiment, and the config path.
+    """
+    config = tmp_path / "cfg.yaml"
+    _tiny_config(config, make_input(tmp_path))
+    experiment = Experiment(tmp_path / "experiment")
+    experiment.create()
+    build_dataset(load_config(str(config), [f"preprocessing.normal_score={normal_score}",
+                                            "preprocessing.quantile_transformer.n_quantiles=1000"]), experiment)
+    return experiment, str(config)
+
+
+@pytest.mark.parametrize("make_input", [_single_input, _tables_input], ids=["single_csv", "tables_with_visits"])
+def test_sklearn_quantile_is_todays_transform(make_input, tmp_path: Path) -> None:
+    """The default: each column is today's QuantileTransformer fitted on the clipped float32 values.
+
+    Args:
+        make_input: Writes the fake input (both input modes).
+        tmp_path (Path): Temporary folder (pytest fixture).
+    """
+    experiment, config = _build(tmp_path, make_input, "sklearn_quantile")
+    with open(experiment.metadata_json, encoding="utf-8") as f:
+        continuous_cols = json.load(f)["continuous_cols"]
+    with open(experiment.quantile_transformers, "rb") as f:     # written by build_dataset just above
+        transformers = pickle.load(f)
+    data = pd.read_csv(experiment.dataset_csv, low_memory=False).iloc[1:]
+    clipped = clip_continuous(load_raw_continuous(load_config(config)).to_numpy(dtype=np.float32), 2.0, 98.0)
+    for i, col in enumerate(continuous_cols):
+        assert isinstance(transformers[col], QuantileTransformer)
+        values = clipped[:, i]
+        observed = ~np.isnan(values)
+        expected = QuantileTransformer(n_quantiles=int(observed.sum()), output_distribution="normal",
+                                       random_state=42).fit_transform(values[observed].reshape(-1, 1)).ravel()
+        np.testing.assert_allclose(data[col].astype(float).to_numpy()[observed], expected, rtol=1e-5, atol=1e-6)
+
+
+@pytest.mark.parametrize("make_input", [_single_input, _tables_input], ids=["single_csv", "tables_with_visits"])
+def test_mid_rank_has_no_isolated_bound_and_decodes_to_the_clipped_values(make_input, tmp_path: Path) -> None:
+    """mid_rank: no score near +-5.2, and decoding the processed scores gives the clipped values back.
+
+    Args:
+        make_input: Writes the fake input (both input modes).
+        tmp_path (Path): Temporary folder (pytest fixture).
+    """
+    experiment, config = _build(tmp_path, make_input, "mid_rank")
+    with open(experiment.metadata_json, encoding="utf-8") as f:
+        continuous_cols = json.load(f)["continuous_cols"]
+    with open(experiment.quantile_transformers, "rb") as f:     # written by build_dataset just above
+        transformers = pickle.load(f)
+    data = pd.read_csv(experiment.dataset_csv, low_memory=False).iloc[1:]
+    scores = data[continuous_cols].astype(float)
+    assert scores.abs().max().max() < 3
+    raw = load_raw_continuous(load_config(config))
+    clipped = clip_continuous(raw.to_numpy(dtype=np.float32), 2.0, 98.0)
+    for i, col in enumerate(continuous_cols):
+        back = inverse_quantile(scores[col].to_numpy(), transformers[col])
+        np.testing.assert_allclose(back, clipped[:, i], rtol=1e-6, equal_nan=True)
+
+
+# ---- the +-5.2 diagnostic --------------------------------------------------------------------------
+
+def test_bound_shares_count_each_side() -> None:
+    """Shares of the observed scores at -5.199 and +5.199; missing scores are not counted."""
+    z = np.array([-SKLEARN_BOUND, -SKLEARN_BOUND, 0.0, 1.0, SKLEARN_BOUND, np.nan])
+    assert bound_shares(z) == (0.4, 0.2)
+    assert bound_shares(np.array([np.nan])) == (None, None)
+
+
+def test_mid_rank_max_of_distinct_values() -> None:
+    """The largest mid-rank score of n distinct values is Phi^-1(1 - 0.5/n); no value: None."""
+    assert mid_rank_max(np.arange(100.0)) == pytest.approx(norm.ppf(1 - 0.5 / 100))
+    assert mid_rank_max(np.array([np.nan])) is None
+
+
+def test_the_table_sees_a_floor_level_on_the_bound() -> None:
+    """A Likert-like column (25 % floor), float32 as in build_dataset: today the floor rows sit at -5.199; the
+    table counts them, with and without the clip, and gives the mid-rank extreme instead."""
+    x = np.repeat([0.0, 1.0, 2.0, 3.0, 4.0], [125, 150, 100, 75, 50])
+    raw = pd.DataFrame({"item": np.random.default_rng(0).permutation(x)})
+    clipped = clip_continuous(raw.to_numpy(dtype=np.float32), 2.0, 98.0)
+    processed = pd.DataFrame({"item": QuantileTransformer(n_quantiles=500, output_distribution="normal",
+                                                          random_state=42).fit_transform(clipped).ravel()})
+    row = bound_counts_table(raw, processed, (2.0, 98.0), 1000, 42)[0]
+    assert row["observed"] == 500 and row["distinct"] == 5
+    assert row["low"] == pytest.approx(0.25) and row["high"] == 0.0
+    assert row["no_clip"] == pytest.approx(0.25)
+    assert row["mid_rank_max"] == pytest.approx(norm.ppf(1 - 0.05))
+
+
+def test_the_table_refuses_tables_that_do_not_match() -> None:
+    """Different columns or rows in the raw and processed tables: a ValueError."""
+    with pytest.raises(ValueError):
+        bound_counts_table(pd.DataFrame({"a": [1.0, 2.0]}), pd.DataFrame({"b": [0.0, 1.0]}), (2.0, 98.0), 10, 0)
+
+
+def test_the_diagnostic_prints_and_saves_no_value(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """On a built experiment: one line per continuous column, counts and shares only, saved as JSON.
+
+    Args:
+        tmp_path (Path): Temporary folder (pytest fixture).
+        capsys (pytest.CaptureFixture[str]): Captured output (pytest fixture).
+    """
+    experiment, config = _build(tmp_path, _single_input, "sklearn_quantile")
+    capsys.readouterr()
+    bound_counts(load_config(config), experiment)
+    printed = capsys.readouterr().out
+    saved = Path(experiment.bound_counts_json).read_text(encoding="utf-8")
+    raw = load_raw_continuous(load_config(config))
+    # the fake values with decimals (e.g. a BMI of 25.43): none may appear in what is printed or saved
+    values = {f"{v:g}" for v in raw.to_numpy().ravel() if not np.isnan(v) and abs(v) >= 10 and v != round(v)}
+    assert not [v for v in values if v in printed or v in saved]
+    assert all(c in printed for c in raw.columns)
+    assert describe(json.loads(saved)["columns"]).splitlines()[0] in printed
+
+
+def test_the_diagnostic_names_the_missing_step(tmp_path: Path) -> None:
+    """An experiment without its processed dataset: the error names build_dataset.
+
+    Args:
+        tmp_path (Path): Temporary folder (pytest fixture).
+    """
+    config = tmp_path / "cfg.yaml"
+    _tiny_config(config, _single_input(tmp_path))
+    experiment = Experiment(tmp_path / "experiment")
+    experiment.create()
+    with pytest.raises(FileNotFoundError, match="build_dataset"):
+        bound_counts(load_config(str(config)), experiment)
+
+
+@pytest.mark.slow
+def test_the_whole_pipeline_runs_with_mid_rank(tmp_path: Path) -> None:
+    """run_pipeline.py runs to the end with preprocessing.normal_score = mid_rank.
+
+    Args:
+        tmp_path (Path): Temporary folder (pytest fixture); the experiment folder is created in it.
+    """
+    config = tmp_path / "smoke.config.yaml"
+    _tiny_config(config, _single_input(tmp_path))
+    done = subprocess.run([sys.executable, str(ROOT / "run_pipeline.py"), "--config", str(config),
+                           "--set", "preprocessing.normal_score=mid_rank"],
+                          cwd=tmp_path, capture_output=True, text=True, timeout=1800)
+    assert done.returncode == 0, f"the pipeline failed:\n{done.stdout[-3000:]}\n{done.stderr[-3000:]}"
+    exp = next((tmp_path / "experiments").iterdir())
+    assert (exp / "diffusion" / "report.html").is_file()

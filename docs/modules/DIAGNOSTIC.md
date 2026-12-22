@@ -252,7 +252,9 @@ Not a pipeline step (plan: `docs/PREPROCESSING_FIXES_PLAN.md`, Fix 1).
   - the share of rows at −5.2 and at +5.2 in the experiment's dataset;
   - the share at ±5.2 without the clip;
   - the largest score `normal_score: mid_rank` would give.
-- It also writes `diagnostics/bound_counts.json`, with counts and shares only and no value.
+- Output: `diagnostics/bound_counts.html` (sentences, a bar chart of the affected columns, histograms of the
+  6 worst columns today and with `mid_rank`, the table with a hint on each header) and
+  `diagnostics/bound_counts.json`. Counts and shares only: no patient value.
 
 ## Tests
 

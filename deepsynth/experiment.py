@@ -86,6 +86,7 @@ class Experiment:
         self.latent_pca_json = p("diagnostics", "latent_pca.json")
         self.latent_pca_png = p("diagnostics", "latent_pca.png")
         self.bound_counts_json = p("diagnostics", "bound_counts.json")
+        self.bound_counts_html = p("diagnostics", "bound_counts.html")
 
     @classmethod
     def new(cls, name: str) -> "Experiment":

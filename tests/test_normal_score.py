@@ -12,8 +12,9 @@ import pytest
 from scipy.stats import norm
 from sklearn.preprocessing import QuantileTransformer
 
-from deepsynth.analysis.bound_counts import (SKLEARN_BOUND, bound_counts, bound_counts_table, bound_shares, describe,
-                                             mid_rank_max)
+from deepsynth.analysis.bound_counts import (HIST_EDGES, SKLEARN_BOUND, affected, bound_counts, bound_counts_table,
+                                             bound_shares, column_arrays, histograms, mid_rank_max, score_histogram,
+                                             sentences, write_page)
 from deepsynth.config import load_config
 from deepsynth.experiment import Experiment
 from deepsynth.preprocessing.build_dataset import build_dataset, clip_continuous, load_raw_continuous
@@ -262,7 +263,7 @@ def test_the_table_refuses_tables_that_do_not_match() -> None:
 
 
 def test_the_diagnostic_prints_and_saves_no_value(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """On a built experiment: one line per continuous column, counts and shares only, saved as JSON.
+    """On a built experiment: sentences in the terminal, a page and a JSON; no patient value anywhere.
 
     Args:
         tmp_path (Path): Temporary folder (pytest fixture).
@@ -273,12 +274,89 @@ def test_the_diagnostic_prints_and_saves_no_value(tmp_path: Path, capsys: pytest
     bound_counts(load_config(config), experiment)
     printed = capsys.readouterr().out
     saved = Path(experiment.bound_counts_json).read_text(encoding="utf-8")
+    page = Path(experiment.bound_counts_html).read_text(encoding="utf-8")
     raw = load_raw_continuous(load_config(config))
     # the fake values with decimals (e.g. a BMI of 25.43): none may appear in what is printed or saved
     values = {f"{v:g}" for v in raw.to_numpy().ravel() if not np.isnan(v) and abs(v) >= 10 and v != round(v)}
-    assert not [v for v in values if v in printed or v in saved]
-    assert all(c in printed for c in raw.columns)
-    assert describe(json.loads(saved)["columns"]).splitlines()[0] in printed
+    assert not [v for v in values if v in printed or v in saved or v in page]
+    assert "continuous columns have patients at +-5.2" in printed and experiment.bound_counts_html in printed
+    assert all(c in page for c in raw.columns)
+
+
+def _likert_experiment() -> tuple[list[dict[str, object]], dict[str, dict[str, list[int]]]]:
+    """Fake columns built as build_dataset does (float32, p2/p98 clip, today's transform): a Likert-like item with
+    a 25 % floor at 0, a constant column, and an ordinary continuous column.
+
+    Returns:
+        tuple[list[dict[str, object]], dict[str, dict[str, list[int]]]]: The table rows and the histograms.
+    """
+    rng = np.random.default_rng(0)
+    raw = pd.DataFrame({"item": np.repeat([0.0, 1.0, 2.0, 3.0, 4.0], [100, 120, 80, 60, 40]),
+                        "constant": np.full(400, 1.0), "age": rng.normal(40, 12, 400).round(1)})
+    clipped = clip_continuous(raw.to_numpy(dtype=np.float32), 2.0, 98.0)
+    processed = pd.DataFrame({c: QuantileTransformer(n_quantiles=400, output_distribution="normal", random_state=42)
+                              .fit_transform(clipped[:, [i]]).ravel() for i, c in enumerate(raw.columns)})
+    rows = bound_counts_table(raw, processed, (2.0, 98.0), 1000, 42)
+    _, clipped, scores = column_arrays(raw, processed, (2.0, 98.0))
+    return rows, histograms([str(r["column"]) for r in affected(rows)], list(raw.columns), clipped, scores)
+
+
+def test_affected_columns_are_ranked_worst_first() -> None:
+    """The constant column (100 %) first, then the 25 % floor; the ordinary continuous column is not affected."""
+    rows, _ = _likert_experiment()
+    assert [r["column"] for r in affected(rows)] == ["constant", "item"]
+    assert affected(rows)[1]["low"] == pytest.approx(0.25)
+
+
+def test_the_sentences_name_the_worst_column_and_the_fix() -> None:
+    """Counts of affected columns, the worst with its share and count, and the largest mid_rank score."""
+    rows, _ = _likert_experiment()
+    text = sentences(rows, "sklearn_quantile")
+    assert text[0].startswith("2 of 3 continuous columns have patients at +-5.2")
+    assert "constant, 100.0% of its patients (400 of 400)" in text[1]
+    assert "beyond +-2.3" in text[2]
+    assert sentences([], "mid_rank") == ["0 of 0 continuous columns have patients at +-5.2 in this experiment "
+                                         "(normal_score: mid_rank). On a bell curve, about 1 patient in 10 million "
+                                         "would be that far."]
+
+
+def test_the_histograms_count_every_patient_and_move_the_floor() -> None:
+    """Each histogram counts every observed patient; today the floor is in the -5.2 interval, with mid_rank not."""
+    _, hists = _likert_experiment()
+    bound_bin = int(np.searchsorted(HIST_EDGES, -SKLEARN_BOUND)) - 1
+    item = hists["item"]
+    assert sum(item["experiment"]) == sum(item["mid_rank"]) == 400
+    assert item["experiment"][bound_bin] == 100 and item["mid_rank"][bound_bin] == 0
+    assert score_histogram(np.array([np.nan, 9.0, -9.0]))[0] == 1      # outside the range: the end intervals
+
+
+def test_the_page_shows_the_graphs_and_the_table(tmp_path: Path) -> None:
+    """The page holds the sentences, the two figures, and one table row per column with a hint on each header.
+
+    Args:
+        tmp_path (Path): Temporary folder (pytest fixture).
+    """
+    rows, hists = _likert_experiment()
+    path = tmp_path / "page.html"
+    write_page(rows, hists, "sklearn_quantile", str(path), "test")
+    page = path.read_text(encoding="utf-8")
+    assert page.count("data:image/png;base64,") == 2
+    assert page.count("<tr") == 1 + 3 and 'title="share of these patients' in page
+    assert "Worst: constant" in page
+
+
+def test_the_page_without_an_affected_column_has_no_graph(tmp_path: Path) -> None:
+    """No patient at +-5.2: no figure, the sentence says 0 columns, the table is still there.
+
+    Args:
+        tmp_path (Path): Temporary folder (pytest fixture).
+    """
+    rows = [{"column": "a", "observed": 10, "distinct": 10, "low": 0.0, "high": 0.0, "no_clip": 0.0,
+             "mid_rank_max": 1.6}]
+    path = tmp_path / "page.html"
+    write_page(rows, {}, "mid_rank", str(path), "test")
+    page = path.read_text(encoding="utf-8")
+    assert "data:image/png" not in page and "0 of 1 continuous columns" in page and "<td>a</td>" in page
 
 
 def test_the_diagnostic_names_the_missing_step(tmp_path: Path) -> None:

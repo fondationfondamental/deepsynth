@@ -38,6 +38,7 @@ preprocessing:
   max_dominance: 0.98         # drop cat/ord columns where one value exceeds this share
   clip_percentiles: [2, 98]   # continuous columns are clipped to these percentiles
   normal_score: sklearn_quantile
+  continuous_dominance: keep   # continuous column where one value is more than max_dominance of the patients: keep (as before) or drop
   quantile_transformer:
     n_quantiles: 1000
     seed: 42

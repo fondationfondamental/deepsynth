@@ -36,7 +36,12 @@ reproduction, with examples: [START_HERE.md, Input data](../../START_HERE.md#inp
    than `preprocessing.max_missing` missing values are dropped (in tables mode, table by table).
 2. **Tables mode:** keep the selected visit of each patient (`input.visit`), then join the tables on the patient id
    (a patient missing from one table is dropped). In both modes the rows are then sorted by patient id.
-3. **Continuous columns** (`continue`): a leading `<` is removed (`<5` -> 5), the values are clipped to the
+3. **Continuous columns** (`continue`): a leading `<` is removed (`<5` -> 5). With
+   `preprocessing.continuous_dominance: drop`, a column where one value is more than `preprocessing.max_dominance`
+   of its observed values (missing and `-1` left out) is dropped: it carries little more than its missing pattern
+   (e.g. a score that happens to be the same for every observed patient of a dataset). With `keep` (the behaviour
+   before this setting existed) it stays. Either way such columns are printed, with their share, never the value.
+   No column is named in the code: the rule is decided on the data of each run. Then the values are clipped to the
    percentiles `preprocessing.clip_percentiles`, then turned into **normal scores** (see the next section).
    Missing values stay missing.
 4. **Time columns** (`heure`): each becomes two columns, `<name>_sin` and `<name>_cos`, turned into normal scores

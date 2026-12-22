@@ -2,6 +2,9 @@
 trigger: always_on
 ---
 
+Read and follow the project rules in ../rules.md before any work. They override everything below.
+@../rules.md
+
 # CORE BEHAVIOR (MANDATORY)
 
 1. BEFORE writing or modifying ANY code:

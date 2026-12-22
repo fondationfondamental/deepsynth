@@ -608,6 +608,59 @@ def continuous_to_numeric(df: pd.DataFrame, cols: list[str]) -> None:
         )
 
 
+def dominant_continuous(df: pd.DataFrame, cols: list[str], threshold: float) -> dict[str, float]:
+    """The continuous columns where one value is more than `threshold` of the observed values.
+
+    Observed = not missing and not -1 (the missing code, as for max_missing and the cat/ord dominance filter).
+    A column without an observed value is not dominated (it is kept, as by filter_dominant).
+
+    Args:
+        df (pd.DataFrame): The merged table, continuous columns already numbers (continuous_to_numeric).
+        cols (list[str]): The continuous columns.
+        threshold (float): preprocessing.max_dominance, e.g. 0.98.
+
+    Returns:
+        dict[str, float]: column -> share of its most frequent value, for the dominated columns only.
+    """
+    dominated = {}
+    for col in cols:
+        observed = df[col][df[col].notna() & (df[col] != -1)]
+        if len(observed) == 0:
+            continue
+        share = float(observed.value_counts(normalize=True).iloc[0])
+        if share > threshold:
+            dominated[col] = share
+    return dominated
+
+
+def select_continuous(df: pd.DataFrame, cols: list[str], setting: str, threshold: float,
+                      verbose: bool = False) -> list[str]:
+    """The continuous columns kept by preprocessing.continuous_dominance.
+
+    keep: every column (the behaviour before this setting existed). drop: the columns where one value is more
+    than `threshold` of the observed values are left out: such a column carries little more than its missing
+    pattern. Either way the dominated columns are printed if verbose, with their share only (never the value).
+
+    Args:
+        df (pd.DataFrame): The merged table, continuous columns already numbers.
+        cols (list[str]): The continuous columns.
+        setting (str): preprocessing.continuous_dominance: "keep" or "drop".
+        threshold (float): preprocessing.max_dominance.
+        verbose (bool): Print the dominated columns.
+
+    Returns:
+        list[str]: The kept columns, in their order.
+    """
+    dominated = dominant_continuous(df, cols, threshold)
+    if verbose and dominated:
+        action = "dropped" if setting == "drop" else "kept (continuous_dominance: keep)"
+        print(f"Continuous columns where one value is more than {threshold:.0%} of the patients: "
+              f"{len(dominated)} {action}: " + ", ".join(f"{c} ({100 * s:.1f}%)" for c, s in dominated.items()))
+    if setting == "keep":
+        return list(cols)
+    return [c for c in cols if c not in dominated]
+
+
 def clip_continuous(values: np.ndarray, lower: float, upper: float) -> np.ndarray:
     """Clip each column to its own percentiles (preprocessing.clip_percentiles), ignoring missing values.
 
@@ -629,10 +682,11 @@ def clip_continuous(values: np.ndarray, lower: float, upper: float) -> np.ndarra
 def load_raw_continuous(cfg: Config) -> pd.DataFrame:
     """The real continuous values in original units, before any clipping (used by evaluate_tails).
 
-    The same patients, in the same order, as the processed dataset. Nothing is written to disk.
+    The same patients and continuous columns (after preprocessing.continuous_dominance), in the same order,
+    as the processed dataset. Nothing is written to disk.
 
     Args:
-        cfg (Config): The run config (input, preprocessing.max_missing).
+        cfg (Config): The run config (input, preprocessing.max_missing, max_dominance, continuous_dominance).
 
     Returns:
         pd.DataFrame: One column per continuous variable (type "continue"; time-of-day columns are
@@ -644,6 +698,8 @@ def load_raw_continuous(cfg: Config) -> pd.DataFrame:
     df_merged, metadata = read_input(**input_settings(cfg))
     continuous_cols = metadata[metadata == "continue"].index.tolist()
     continuous_to_numeric(df_merged, continuous_cols)
+    pre = cfg.preprocessing
+    continuous_cols = select_continuous(df_merged, continuous_cols, pre.continuous_dominance, pre.max_dominance)
     return df_merged.set_index(cfg.input.patient_id_name)[continuous_cols]
 
 
@@ -702,6 +758,9 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
     # Continuous: clip + normal score (preprocessing.normal_score)
     # ------------------------------------------------------------------
     continuous_to_numeric(df_merged, continuous_cols)
+    kept = select_continuous(df_merged, continuous_cols, pre.continuous_dominance, max_dominance, verbose=True)
+    metadata = metadata.drop([c for c in continuous_cols if c not in kept])
+    continuous_cols = kept
 
     X_num_raw = clip_continuous(df_merged[continuous_cols].to_numpy(dtype=np.float32), clip_lower, clip_upper)
 

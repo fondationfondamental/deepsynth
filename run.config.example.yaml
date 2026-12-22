@@ -37,6 +37,7 @@ preprocessing:
   max_dominance: 0.98         # drop cat/ord columns where one value exceeds this share
   clip_percentiles: [2, 98]   # continuous columns are clipped to these percentiles
   normal_score: auto               # how continuous columns become bell-curve scores (docs/modules/PREPROCESSING.md):
+  continuous_dominance: keep   # continuous column where one value is more than max_dominance of the patients: keep (as before) or drop
                                    #   sklearn_quantile  scikit-learn for every column (before this setting existed);
                                    #                     can put patients on an isolated -5.2/+5.2 (e.g. a floor at 0)
                                    #   mid_rank          middle-rank scores for every column (no isolated point)

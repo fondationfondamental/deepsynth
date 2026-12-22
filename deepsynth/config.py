@@ -33,6 +33,8 @@ from deepsynth.utils.training_config import TRAINING_KEYS
 
 # preprocessing.normal_score: how continuous columns are mapped to N(0, 1) (deepsynth/preprocessing/normal_score.py)
 NORMAL_SCORES = ("sklearn_quantile", "mid_rank", "auto")
+# preprocessing.continuous_dominance: what to do with a continuous column where one value dominates
+CONTINUOUS_DOMINANCE = ("keep", "drop")
 
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")    # run name (used in a folder name)
 IDENT_RE = re.compile(r"^[A-Za-z0-9_]+$")    # column-name prefixes, column names, phase names
@@ -443,6 +445,7 @@ def _validate(v: _Validator) -> None:
         v.problems.append("preprocessing.clip_percentiles: expected [lower, upper] "
                           f"with 0 <= lower < upper <= 100, got {clip!r}")
     v.choice("preprocessing.normal_score", NORMAL_SCORES)
+    v.choice("preprocessing.continuous_dominance", CONTINUOUS_DOMINANCE)
     v.integer("preprocessing.quantile_transformer.n_quantiles", minimum=2)
     v.integer("preprocessing.quantile_transformer.seed")
 

@@ -98,18 +98,42 @@ def _check_level(level: float, side: str) -> None:
         raise ValueError(f"the tail level must be between 0 and 0.5, got {level}")
 
 
-def _beyond(values: np.ndarray, threshold: float, side: str) -> np.ndarray:
-    """Which values are beyond a threshold, on one side.
+def _tolerance(real: np.ndarray, threshold: float) -> float:
+    """How far a value must pass the tail threshold to count as beyond it.
+
+    Decoded values are not always bit-identical to the real ones: build_dataset fits the normal score on
+    float32 values while the real values are read as float64, so a real 0.3 can come back as 0.30000001.
+    Without a tolerance, a synthetic copy of a value tied at the threshold would count as beyond it.
+    Two terms:
+        1e-5 x std(real)        rounding small next to the column's spread;
+        1e-6 x |threshold|      float32 rounding grows with the size of the value (machine epsilon
+                                1.19e-7, IEEE 754), which the first term misses for a column with a large
+                                mean and a small spread (values near 2000, std 3).
+    Both are far below any real difference between patients.
+
+    Args:
+        real (np.ndarray): The real values (no missing value).
+        threshold (float): The tail threshold, a quantile of the real values.
+
+    Returns:
+        float: The tolerance, >= 0 (only the second term for a constant column).
+    """
+    return 1e-5 * float(np.std(real)) + 1e-6 * abs(float(threshold))
+
+
+def _beyond(values: np.ndarray, threshold: float, side: str, tol: float) -> np.ndarray:
+    """Which values are beyond a threshold, on one side, by more than a tolerance.
 
     Args:
         values (np.ndarray): The values.
         threshold (float): The threshold.
-        side (str): "upper" (strictly above) or "lower" (strictly below).
+        side (str): "upper" (above threshold + tol) or "lower" (below threshold - tol).
+        tol (float): The tolerance (see _tolerance), the same for the real and the synthetic values.
 
     Returns:
         np.ndarray: One boolean per value.
     """
-    return values > threshold if side == "upper" else values < threshold
+    return values > threshold + tol if side == "upper" else values < threshold - tol
 
 
 def real_tail_share(real: np.ndarray, level: float, side: str) -> float:
@@ -132,13 +156,14 @@ def real_tail_share(real: np.ndarray, level: float, side: str) -> float:
     _check_values(real, "real")
     _check_level(level, side)
     threshold = np.quantile(real, 1 - level if side == "upper" else level)
-    return float(np.mean(_beyond(real, threshold, side)))
+    return float(np.mean(_beyond(real, threshold, side, _tolerance(real, threshold))))
 
 
 def tail_mass_ratio(real: np.ndarray, synth: np.ndarray, level: float, side: str) -> float | None:
     """The synthetic share beyond the real tail threshold, divided by the real share.
 
     upper: share(s > Q_r(1 - level)) / share(r > Q_r(1 - level)); lower: the same below Q_r(level).
+    "Beyond" means by more than a tolerance (see _tolerance), the same for both sides.
     1 = same tail mass, < 1 = thin tail, > 1 = heavy tail.
 
     Args:
@@ -158,7 +183,7 @@ def tail_mass_ratio(real: np.ndarray, synth: np.ndarray, level: float, side: str
     if real_share == 0:
         return None
     threshold = np.quantile(real, 1 - level if side == "upper" else level)
-    return float(np.mean(_beyond(synth, threshold, side))) / real_share
+    return float(np.mean(_beyond(synth, threshold, side, _tolerance(real, threshold)))) / real_share
 
 
 def bootstrap_ratio_interval(real: np.ndarray, n: int, level: float, side: str, n_boot: int,

@@ -17,6 +17,7 @@ from deepsynth.evaluation.tails import (bootstrap_ratio_interval, describe, eval
                                         tail_wasserstein, worst_variables)
 from deepsynth.experiment import Experiment
 from deepsynth.preprocessing.build_dataset import build_dataset
+from deepsynth.preprocessing.normal_score import normal_transformer
 from deepsynth.report.generate import write_tail_page
 from test_pipeline_smoke import N_PATIENTS, _single_input, _tiny_config
 
@@ -109,6 +110,62 @@ def test_a_tail_made_only_of_ties_has_no_ratio() -> None:
     v = score_variable(r, r.copy(), SETTINGS, (0, 0))
     assert v["tail_mass"]["upper"]["0.01"] == {"ratio": None, "ci": None, "inside": None}
     assert v["thin_tailed"] is False
+
+
+def test_a_hair_below_a_tied_threshold_is_not_beyond_it() -> None:
+    """3 patients below 41, 10 at exactly 41 (the real p5): a synthetic copy where 41 comes back a hair below
+    (40.999996) gives a ratio of 1, not 13/3 = 4.3."""
+    r = np.r_[[38.0, 39.0, 40.0], np.full(10, 41.0), np.arange(42.0, 129.0)]
+    assert np.quantile(r, 0.05) == 41.0 and real_tail_share(r, 0.05, "lower") == pytest.approx(0.03)
+    s = np.where(r == 41.0, 41.0 * (1 - 1e-7), r)
+    assert tail_mass_ratio(r, s, 0.05, "lower") == pytest.approx(1.0)
+
+
+def test_a_value_clearly_beyond_still_counts() -> None:
+    """Moving the 10 tied patients down by 0.01 (far more than the tolerance): they count, the ratio is 13/3."""
+    r = np.r_[[38.0, 39.0, 40.0], np.full(10, 41.0), np.arange(42.0, 129.0)]
+    s = np.where(r == 41.0, 40.99, r)
+    assert tail_mass_ratio(r, s, 0.05, "lower") == pytest.approx(13 / 3)
+
+
+def test_float32_rounding_of_a_large_value_with_a_small_spread_gives_one() -> None:
+    """Values near 2000 with std 3, read back at float32 precision (as build_dataset stores them): every ratio
+    is 1. The rounding here exceeds 1e-5 x std, so the term in |threshold| is what makes it pass."""
+    r = np.round(2000 + 3 * _normal(5000), 1)
+    s = r.astype(np.float32).astype(np.float64)
+    assert np.max(np.abs(s - r)) > 1e-5 * np.std(r)
+    for level in (0.01, 0.05):
+        for side in ("upper", "lower"):
+            assert tail_mass_ratio(r, s, level, side) == pytest.approx(1.0)
+
+
+def test_a_constant_real_column_has_no_ratio_and_does_not_fail() -> None:
+    """std 0: the tolerance is the term in |threshold| only; no value is beyond, so the ratio is None."""
+    assert tail_mass_ratio(np.full(50, 7.0), _normal(50), 0.05, "upper") is None
+
+
+@pytest.mark.parametrize("method", ["mid_rank", "sklearn_quantile"])
+def test_real_values_through_scores_and_back_give_ratios_of_one(method: str) -> None:
+    """A floor column, a count with ties and a continuous column, stored as float32 like build_dataset, turned
+    into normal scores and back: every tail ratio against the float64 real values is 1.00.
+
+    Args:
+        method (str): The normal score (preprocessing.normal_score).
+    """
+    rng = np.random.default_rng(0)
+    columns = {
+        "floor": np.r_[np.zeros(130), rng.integers(1, 5, size=370)].astype(float),
+        "count": rng.poisson(10, 500).astype(float),
+        "continuous": np.round(rng.gamma(2.0, 0.37, size=500), 3),
+    }
+    for name, real in columns.items():
+        stored = real.astype(np.float32).reshape(-1, 1)
+        transformer = normal_transformer(method, 1000, 0, len(real))
+        back = transformer.inverse_transform(transformer.fit_transform(stored)).ravel().astype(np.float64)
+        for level in (0.01, 0.05):
+            for side in ("upper", "lower"):
+                ratio = tail_mass_ratio(real, back, level, side)
+                assert ratio is None or ratio == pytest.approx(1.0, abs=0.005), (name, level, side, ratio)
 
 
 def test_a_real_iqr_of_zero_gives_no_quantile_error() -> None:

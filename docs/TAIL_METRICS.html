@@ -90,6 +90,15 @@ exactly 41, then <code>share(r &gt; 41)</code> is not 1 % (it may be 0.4 %). Div
 is <strong>undefined</strong>: stored as <code>null</code>, left out of the means, and counted. For those variables
 use the <a href="#qe">quantile error</a> and, if the variable is really bounded, the ordinal view.</p>
 
+<h3>A small tolerance: "beyond" means beyond by more than tol</h3>
+<p>A value counts as beyond <code>t</code> only if it passes it by more than
+<code>tol = 1e-5 × std(r) + 1e-6 × |t|</code>, the same for the real and the synthetic values. Decoded values are
+not always bit-identical to the real ones (the normal score is fitted on float32 values, the real values are
+float64), so a patient tied at 41 can come back as 40.999996. Without the tolerance, with 3 patients below 41 and
+10 at exactly 41, that copy would give a lower ratio of 13/3 = 4.3 instead of 1. The second term covers columns with
+a large mean and a small spread, where float32 rounding (about 6e-8 × the value) exceeds 1e-5 × std. Both terms are
+far below any real difference between patients.</p>
+
 <h3>How to read it</h3>
 <table>
   <tr><th>Value</th><th>Meaning</th></tr>

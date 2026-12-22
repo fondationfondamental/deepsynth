@@ -99,17 +99,34 @@ Files of a folder:
 1. Split the joint latents at `z_dim_cat` (read from `joint_config.json`).
 2. Undo the normalisation of each block with the statistics of `joint_config.json`. The fusion is not undone: the
    VAEs decode the enriched latents, as in the fusion's training.
-3. If the std of a whole block, after this, is above 1.5 times the mean of its training stds per dimension, the
-   block is scaled down around its mean to that value (so the decoders are not pushed far outside their training
-   range).
+3. **Block rule (`decoding.block_std_max_ratio`, `shrink_block`).** If the std of a whole block, after this, is
+   above this ratio times the mean of its training stds per dimension, the block is scaled down around its mean to
+   that value. `null` turns it off.
 4. Decode the categorical/ordinal block (`decode_categorical_latents`, `deepsynth/vae_cat/decode.py`) and the
    continuous block (`decode_continuous_latents`, `deepsynth/vae_continue/decode.py`), each in its own fresh
    process: both decoders reseed the global random generators, and the diffusion search, which runs with one torch
    thread, calls this decoding once per candidate (`deepsynth/utils/process.py`).
+   **Continuous rule (`decoding.cont_std_max`, `shrink_latents`).** Before decoding, if the std of the continuous
+   latents is above this number, every latent is divided by that std (scaled around 0). `null` turns it off.
 5. Merge the two tables column by column. Their two parts are kept next to the output (`temp_synth_cat.csv`,
    `temp_synth_cont.csv`).
 6. For `decode_synthetic` only: also write the table in the original units and labels
    (`synthetic_data_decoded.csv`, `deepsynth/preprocessing/decode_dataset.py`).
+
+**About the two rules.** They apply to every decoding: the checks of the real patients' latents (`check_baseline`,
+`check_fusion`), every candidate of the diffusion search and the final table. Their values (1.2 and 1.5 in the configs
+that reproduce earlier runs) are fixed numbers with no recorded justification; the only comment that came with them says
+the diffusion tends to generate latents with too much variance. Both measure **one std over all patients and all
+dimensions together**, which also counts the differences between the dimensions' means: two dimensions of std 1
+centred at +1 and −1 have a global std of 1.41, so the continuous rule fires although each dimension has the right
+spread. The rules fire on real latents too (the continuous one did in a run whose real latents had a global std of
+1.226), which pulls extreme patients toward the middle before any diffusion. New runs use `null` for
+`cont_std_max`. The decoding logs print, for each rule, whether it fired, the global std and the mean per-dimension std.
+
+| Setting | Meaning |
+|---|---|
+| `decoding.cont_std_max` | a number > 0, or `null` (rule off) |
+| `decoding.block_std_max_ratio` | a number > 0, or `null` (rule off) |
 
 The two checks (`check_baseline`, `check_fusion`) decode the real patients' joint latents: a reconstruction check
 of each folder. Their categorical/ordinal values are decoded without sampling (temperatures 1.0): a categorical value is the most

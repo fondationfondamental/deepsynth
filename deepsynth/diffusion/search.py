@@ -105,6 +105,8 @@ class SearchSettings:
     vae_cat_model_dir: str | None
     vae_cont_model_dir: str | None
     decode_seed: int
+    cont_std_max: float | None          # decoding.cont_std_max (None = off)
+    block_std_max_ratio: float | None   # decoding.block_std_max_ratio (None = off)
     score_latent_weight: float
 
 
@@ -344,6 +346,8 @@ def _run_config(
                 out_csv=decoded_csv,
                 processed_csv=settings.processed_csv,
                 seed=settings.decode_seed,
+                cont_std_max=settings.cont_std_max,
+                block_std_max_ratio=settings.block_std_max_ratio,
                 sample_cats=cfg.sample_cats,
                 sample_ords=cfg.sample_ords,
                 cat_temp=cfg.cat_temp,
@@ -549,7 +553,8 @@ def search_diffusion(cfg: Config, experiment: Experiment) -> None:
         processed_csv=processed_csv, joint_config_path=joint_config_path,
         vae_cat_metrics=vae_cat_metrics, vae_cont_metrics=vae_cont_metrics,
         vae_cat_model_dir=vae_cat_model_dir, vae_cont_model_dir=vae_cont_model_dir,
-        decode_seed=decode_seed, score_latent_weight=score_latent_weight,
+        decode_seed=decode_seed, cont_std_max=dec.cont_std_max, block_std_max_ratio=dec.block_std_max_ratio,
+        score_latent_weight=score_latent_weight,
     )
 
     model_params = denoiser_params(hidden_layers, dropout)

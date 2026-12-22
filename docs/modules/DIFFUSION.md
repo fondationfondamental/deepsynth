@@ -133,9 +133,11 @@ undone, and each block is decoded by its VAE, with the settings of `decoding:`:
 - continuous: one mixture component drawn per patient and variable, then a value from its Gaussian; missing values
   calibrated on each column's real share of missing values.
 
-Two more rules act on the scale of the latents at decoding: a block whose std (over all its values) is above 1.5
-times the mean of its training stds per dimension is scaled down to that value (`deepsynth/fusion/decode.py`), and
-the continuous decoder rescales latents whose std is above 1.2 to std 1 (`deepsynth/vae_continue/decode.py`).
+Two more rules can act on the scale of the latents at decoding: a block whose std (over all its values) is above
+`decoding.block_std_max_ratio` times the mean of its training stds per dimension is scaled down to that value
+(`deepsynth/fusion/decode.py`), and the continuous decoder rescales latents whose std is above
+`decoding.cont_std_max` to std 1 (`deepsynth/vae_continue/decode.py`). `null` turns either off; why it matters:
+[JOINT_PIPELINE.md, Decoding](JOINT_PIPELINE.md#decoding-decodepy-decode_joint_latents).
 
 ## Design choices
 

@@ -270,6 +270,27 @@ class _Validator:
             return None
         return val
 
+    def number_or_null(self, path: str, minimum: float | None = None, min_open: bool = False) -> float | str | None:
+        """A number, or null (written out: the key must be present).
+
+        null stays None for the steps (it is not recorded in self.floats); a number is checked by number().
+
+        Args:
+            path (str): Dotted path of the key, e.g. "decoding.cont_std_max".
+            minimum (float | None): Lower bound of the number (None: none).
+            min_open (bool): Whether the lower bound itself is excluded.
+
+        Returns:
+            float | str | None: The raw value, or None (null, or after recording a problem).
+        """
+        val, found = self.peek(path)
+        if found and val is None:
+            return None
+        if not found:
+            self.problems.append(f"{path}: required (a number, or null)")
+            return None
+        return self.number(path, minimum=minimum, min_open=min_open)
+
     def boolean(self, path: str) -> bool | None:
         """true or false.
 
@@ -539,6 +560,8 @@ def _validate(v: _Validator) -> None:
     v.number("decoding.ord_temp", minimum=0, min_open=True)
     v.integer("decoding.seed", minimum=0)
     v.boolean("decoding.checks_draw")
+    v.number_or_null("decoding.cont_std_max", minimum=0, min_open=True)
+    v.number_or_null("decoding.block_std_max_ratio", minimum=0, min_open=True)
 
     # ---- report (HTML report of the synthetic data, last stage)
     v.number("report.corr_threshold", minimum=0, maximum=2)

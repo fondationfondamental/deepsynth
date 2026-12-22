@@ -225,6 +225,10 @@ decoding:
   cat_temp: 1.5
   ord_temp: 1.5
   seed: 42                    # random seed of every decoding (VAE checks, reconstructions, diffusion search, final table)
+  cont_std_max: 1.2           # continuous latents: if their global std is above this, all are divided by it
+                              # before decoding. 1.2 has no recorded justification; null = off (new runs)
+  block_std_max_ratio: 1.5    # each denormalised latent block (cat, cont): if its std is above this x its
+                              # training std, it is shrunk back. null = off (see docs/modules/JOINT_PIPELINE.md)
   checks_draw: false          # how the check steps (check_categorical_vae, check_baseline, check_fusion) pick the
                               # categorical and ordinal values. false: the most probable one (the joint checks take the
                               # rounded expected ordinal level); true: drawn like the final table, with the settings

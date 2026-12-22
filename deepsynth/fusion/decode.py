@@ -41,6 +41,40 @@ from deepsynth.vae_continue.decode import decode_continuous_latents
 # Full split → decode → merge pipeline
 
 
+def shrink_block(latents: np.ndarray, mean: np.ndarray, std: np.ndarray, ratio: float | None,
+                 name: str) -> np.ndarray:
+    """The rule decoding.block_std_max_ratio on one denormalised latent block (cat or cont), with its log line.
+
+    If the global std of the block is above ratio x the mean of its per-dimension training stds, the block is
+    shrunk around the per-dimension training means back to that mean std. Like decoding.cont_std_max, the
+    global std also counts the differences between the dimensions' means. The ratio (1.5 in the configs that
+    reproduce earlier runs) has no recorded justification; null turns the rule off.
+
+    Args:
+        latents (np.ndarray): The denormalised block, shape (N, z_dim).
+        mean (np.ndarray): Its per-dimension training means (latent_normalization in joint_config.json).
+        std (np.ndarray): Its per-dimension training stds.
+        ratio (float | None): decoding.block_std_max_ratio; None = never shrink.
+        name (str): "Cat " or "Cont", for the log.
+
+    Returns:
+        np.ndarray: The block, unchanged if the rule did not fire.
+    """
+    target_std = float(std.mean())
+    current_std = float(latents.std())
+    spreads = (f"std after denorm = {current_std:.4f}, mean per-dimension std "
+               f"{float(latents.std(axis=0).mean()):.4f} (target ≈ {target_std:.4f})")
+    if ratio is None:
+        print(f"  ✓ {name} : {spreads}; block rescaling off (decoding.block_std_max_ratio: null)")
+        return latents
+    if not current_std > target_std * ratio:
+        print(f"  ✓ {name} : {spreads}; block rescaling did not fire (limit {ratio:g} x target)")
+        return latents
+    shrunk = mean + (latents - mean) * (target_std / current_std)
+    print(f"  ✓ {name} : {spreads}; block rescaling fired → std {shrunk.std():.4f} (limit {ratio:g} x target)")
+    return shrunk
+
+
 def decode_joint_latents(
     *,
     latents_joint_path: str,
@@ -56,6 +90,8 @@ def decode_joint_latents(
     sample_ords: bool,
     cat_temp: float,
     ord_temp: float,
+    cont_std_max: float | None,
+    block_std_max_ratio: float | None,
     decoded_out_csv: str | None = None,
     metadata_json: str | None = None,
     quantile_transformers_pkl: str | None = None,
@@ -93,6 +129,10 @@ def decode_joint_latents(
                                    the continuous decoder always samples them).
         cat_temp (float)         : Softmax temperature of the categorical heads.
         ord_temp (float)         : Softmax temperature of the ordinal heads.
+        cont_std_max (float | None): decoding.cont_std_max, given to the continuous decoder
+                                   (see vae_continue/decode.py, shrink_latents; None = off).
+        block_std_max_ratio (float | None): decoding.block_std_max_ratio, step 5 (see shrink_block;
+                                   None = off).
         decoded_out_csv (str)    : If set, also run decode_dataset (deepsynth/preprocessing/decode_dataset.py)
                                    on out_csv to recover human-readable values
                                    (original units/labels) at this path.
@@ -167,36 +207,8 @@ def decode_joint_latents(
         latents_cat = latents_cat * cat_std + cat_mean
         latents_cont = latents_cont * cont_std + cont_mean
 
-        target_cat_std = float(cat_std.mean())
-        target_cont_std = float(cont_std.mean())
-        current_cat_std = float(latents_cat.std())
-        current_cont_std = float(latents_cont.std())
-
-        if current_cat_std > target_cat_std * 1.5:
-            scale_cat = target_cat_std / current_cat_std
-            latents_cat = cat_mean + (latents_cat - cat_mean) * scale_cat
-            print(
-                f"  ✓ Cat  : std after denorm = {current_cat_std:.4f} → "
-                f"rescaled to {latents_cat.std():.4f} (target ≈ {target_cat_std:.4f})"
-            )
-        else:
-            print(
-                f"  ✓ Cat  : std after denorm = {current_cat_std:.4f} "
-                f"(target ≈ {target_cat_std:.4f})"
-            )
-
-        if current_cont_std > target_cont_std * 1.5:
-            scale_cont = target_cont_std / current_cont_std
-            latents_cont = cont_mean + (latents_cont - cont_mean) * scale_cont
-            print(
-                f"  ✓ Cont : std after denorm = {current_cont_std:.4f} → "
-                f"rescaled to {latents_cont.std():.4f} (target ≈ {target_cont_std:.4f})"
-            )
-        else:
-            print(
-                f"  ✓ Cont : std after denorm = {current_cont_std:.4f} "
-                f"(target ≈ {target_cont_std:.4f})"
-            )
+        latents_cat = shrink_block(latents_cat, cat_mean, cat_std, block_std_max_ratio, "Cat ")
+        latents_cont = shrink_block(latents_cont, cont_mean, cont_std, block_std_max_ratio, "Cont")
 
         # Debug: compare after denorm with original latents
         print(f"\n[DEBUG] Cat latents AFTER denorm:")
@@ -249,6 +261,7 @@ def decode_joint_latents(
         cat_temp=cat_temp,
         ord_temp=ord_temp,
         seed=seed,
+        cont_std_max=cont_std_max,
     )
 
     # Step 7: merge the two decoded DataFrames column-wise
@@ -326,6 +339,18 @@ def check_picking(cfg: Config) -> dict[str, bool | float]:
     return dict(sample_cats=False, sample_ords=False, cat_temp=1.0, ord_temp=1.0)
 
 
+def shrink_rules(cfg: Config) -> dict[str, float | None]:
+    """The two latent-shrinking rules of the config, for decode_joint_latents.
+
+    Args:
+        cfg (Config): The run config (decoding).
+
+    Returns:
+        dict[str, float | None]: cont_std_max and block_std_max_ratio (None = rule off).
+    """
+    return dict(cont_std_max=cfg.decoding.cont_std_max, block_std_max_ratio=cfg.decoding.block_std_max_ratio)
+
+
 def check_baseline(cfg: Config, experiment: Experiment) -> None:
     """Check the baseline without fusion: decode its joint latents back to a table.
 
@@ -339,7 +364,7 @@ def check_baseline(cfg: Config, experiment: Experiment) -> None:
         latents_joint_path=experiment.baseline_latents, joint_config_path=experiment.baseline_config,
         **experiment.vaes(), out_csv=experiment.baseline_reconstructed, processed_csv=experiment.dataset_csv,
         quantile_transformers_pkl=experiment.quantile_transformers, seed=cfg.decoding.seed,
-        **check_picking(cfg))
+        **check_picking(cfg), **shrink_rules(cfg))
 
 
 def check_fusion(cfg: Config, experiment: Experiment) -> None:
@@ -354,7 +379,7 @@ def check_fusion(cfg: Config, experiment: Experiment) -> None:
     decode_joint_latents(
         latents_joint_path=experiment.joint_latents, joint_config_path=experiment.joint_config,
         **experiment.vaes(), out_csv=experiment.joint_reconstructed, processed_csv=experiment.dataset_csv,
-        seed=cfg.decoding.seed, **check_picking(cfg))
+        seed=cfg.decoding.seed, **check_picking(cfg), **shrink_rules(cfg))
 
 
 def decode_synthetic(cfg: Config, experiment: Experiment) -> None:
@@ -373,7 +398,7 @@ def decode_synthetic(cfg: Config, experiment: Experiment) -> None:
         joint_config_path=experiment.joint_config, **experiment.vaes(), out_csv=experiment.synthetic_csv,
         sample_cats=dec.sample_cats, sample_ords=dec.sample_ords, cat_temp=dec.cat_temp, ord_temp=dec.ord_temp,
         decoded_out_csv=experiment.synthetic_decoded_csv, quantile_transformers_pkl=experiment.quantile_transformers,
-        metadata_json=experiment.metadata_json, seed=dec.seed)
+        metadata_json=experiment.metadata_json, seed=dec.seed, **shrink_rules(cfg))
 
 
 if __name__ == "__main__":

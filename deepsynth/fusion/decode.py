@@ -131,8 +131,8 @@ def decode_joint_latents(
         ord_temp (float)         : Softmax temperature of the ordinal heads.
         cont_std_max (float | None): decoding.cont_std_max, given to the continuous decoder
                                    (see vae_continue/decode.py, shrink_latents; None = off).
-        block_std_max_ratio (float | None): decoding.block_std_max_ratio, step 5 (see shrink_block;
-                                   None = off).
+        block_std_max_ratio (float | None): decoding.block_std_max_ratio, applied after denormalisation
+                                   (see shrink_block; None = off).
         decoded_out_csv (str)    : If set, also run decode_dataset (deepsynth/preprocessing/decode_dataset.py)
                                    on out_csv to recover human-readable values
                                    (original units/labels) at this path.

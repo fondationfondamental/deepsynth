@@ -1,4 +1,4 @@
-"""How much of each continuous column sits on scikit-learn's +-5.2 bounds? (docs/PREPROCESSING_FIXES_PLAN.md, Fix 1)
+"""How much of each continuous column sits on scikit-learn's +-5.2 bounds? (motivates the mid-rank normal score)
 
 A diagnostic, not a pipeline step: it trains nothing and changes no file of the experiment. It only adds
 diagnostics/bound_counts.html (sentences, graphs, table) and diagnostics/bound_counts.json.
@@ -218,7 +218,7 @@ def sentences(rows: list[dict[str, object]], normal_score: str) -> list[str]:
                    f"{worst['observed']}) sit on that isolated point.")
     best = [float(r["mid_rank_max"]) for r in rows if r["mid_rank_max"] is not None]
     if best:
-        out.append(f"With normal_score: mid_rank (Fix 1), no patient of any column would be beyond "
+        out.append(f"With normal_score: mid_rank, no patient of any column would be beyond "
                    f"+-{max(best):.1f}.")
     return out
 
@@ -310,7 +310,7 @@ def _histogram_figure(hists: dict[str, dict[str, list[int]]], normal_score: str)
     for (name, counts), row in zip(hists.items(), axes):
         top = max(max(counts["experiment"]), max(counts["mid_rank"])) * 1.1
         for ax, key, color, label in ((row[0], "experiment", _THIN, f"this experiment ({normal_score})"),
-                                      (row[1], "mid_rank", _ACTIVE, "with mid_rank (Fix 1)")):
+                                      (row[1], "mid_rank", _ACTIVE, "with mid_rank")):
             ax.bar(centers, counts[key], width=width * 0.95, color=color)
             for edge in (-SKLEARN_BOUND, SKLEARN_BOUND):
                 ax.axvline(edge, color=_MUTED, lw=0.8, ls="--")
@@ -332,7 +332,7 @@ TABLE_COLUMNS = [   # (key, header, hint)
     ("high", "% at +5.2", "share of these patients given the isolated score +5.2"),
     ("no_clip", "% at +-5.2 without the clip", "the same share if the p2/p98 clip were removed: "
                                                "equal to the two columns before = the clip is not the cause"),
-    ("mid_rank_max", "Most extreme score with Fix 1", "with normal_score: mid_rank, the largest score "
+    ("mid_rank_max", "Most extreme score with mid_rank", "with normal_score: mid_rank, the largest score "
                                                       "a patient of this column would get"),
 ]
 
@@ -366,8 +366,8 @@ on the float32 values of the pipeline, this happens when the lowest value is 0 o
 sum scores, counts), to every patient of a constant column whose value is 0 or small, and to both levels of a 0/1 column. If 15&nbsp;%
 of the patients have the lowest value, 15&nbsp;% sit on an isolated point that a bell curve would give to
 1 patient in 10 million. The models cannot reproduce such a spike and smear it.</p>
-<p><b>Fix 1</b> (<code>preprocessing.normal_score: mid_rank</code>) gives tied patients the score of their
-middle rank: a 15&nbsp;% floor gets -1.4, next to the others.</p>"""
+<p><b>The mid-rank normal score</b> (<code>preprocessing.normal_score: mid_rank</code>) gives tied patients
+the score of their middle rank: a 15&nbsp;% floor gets -1.4, next to the others.</p>"""
 
 
 def write_page(rows: list[dict[str, object]], hists: dict[str, dict[str, list[int]]], normal_score: str,
@@ -390,7 +390,7 @@ def write_page(rows: list[dict[str, object]], hists: dict[str, dict[str, list[in
     if hist:
         parts += [f"<h2>The {len(hists)} worst columns: patients per score</h2>",
                   "<p>Left: the scores of this experiment, with the isolated bar at the dashed line. Right: the "
-                  "same patients with Fix 1.</p>", f'<img src="data:image/png;base64,{hist}">']
+                  "same patients with mid_rank.</p>", f'<img src="data:image/png;base64,{hist}">']
     parts += ["<h2>Every continuous column</h2>", "<p>Hover a header for its meaning. Red rows: patients at "
               "+-5.2.</p>", _table_html(rows)]
     page = (f'<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><title>{html.escape(title)}</title>'

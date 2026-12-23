@@ -239,7 +239,7 @@ Not a pipeline step. It checks how many dimensions the latents really use (plan:
 
 ## Values on scikit-learn's ±5.2 bounds (`deepsynth/analysis/bound_counts.py`, run by hand)
 
-Not a pipeline step (plan: `docs/PREPROCESSING_FIXES_PLAN.md`, Fix 1).
+Not a pipeline step (it motivates the mid-rank normal score, `preprocessing.normal_score: mid_rank`).
 
 - Run: `.venv/bin/python -m deepsynth.analysis.bound_counts --config <config> --experiment experiments/<folder>`.
 - Why: scikit-learn's quantile transform can send a column's lowest or highest values to exactly ±5.199. On the

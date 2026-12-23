@@ -1,4 +1,4 @@
-"""Fix 2: continuous columns where one value dominates (preprocessing.continuous_dominance), on fake data only."""
+"""Continuous columns where one value dominates (preprocessing.continuous_dominance), on fake data only."""
 
 import json
 from pathlib import Path

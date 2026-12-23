@@ -20,7 +20,7 @@ Read and follow the project rules in ../rules.md before any work. They override 
    - Type hints everywhere (no Any unless unavoidable)
    - snake_case (vars/functions), CamelCase (classes)
    - Small, focused functions
-   - Clear names only
+   - Clear names only: scientific names, never plan numbers (rules.md, Rule 4)
 
 3. Documentation:
    - Docstring for every function:

@@ -10,16 +10,16 @@ import pytest
 from deepsynth.config import load_config
 from deepsynth.evaluation.tails import check_same_patients
 from deepsynth.experiment import Experiment
-from deepsynth.preprocessing.build_dataset import (build_dataset, dominant_continuous, load_raw_continuous,
-                                                   select_continuous)
+from deepsynth.preprocessing.build_dataset import (build_dataset, continuous_to_numeric, dominant_continuous,
+                                                   load_raw_continuous, select_continuous)
 from test_pipeline_smoke import N_PATIENTS, _fake_columns, _tiny_config, _write_csv
 
 
-def _table() -> pd.DataFrame:
-    """Fake continuous columns: 99 % one value, 50/50, all missing, ordinary, and 99 % of -1 (the missing code).
+def _raw_table() -> pd.DataFrame:
+    """Fake continuous columns: 99 % one value, 50/50, all missing, ordinary, and 99 % of -1.
 
     Returns:
-        pd.DataFrame: 200 rows.
+        pd.DataFrame: 200 rows, as numbers.
     """
     rng = np.random.default_rng(0)
     return pd.DataFrame({
@@ -29,6 +29,17 @@ def _table() -> pd.DataFrame:
         "ordinary": rng.normal(40, 12, 200),
         "mostly_missing_code": np.r_[np.full(198, -1.0), rng.normal(size=2)],
     })
+
+
+def _table() -> pd.DataFrame:
+    """The fake columns read with -1 as the missing code of continuous columns (input.missing_values).
+
+    Returns:
+        pd.DataFrame: 200 rows, -1 turned into NaN.
+    """
+    table = _raw_table()
+    continuous_to_numeric(table, list(table.columns), (-1,))
+    return table
 
 
 def test_a_column_with_one_value_above_the_threshold_is_dominated() -> None:
@@ -45,6 +56,13 @@ def test_the_threshold_is_strict() -> None:
 def test_missing_and_the_missing_code_are_not_values() -> None:
     """No observed value: not dominated. -1 is the missing code: the 2 other values decide (50/50)."""
     assert dominant_continuous(_table(), ["all_missing", "mostly_missing_code"], 0.98) == {}
+
+
+def test_without_the_code_minus_one_is_a_value() -> None:
+    """-1 not listed in input.missing_values: it is a measurement, 99 % of the column, so dominated."""
+    table = _raw_table()
+    continuous_to_numeric(table, ["mostly_missing_code"], ())
+    assert dominant_continuous(table, ["mostly_missing_code"], 0.98) == {"mostly_missing_code": pytest.approx(0.99)}
 
 
 def test_keep_keeps_every_column_and_drop_leaves_out_the_dominated_ones() -> None:

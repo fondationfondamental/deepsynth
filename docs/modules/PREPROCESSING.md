@@ -33,12 +33,13 @@ reproduction, with examples: [START_HERE.md, Input data](../../START_HERE.md#inp
 ## What `build_dataset` does, in order
 
 1. **Read** the CSV, or every table of the folder, keeping the patient id and the typed columns. Columns with more
-   than `preprocessing.max_missing` missing values are dropped (in tables mode, table by table).
+   than `preprocessing.max_missing` missing values are dropped (in tables mode, table by table). Missing is
+   decided by `input.missing_values` (see [Missing values](#missing-values-inputmissing_values)).
 2. **Tables mode:** keep the selected visit of each patient (`input.visit`), then join the tables on the patient id
    (a patient missing from one table is dropped). In both modes the rows are then sorted by patient id.
-3. **Continuous columns** (`continue`): a leading `<` is removed (`<5` -> 5). With
+3. **Continuous columns** (`continue`): the missing codes become missing, then a leading `<` is removed (`<5` -> 5). With
    `preprocessing.continuous_dominance: drop`, a column where one value is more than `preprocessing.max_dominance`
-   of its observed values (missing and `-1` left out) is dropped: it carries little more than its missing pattern
+   of its observed values (missing values left out) is dropped: it carries little more than its missing pattern
    (e.g. a score that happens to be the same for every observed patient of a dataset). With `keep` (the behaviour
    before this setting existed) it stays. Either way such columns are printed, with their share, never the value.
    No column is named in the code: the rule is decided on the data of each run. Then the values are clipped to the
@@ -48,6 +49,43 @@ reproduction, with examples: [START_HERE.md, Input data](../../START_HERE.md#inp
    like the continuous columns.
 5. **Categorical and ordinal columns** (`cat`, `ord`): a column where one value is more than `preprocessing.max_dominance`
    of its non-missing values is dropped; the others are encoded as integer codes (0, 1, 2, ...). Missing = `-1`.
+
+## Missing values: `input.missing_values` (`deepsynth/preprocessing/missing_values.py`)
+
+Whoever built the input files chose how to write "not collected": an empty cell, or a code such as `-1`, `-9`,
+`9999` or `NR`. The pipeline cannot guess which numbers are codes (`99` can be a real age, `-1` a real
+temperature), so the config lists them, for each column type:
+
+```yaml
+input:
+  missing_values:
+    cat: -1              # one code
+    ord: [-1, -9]        # several codes (e.g. "not collected" and "refused")
+    continue: []         # none: only empty cells are missing
+    heure: []
+```
+
+- **Always missing**, whatever the list: an empty or blank cell and `#NOM?` (an Excel error). pandas already reads
+  `NA`, `N/A`, `NaN`, `null`, `None` and `#N/A` as empty.
+- **Numbers are compared as numbers:** the code `-1` matches the cells `-1`, `-1.0` and ` -1 `. A text code matches
+  that exact text, spaces around removed (`NR` matches `NR`, not `nr`).
+- **All four types must be written**; `[]` means no code. An unknown type, `true`/`false` or an empty code is refused.
+- **A code not listed is a value.** With `continue: []`, a `-1` in a continuous column is the measurement -1: it is
+  clipped, turned into a normal score and generated like any other value. If it means "not collected" in your
+  files, list it, or the model learns it as a real measurement.
+- **One rule everywhere.** The same cells are missing for the `max_missing` filter, the dominance filters, the
+  cat/ord encoding, the continuous and time columns, and the raw values read by `evaluate_tails`.
+- **Input only.** The processed dataset always writes missing as `-1` (cat/ord codes) or an empty cell (continuous
+  and time columns), whatever the codes of the input.
+
+`infer_data_types` runs before the types are known: give it the codes with `--missing-code` (repeatable,
+e.g. `--missing-code -1 --missing-code -9`), and they are not counted as values while guessing. Without the option
+only empty cells are missing, so a `-1` in a 0/1 column makes it a 3-level column.
+
+With `cat: -1, ord: -1, continue: [], heure: []` the processed dataset is the same, byte for byte, as before this
+setting existed, except for three corrections: a cell written `-1.0` or ` -1 ` in a cat/ord column is now missing (before,
+only the exact text `-1` was), a blank cell (spaces only) is missing instead of a category, and a `-1` in a continuous column now counts as an observed value for `max_missing`
+and the continuous dominance check, as it already did for the training.
 
 ## Normal scores: `preprocessing.normal_score` (`deepsynth/preprocessing/normal_score.py`)
 

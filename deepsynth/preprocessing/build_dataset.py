@@ -53,9 +53,10 @@ from functools import reduce
 import numpy as np
 import pandas as pd
 
-from deepsynth.config import Config
+from deepsynth.config import Config, as_dict
 from deepsynth.experiment import Experiment, run_from_command_line
 from deepsynth.preprocessing.data_types_file import check_csv_against_types, read_types_file
+from deepsynth.preprocessing.missing_values import MissingCode, MissingValues, blank_missing, codes_for, missing_mask
 from deepsynth.preprocessing.normal_score import choose_normal_score, describe_choices
 
 VALID_TYPES = {"cat", "ord", "continue", "heure"}   # the type labels of the input format
@@ -63,12 +64,13 @@ VALID_TYPES = {"cat", "ord", "continue", "heure"}   # the type labels of the inp
 
 @dataclass(frozen=True)
 class _Keys:
-    """The merge keys and the missing-value threshold, the same for every table read."""
+    """The merge keys and the missing-value settings, the same for every table read."""
     patient_id_prefix: str          # name prefix of the patient-id column in the input files
     patient_id: str                 # name given to the patient-id column (processed dataset, joins)
     visit_key_prefix: str | None    # name prefix of the visit-key column (None: no visit filter)
     visit_key: str | None           # name given to the visit-key column while visits are compared
     max_missing: float              # drop columns with a missing share above this
+    missing_values: MissingValues   # input.missing_values: the missing codes of each column type
 
 # ---------------------------------------------------------------------------
 # I/O helpers
@@ -154,6 +156,34 @@ def split_header(path: str, raw: pd.DataFrame,
     return columns, type_row, df
 
 
+def drop_missing_columns(df: pd.DataFrame, type_row: pd.Series, data_cols: list[str],
+                         keys: _Keys) -> tuple[pd.DataFrame, pd.Series, list[str]]:
+    """Drop the columns whose missing share is above max_missing.
+
+    Missing = empty, "#NOM?", or a missing code of the column's type (input.missing_values, see
+    missing_values.py).
+
+    Args:
+        df (pd.DataFrame): The table (raw cells).
+        type_row (pd.Series): The type of each column of df (indexed by name).
+        data_cols (list[str]): The typed columns to check (not the merge keys).
+        keys (_Keys): max_missing and missing_values.
+
+    Returns:
+        tuple[pd.DataFrame, pd.Series, list[str]]: The table and its types without the dropped columns,
+            and the dropped columns.
+    """
+    drop = []
+    for col in data_cols:
+        codes = codes_for(keys.missing_values, type_row[col])
+        if missing_mask(df[col], codes).mean() > keys.max_missing:
+            drop.append(col)
+    if drop:
+        df = df.drop(columns=drop)
+        type_row = type_row.drop(index=drop, errors="ignore")
+    return df, type_row, drop
+
+
 def read_table(path: str, keys: _Keys, listed: dict[str, str] | None = None) -> tuple[pd.DataFrame, pd.Series] | None:
     """Read one CSV, keep only typed columns + merge keys, drop high-missing cols.
 
@@ -205,17 +235,8 @@ def read_table(path: str, keys: _Keys, listed: dict[str, str] | None = None) -> 
     df       = df[keep]
     type_row = type_row.reindex(keep)
 
-    # Drop columns with too many missing values
     data_cols = [c for c in df.columns if c not in (keys.patient_id, keys.visit_key)]
-    drop = []
-    for col in data_cols:
-        s    = df[col]
-        miss = s.isna() | s.eq(-1) | s.astype(str).eq("-1")
-        if miss.mean() > keys.max_missing:
-            drop.append(col)
-    if drop:
-        df       = df.drop(columns=drop)
-        type_row = type_row.drop(index=drop, errors="ignore")
+    df, type_row, drop = drop_missing_columns(df, type_row, data_cols, keys)
 
     n_kept = len([c for c in df.columns if c not in (keys.patient_id, keys.visit_key)])
     print(f"  {os.path.basename(path)}: {n_kept} columns kept "
@@ -261,17 +282,8 @@ def read_single_table(path: str, keys: _Keys, listed: dict[str, str] | None = No
     df       = df[keep]
     type_row = type_row.reindex(keep)
 
-    # Drop columns with too many missing values
     data_cols = [c for c in df.columns if c != keys.patient_id]
-    drop = []
-    for col in data_cols:
-        s    = df[col]
-        miss = s.isna() | s.eq(-1) | s.astype(str).eq("-1")
-        if miss.mean() > keys.max_missing:
-            drop.append(col)
-    if drop:
-        df       = df.drop(columns=drop)
-        type_row = type_row.drop(index=drop, errors="ignore")
+    df, type_row, drop = drop_missing_columns(df, type_row, data_cols, keys)
 
     n_kept = len([c for c in df.columns if c != keys.patient_id])
     print(f"{len(df)} patients, {n_kept} columns kept ({len(drop)} dropped for missingness)")
@@ -350,13 +362,25 @@ def smart_merge(left: pd.DataFrame, right: pd.DataFrame, patient_id: str) -> pd.
 # ---------------------------------------------------------------------------
 
 
-def filter_dominant(df, cols, threshold):
+def filter_dominant(df: pd.DataFrame, cols: list[str], threshold: float,
+                    missing_codes: tuple[MissingCode, ...]) -> list[str]:
+    """The cat/ord columns where no value is more than `threshold` of the observed cells.
+
+    Args:
+        df (pd.DataFrame): The merged table (raw cells).
+        cols (list[str]): The columns of one type.
+        threshold (float): preprocessing.max_dominance.
+        missing_codes (tuple[MissingCode, ...]): The missing codes of that type (input.missing_values).
+
+    Returns:
+        list[str]: The kept columns (a column without an observed cell is kept).
+    """
     kept, removed = [], {}
     for col in cols:
         if col not in df.columns:
             continue
         s    = df[col]
-        mask = s.notna() & ~s.eq(-1) & ~s.astype(str).eq("-1")
+        mask = ~missing_mask(s, missing_codes)
         if not mask.any():
             kept.append(col)
             continue
@@ -371,11 +395,23 @@ def filter_dominant(df, cols, threshold):
     return kept
 
 
-def encode_categorical(df, cols):
+def encode_categorical(df: pd.DataFrame, cols: list[str],
+                       missing_codes: tuple[MissingCode, ...]) -> tuple[np.ndarray, list[int], dict[str, list]]:
+    """Encode cat columns as integer codes 0, 1, 2, ... in sorted text order; missing cells get -1.
+
+    Args:
+        df (pd.DataFrame): The merged table (raw cells).
+        cols (list[str]): The cat columns.
+        missing_codes (tuple[MissingCode, ...]): The missing codes of cat columns (input.missing_values).
+
+    Returns:
+        tuple[np.ndarray, list[int], dict[str, list]]: The codes (patients x columns), the number of
+            categories of each column, and each column's categories in code order.
+    """
     X, cards, legends = [], [], {}
     for col in cols:
         s    = df[col]
-        mask = s.notna() & ~s.eq(-1) & ~s.astype(str).eq("-1")
+        mask = ~missing_mask(s, missing_codes)
         enc  = np.full(len(df), -1, dtype=np.int64)
         if mask.any():
             codes, uniques = pd.factorize(s[mask].astype(str), sort=True)
@@ -390,11 +426,25 @@ def encode_categorical(df, cols):
     return arr, cards, legends
 
 
-def encode_ordinal(df, cols):
+def encode_ordinal(df: pd.DataFrame, cols: list[str],
+                   missing_codes: tuple[MissingCode, ...]) -> tuple[np.ndarray, list[int], dict[str, list]]:
+    """Encode ord columns as integer codes 0, 1, 2, ... in increasing order; missing cells get -1.
+
+    Levels are sorted as numbers when every observed cell is a number, otherwise as text.
+
+    Args:
+        df (pd.DataFrame): The merged table (raw cells).
+        cols (list[str]): The ord columns.
+        missing_codes (tuple[MissingCode, ...]): The missing codes of ord columns (input.missing_values).
+
+    Returns:
+        tuple[np.ndarray, list[int], dict[str, list]]: The codes (patients x columns), the number of
+            levels of each column, and each column's levels in code order.
+    """
     X, cards, legends = [], [], {}
     for col in cols:
         s    = df[col]
-        mask = s.notna() & ~s.eq(-1) & ~s.astype(str).eq("-1")
+        mask = ~missing_mask(s, missing_codes)
         enc  = np.full(len(df), -1, dtype=np.int64)
         if mask.any():
             vals = s[mask]
@@ -444,14 +494,14 @@ def _build_categorical_struct(legends):
 InputValue = str | int | float | bool | None   # one setting of read_input
 
 
-def input_settings(cfg: Config) -> dict[str, InputValue]:
+def input_settings(cfg: Config) -> dict[str, InputValue | MissingValues]:
     """The settings of read_input, read from the config exactly as build_dataset reads them.
 
     Args:
         cfg (Config): The run config (input, preprocessing.max_missing).
 
     Returns:
-        dict[str, InputValue]: The keyword arguments of read_input.
+        dict[str, InputValue | MissingValues]: The keyword arguments of read_input.
     """
     inp = cfg.input
     mode = inp.mode
@@ -470,13 +520,15 @@ def input_settings(cfg: Config) -> dict[str, InputValue]:
         visit_key_name=visit.key_name if visit else None,
         no_visit_filter=mode == "tables" and visit is None,
         max_missing=cfg.preprocessing.max_missing,
+        missing_values=as_dict(inp.missing_values),
     )
 
 
 def read_input(*, mode: str, input_csv: str | None, types_file: str | None, data_dir: str | None,
                patient_id_prefix: str, patient_id_name: str, visit_table: str | None, visit_column: str | None,
                visit_value: str | int | float | None, visit_key_prefix: str | None, visit_key_name: str | None,
-               no_visit_filter: bool, max_missing: float) -> tuple[pd.DataFrame, pd.Series]:
+               no_visit_filter: bool, max_missing: float,
+               missing_values: MissingValues) -> tuple[pd.DataFrame, pd.Series]:
     """Read the input files into one table, one row per patient, sorted by patient id.
 
     Reads the single CSV or every table of the folder, keeps the selected visit, joins the tables
@@ -497,6 +549,7 @@ def read_input(*, mode: str, input_csv: str | None, types_file: str | None, data
         visit_key_name (str | None): Name given to the visit-key column while visits are compared.
         no_visit_filter (bool): Mode "tables" without visit filter (one row per patient already).
         max_missing (float): Drop the columns with a missing share above this.
+        missing_values (MissingValues): input.missing_values: the missing codes of each column type.
 
     Returns:
         tuple[pd.DataFrame, pd.Series]: The merged table (patient id column + typed columns) and the
@@ -512,6 +565,7 @@ def read_input(*, mode: str, input_csv: str | None, types_file: str | None, data
         visit_key_prefix=visit_key_prefix if use_visit_filter else None,
         visit_key=visit_key_name if use_visit_filter else None,
         max_missing=max_missing,
+        missing_values=missing_values,
     )
 
     # The column types: from the types file, or (None) from row 2 of each CSV.
@@ -591,19 +645,21 @@ def read_input(*, mode: str, input_csv: str | None, types_file: str | None, data
     return df_merged, metadata
 
 
-def continuous_to_numeric(df: pd.DataFrame, cols: list[str]) -> None:
+def continuous_to_numeric(df: pd.DataFrame, cols: list[str], missing_codes: tuple[MissingCode, ...]) -> None:
     """Convert the continuous columns to numbers, in place.
 
-    A leading "<" is removed ("<5" becomes 5). Any other text that is not a number, including
-    ">300", becomes missing.
+    The missing cells (empty, "#NOM?" or a missing code, see missing_values.py) become NaN first. Then a
+    leading "<" is removed ("<5" becomes 5). Any other text that is not a number, including ">300",
+    becomes missing.
 
     Args:
         df (pd.DataFrame): The merged table (see read_input).
         cols (list[str]): The continuous columns to convert.
+        missing_codes (tuple[MissingCode, ...]): The missing codes of continuous columns (input.missing_values).
     """
     for col in cols:
         df[col] = pd.to_numeric(
-            df[col].astype(str).str.replace("<", "", regex=False),
+            blank_missing(df[col], missing_codes).astype(str).str.replace("<", "", regex=False),
             errors="coerce",
         )
 
@@ -611,7 +667,7 @@ def continuous_to_numeric(df: pd.DataFrame, cols: list[str]) -> None:
 def dominant_continuous(df: pd.DataFrame, cols: list[str], threshold: float) -> dict[str, float]:
     """The continuous columns where one value is more than `threshold` of the observed values.
 
-    Observed = not missing and not -1 (the missing code, as for max_missing and the cat/ord dominance filter).
+    Observed = not NaN: the missing codes are already NaN (continuous_to_numeric).
     A column without an observed value is not dominated (it is kept, as by filter_dominant).
 
     Args:
@@ -624,7 +680,7 @@ def dominant_continuous(df: pd.DataFrame, cols: list[str], threshold: float) -> 
     """
     dominated = {}
     for col in cols:
-        observed = df[col][df[col].notna() & (df[col] != -1)]
+        observed = df[col].dropna()
         if len(observed) == 0:
             continue
         share = float(observed.value_counts(normalize=True).iloc[0])
@@ -695,9 +751,10 @@ def load_raw_continuous(cfg: Config) -> pd.DataFrame:
     Raises:
         ValueError: If the input files do not match the format (see the module docstring).
     """
-    df_merged, metadata = read_input(**input_settings(cfg))
+    settings = input_settings(cfg)
+    df_merged, metadata = read_input(**settings)
     continuous_cols = metadata[metadata == "continue"].index.tolist()
-    continuous_to_numeric(df_merged, continuous_cols)
+    continuous_to_numeric(df_merged, continuous_cols, codes_for(settings["missing_values"], "continue"))
     pre = cfg.preprocessing
     continuous_cols = select_continuous(df_merged, continuous_cols, pre.continuous_dominance, pre.max_dominance)
     return df_merged.set_index(cfg.input.patient_id_name)[continuous_cols]
@@ -729,6 +786,7 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
     visit_key_name = visit.key_name if visit else None
     no_visit_filter = mode == "tables" and visit is None
     max_missing = pre.max_missing
+    missing_values = as_dict(inp.missing_values)
     max_dominance = pre.max_dominance
     clip_lower, clip_upper = pre.clip_percentiles
     normal_score = pre.normal_score
@@ -744,6 +802,7 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
         patient_id_prefix=patient_id_prefix, patient_id_name=patient_id_name, visit_table=visit_table,
         visit_column=visit_column, visit_value=visit_value, visit_key_prefix=visit_key_prefix,
         visit_key_name=visit_key_name, no_visit_filter=no_visit_filter, max_missing=max_missing,
+        missing_values=missing_values,
     )
 
     continuous_cols = metadata[metadata == "continue"].index.tolist()
@@ -757,7 +816,7 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
     # ------------------------------------------------------------------
     # Continuous: clip + normal score (preprocessing.normal_score)
     # ------------------------------------------------------------------
-    continuous_to_numeric(df_merged, continuous_cols)
+    continuous_to_numeric(df_merged, continuous_cols, codes_for(missing_values, "continue"))
     kept = select_continuous(df_merged, continuous_cols, pre.continuous_dominance, max_dominance, verbose=True)
     metadata = metadata.drop([c for c in continuous_cols if c not in kept])
     continuous_cols = kept
@@ -767,7 +826,7 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
     # Time columns → sin/cos
     time_features, time_names = [], []
     for col in time_cols:
-        encoded = df_merged[col].apply(encode_time_cyclic)
+        encoded = blank_missing(df_merged[col], codes_for(missing_values, "heure")).apply(encode_time_cyclic)
         time_features.append([v[0] for v in encoded])
         time_features.append([v[1] for v in encoded])
         time_names += [f"{col}_sin", f"{col}_cos"]
@@ -802,15 +861,15 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
     # Cat / Ord: dominance filter then encode
     # ------------------------------------------------------------------
     print(f"\nFiltering dominant categories (>{max_dominance:.0%})...")
-    cat_cols_f = filter_dominant(df_merged, cat_cols, threshold=max_dominance)
-    ord_cols_f = filter_dominant(df_merged, ord_cols, threshold=max_dominance)
+    cat_cols_f = filter_dominant(df_merged, cat_cols, max_dominance, codes_for(missing_values, "cat"))
+    ord_cols_f = filter_dominant(df_merged, ord_cols, max_dominance, codes_for(missing_values, "ord"))
 
     removed = (set(cat_cols) - set(cat_cols_f)) | (set(ord_cols) - set(ord_cols_f))
     if removed:
         metadata = metadata.drop(list(removed), errors="ignore")
 
-    X_cat, cat_cards, cat_legends = encode_categorical(df_merged, cat_cols_f)
-    X_ord, ord_cards, ord_legends = encode_ordinal(df_merged, ord_cols_f)
+    X_cat, cat_cards, cat_legends = encode_categorical(df_merged, cat_cols_f, codes_for(missing_values, "cat"))
+    X_ord, ord_cards, ord_legends = encode_ordinal(df_merged, ord_cols_f, codes_for(missing_values, "ord"))
 
     # ------------------------------------------------------------------
     # Assemble and save

@@ -35,6 +35,8 @@ from deepsynth.utils.training_config import TRAINING_KEYS
 NORMAL_SCORES = ("sklearn_quantile", "mid_rank", "auto")
 # preprocessing.continuous_dominance: what to do with a continuous column where one value dominates
 CONTINUOUS_DOMINANCE = ("keep", "drop")
+# input.missing_values: the column types that get missing codes (deepsynth/preprocessing/missing_values.py)
+MISSING_VALUE_TYPES = ("cat", "ord", "continue", "heure")
 
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")    # run name (used in a folder name)
 IDENT_RE = re.compile(r"^[A-Za-z0-9_]+$")    # column-name prefixes, column names, phase names
@@ -409,6 +411,49 @@ class _Validator:
         return val
 
 
+def _is_missing_code(code: object) -> bool:
+    """Whether a value can be a missing code: a number, or non-empty text (not true/false, not a list).
+
+    Args:
+        code (object): One value of input.missing_values.
+
+    Returns:
+        bool: True if it is a valid code.
+    """
+    if isinstance(code, bool):
+        return False
+    return isinstance(code, (int, float)) or (isinstance(code, str) and bool(code.strip()))
+
+
+def _validate_missing_values(v: _Validator) -> None:
+    """input.missing_values: for each column type, one code or a list of codes ([]: none).
+
+    Every type must be written out (a config is a complete record of a run); an unknown type is refused.
+
+    Args:
+        v (_Validator): The validator holding the raw config; it collects the problems.
+    """
+    path = "input.missing_values"
+    example = "e.g. {cat: -1, ord: -1, continue: [], heure: []}"
+    section, found = v.peek(path)
+    if not isinstance(section, dict):
+        v.problems.append(f"{path}: required: the codes that mean 'not collected' in the input files, for each "
+                          f"column type ({example}; [] = only empty cells are missing), got {section!r}")
+        return
+    for column_type in section:
+        if column_type not in MISSING_VALUE_TYPES:
+            v.used.add(f"{path}.{column_type}")
+            v.problems.append(f"{path}.{column_type}: unknown column type: expected one of "
+                              f"{list(MISSING_VALUE_TYPES)}")
+    for column_type in MISSING_VALUE_TYPES:
+        key = f"{path}.{column_type}"
+        codes, found = v.peek(key)
+        if not found:
+            v.problems.append(f"{key}: required: one code, a list of codes, or [] for none")
+        elif not all(_is_missing_code(c) for c in (codes if isinstance(codes, list) else [codes])):
+            v.problems.append(f"{key}: expected a number or a text, or a list of them ([] for none), got {codes!r}")
+
+
 def _validate(v: _Validator) -> None:
     """Check every key of the config, section by section (problems are recorded in v).
 
@@ -428,6 +473,7 @@ def _validate(v: _Validator) -> None:
                           "from row 2 of each CSV)")
     elif types_file is not None and (not isinstance(types_file, str) or not types_file.strip()):
         v.problems.append(f"input.types_file: expected the path of a types file, or null, got {types_file!r}")
+    _validate_missing_values(v)
     if mode == "single":
         v.text("input.csv")
         v.ignore("input.dir")
@@ -628,6 +674,7 @@ def _typed(raw: dict, floats: set[str]) -> dict:
     - A number() value is a float: YAML reads 3e-4 as the text "3e-4" and 2 as the int 2;
       the steps get 0.0003 and 2.0 (exactly what argparse type=float gave the original scripts).
     - clip_percentiles are floats, for the same reason.
+    - input.missing_values: each type gets a list of codes (one code written alone becomes a list of one).
     - The VAE blocks (vae.*_training, *_score, *_fallback) keep int vs float as written,
       only numeric text becomes a float: that is what the original pipeline sent them.
     The raw dict is not changed: it is what gets saved next to the results.
@@ -652,6 +699,9 @@ def _typed(raw: dict, floats: set[str]) -> dict:
             node[last] = float(value)
     pre = typed["preprocessing"]
     pre["clip_percentiles"] = [float(x) for x in pre["clip_percentiles"]]
+    missing = typed["input"]["missing_values"]
+    for column_type, codes in missing.items():     # one code is a list of one
+        missing[column_type] = list(codes) if isinstance(codes, list) else [codes]
     return typed
 
 

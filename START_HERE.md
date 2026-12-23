@@ -110,7 +110,20 @@ To make the types file:
 - **new data, no type row**: run `infer_data_types`, then check and edit its output ([Guess the column types, then check them](#guess-the-column-types-then-check-them));
 - **data that already has a type row** (results already produced with it): run `infer_data_types`, then `type_row_to_yaml`, which moves row 2 into the types file so that the results are reproduced exactly ([CSV files that already have a type row](#csv-files-that-already-have-a-type-row-keep-your-past-results)).
 
-Columns without a type are ignored. A missing value is an empty cell; `#NOM?` (an Excel error) also counts as missing, and so does `-1` in a `cat` or `ord` column. The separator (`,` `;` or tab) and the encoding are detected.
+Columns without a type are ignored. The separator (`,` `;` or tab) and the encoding are detected.
+
+**Missing values.** An empty cell is missing, and so is `#NOM?` (an Excel error); `NA`, `N/A`, `NaN`, `null` and `#N/A` are read as empty. If whoever built your files wrote a code for "not collected" (`-1`, `-9`, `9999`, `NR`...), list it in the config, per column type:
+
+```yaml
+input:
+  missing_values:
+    cat: -1              # one code
+    ord: [-1, -9]        # several codes
+    continue: []         # none: only empty cells are missing
+    heure: []
+```
+
+These are the codes **of your input files**; the processed dataset always writes missing as `-1` (cat/ord) or an empty cell (continuous, time). A code not listed is a real value: `-1` in a `continue` column with `continue: []` is the measurement -1. Details: [docs/modules/PREPROCESSING.md, Missing values](docs/modules/PREPROCESSING.md#missing-values-inputmissing_values).
 
 The patient id: a column whose name starts with `input.patient_id_prefix`. It must have **no** type (an empty cell in row 2, or `ignore` in the types file), because it is not a variable (a typed id stops the run, and the dry run reports it). It can be a number or text (`1001` and `1001.0` are the same patient; `P0001` is fine too). It is renamed `input.patient_id_name` in `processed/dataset.csv`, so no input column may already have that name.
 
@@ -139,6 +152,8 @@ Typing the type of every column by hand is slow and easy to get wrong, so a tool
 python -m deepsynth.preprocessing.infer_data_types data/my_data.csv -o types.yaml --id-prefix usubjid
 python -m deepsynth.preprocessing.infer_data_types data/my_tables -o types.yaml --id-prefix usubjid \
        --ignore-prefix visitnum --ignore-file visits.csv
+python -m deepsynth.preprocessing.infer_data_types data/my_data.csv -o types.yaml --id-prefix usubjid \
+       --missing-code -1 --missing-code -9      # your "not collected" codes are not counted as values
 ```
 
 It reads the files the way the pipeline does (same encoding and separator detection, same names row, same missing values) and writes a YAML file: one entry per CSV file, with the type of each column. The reason of a guess is written next to it as a comment (counts only: the tool never prints or writes a cell value).
@@ -178,7 +193,7 @@ What the tool does with a column, in this order:
 | The column... | Type |
 |---|---|
 | starts with `--id-prefix` (the patient id) or `--ignore-prefix` | `ignore` |
-| has only missing values (empty, `NA`, `#NOM?`, `-1`), or one distinct value | `ignore` |
+| has only missing values (empty, `NA`, `#NOM?`, a `--missing-code`), or one distinct value | `ignore` |
 | has at least 95% of values like `8:30` or `08:30` | `heure` |
 | is numeric with a value starting with `<`, or with decimals | `continue` |
 | is numeric with whole numbers: 2 values at most / 3 to `--max-ord-levels` / more | `cat` / `ord` (a guess) / `continue` |
@@ -289,7 +304,7 @@ With these files, patient 1001 keeps `visitnum` 2 (age 35) and patient 1002 keep
   (details: docs/modules/PREPROCESSING.md), or one method for all: `sklearn_quantile` (today;
   can send a floor level at 0 or a small constant to ±5.2) or `mid_rank` (each value gets the normal quantile of its
   mid-rank; `deepsynth/preprocessing/normal_score.py`);
-- cat/ord: integer-encoded, missing = -1;
+- cat/ord: integer-encoded, missing = -1 (whatever the code in the input, see `input.missing_values`);
 - time (`heure`): sin/cos.
 
 Outputs (in `processed/`): the dataset (row 0 = the type of each column), a JSON legend (code -> original value), the fitted quantile transformers. `--dry-run` tells you right away if a conditioning column is missing or untyped.

@@ -21,6 +21,13 @@ input:
                               #   column may have it. The id must have NO type in the type row (it is not a variable)
   types_file:                 # types file written by deepsynth.preprocessing.infer_data_types and checked by you
                               #   (see START_HERE.md, Input data), or null: the types are row 2 of each CSV
+  missing_values:             # codes that mean "not collected" in YOUR input files, per column type: one code
+                              #   (e.g. -1), a list of codes (e.g. [-1, -9]), or [] if missing cells are just empty.
+                              #   Empty cells and #NOM? are always missing (docs/modules/PREPROCESSING.md, Missing values)
+    cat:
+    ord:
+    continue:
+    heure:
   csv:                        # [single] path of the merged CSV (one row per patient)
   dir:                        # [tables] folder with the per-table CSVs
   visit:                      # [tables] keep one visit per patient (replace this section by

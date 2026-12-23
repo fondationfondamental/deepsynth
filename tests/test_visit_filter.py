@@ -12,7 +12,8 @@ import pytest
 from deepsynth.preprocessing.build_dataset import _as_key, _Keys, keep_selected_visit, load_allowed_visits
 
 KEYS = _Keys(patient_id_prefix="usubjid", patient_id="patient_id", visit_key_prefix="visitnum",
-             visit_key="visit_key", max_missing=0.95)
+             visit_key="visit_key", max_missing=0.95,
+             missing_values={"cat": [], "ord": [], "continue": [], "heure": []})
 
 
 def _allowed(tmp_path: Path, rows: list[str]) -> dict:

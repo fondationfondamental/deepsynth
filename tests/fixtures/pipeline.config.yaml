@@ -200,14 +200,15 @@ diffusion:
     num_timesteps: [3000]       # phase 1
     lr: [5e-5, 1e-4]            # phase 3
     scheduler: [linear, cosine] # phase 3 (noise schedule)
+    hidden_layers: [[256, 256]]   # phase 1: candidate denoisers, each a list of layer widths
   fallback:
     steps: 5000
     num_timesteps: 1000
     lr: 2e-5
     scheduler: linear
+    hidden_layers: [256, 256]   # the denoiser's layer widths when phase 1 is skipped
   # Training and sampling of the diffusion model. The SAME values are used by the search and by the final run.
   num_samples: 1000           # synthetic patients to generate: a number, or "real" = as many as real patients
-  hidden_layers: [256, 256]   # widths of the hidden layers of the denoising network
   dropout: 0.0
   batch_size: 256             # latent vectors per training step
   weight_decay: 1e-4
@@ -225,6 +226,8 @@ diffusion:
   clip_low: -4.0              # generated latent values are cut to [clip_low, clip_high]
   clip_high: 4.0
   score_latent_weight: 0.2    # search score = fidelity of the decoded data + this x the latent statistics
+  score_tail_weight: 0.0      # search score + this x the tail mass error of the decoded data (0 = off)
+  score_tail_levels: [0.05]   # tail levels of that error (top and bottom 5 %)
 
 decoding:
   sample_cats: true

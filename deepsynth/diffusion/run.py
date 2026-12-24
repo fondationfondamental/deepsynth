@@ -32,11 +32,38 @@ from deepsynth.config import Config
 from deepsynth.experiment import Experiment, run_from_command_line
 
 
+def searched_hidden_layers(best_diff: dict, fallback: list[int], source: str) -> list[int]:
+    """The denoiser widths chosen by the search.
+
+    Args:
+        best_diff (dict): The search result (best_phase.json).
+        fallback (list[int]): diffusion.fallback.hidden_layers, for a result written before the width was searched.
+        source (str): The result's path, for the messages.
+
+    Returns:
+        list[int]: The layer widths.
+
+    Raises:
+        ValueError: If the result gives widths that are not a non-empty list of integers >= 1.
+    """
+    if "hidden_layers" not in best_diff:
+        print(f"[INFO] {source} has no hidden_layers (written before the denoiser width was searched): "
+              f"using diffusion.fallback.hidden_layers {fallback}")
+        return list(fallback)
+    widths = best_diff["hidden_layers"]
+    if not (isinstance(widths, list) and widths
+            and all(isinstance(w, int) and not isinstance(w, bool) and w >= 1 for w in widths)):
+        raise ValueError(f"{source}: hidden_layers must be a non-empty list of integers >= 1, got {widths!r}")
+    return list(widths)
+
+
 def run_diffusion(cfg: Config, experiment: Experiment) -> None:
     """Train the diffusion model on the joint latents, then generate the synthetic latents.
 
-    The searched settings (steps, lr, num_timesteps, scheduler) are read from the search result
-    (best_phase.json); every other setting is the same as in the search. With conditioning, the
+    The searched settings (steps, lr, num_timesteps, scheduler, hidden_layers) are read from the search result
+    (best_phase.json); every other setting is the same as in the search. A search result written before the
+    denoiser width was searched has no hidden_layers: such a search trained every candidate with the width now
+    in diffusion.fallback.hidden_layers, which is used (and said). With conditioning, the
     multi-conditional denoiser is used and sampling uses classifier-free guidance.
 
     Args:
@@ -61,7 +88,6 @@ def run_diffusion(cfg: Config, experiment: Experiment) -> None:
     correlation_weight = diff.correlation_weight
     cfg_scale = diff.cfg_scale
     p_uncond = diff.p_uncond
-    hidden_layers = list(diff.hidden_layers)
     dropout = diff.dropout
     seed = diff.seed
     val_fraction = diff.val_fraction
@@ -89,6 +115,7 @@ def run_diffusion(cfg: Config, experiment: Experiment) -> None:
         raise ValueError(f"{best_diffusion_json} does not give {missing}")
     steps, lr = searched["steps"], searched["lr"]
     num_timesteps, scheduler = searched["num_timesteps"], searched["scheduler"]
+    hidden_layers = searched_hidden_layers(best_diff, list(diff.fallback.hidden_layers), best_diffusion_json)
 
     os.makedirs(parent_dir, exist_ok=True)
 

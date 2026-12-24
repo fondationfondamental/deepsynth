@@ -109,6 +109,19 @@ DIFFUSION_SCHEDULERS = ("linear", "cosine")
 _MISSING = object()   # marks a required value that is absent (None can be a legal value)
 
 
+def _is_layer_list(value: object) -> bool:
+    """Whether a value is the layer widths of one denoiser: a non-empty list of integers >= 1 (not booleans).
+
+    Args:
+        value (object): The value read from the config.
+
+    Returns:
+        bool: True for e.g. [1024, 1024, 1024].
+    """
+    return (isinstance(value, list) and len(value) > 0
+            and all(isinstance(w, int) and not isinstance(w, bool) and w >= 1 for w in value))
+
+
 class ConfigError(Exception):
     """Raised with the full list of problems found in the config."""
 
@@ -578,11 +591,19 @@ def _validate(v: _Validator) -> None:
     v.numbers("diffusion.search.num_timesteps", integer=True, minimum=1)
     v.numbers("diffusion.search.lr", minimum=0, min_open=True)
     v.choices("diffusion.search.scheduler", DIFFUSION_SCHEDULERS)
+    hidden_layers, _ = v.peek("diffusion.search.hidden_layers")
+    if not (isinstance(hidden_layers, list) and hidden_layers and all(_is_layer_list(h) for h in hidden_layers)):
+        v.problems.append("diffusion.search.hidden_layers: expected a list of candidate denoisers, each a list of "
+                          f"layer widths (integers >= 1), e.g. [[512, 512], [1024, 1024, 1024]], got {hidden_layers!r}")
     # values used when a phase is skipped, and in phase 1 for the settings not searched yet
     v.integer("diffusion.fallback.steps", minimum=1)
     v.integer("diffusion.fallback.num_timesteps", minimum=1)
     v.number("diffusion.fallback.lr", minimum=0, min_open=True)
     v.choice("diffusion.fallback.scheduler", DIFFUSION_SCHEDULERS)
+    hidden_layers, _ = v.peek("diffusion.fallback.hidden_layers")
+    if not _is_layer_list(hidden_layers):
+        v.problems.append("diffusion.fallback.hidden_layers: expected a list of layer widths (integers >= 1), "
+                          f"e.g. [1024, 1024, 1024], got {hidden_layers!r}")
     # number of synthetic patients: a number, or "real" = as many as real patients
     num_samples, _ = v.peek("diffusion.num_samples")
     if not (num_samples == "real" or (isinstance(num_samples, int) and not isinstance(num_samples, bool) and num_samples >= 1)):
@@ -593,7 +614,6 @@ def _validate(v: _Validator) -> None:
     v.number("diffusion.cfg_scale", minimum=1)
     v.choice("diffusion.gaussian_parametrization", ("x0", "eps"))
     v.choice("diffusion.gaussian_loss_type", ("mse", "kl"))
-    v.numbers("diffusion.hidden_layers", integer=True, minimum=1)
     v.number("diffusion.dropout", minimum=0, maximum=0.999)
     v.integer("diffusion.batch_size", minimum=1)
     v.number("diffusion.weight_decay", minimum=0)
@@ -609,6 +629,10 @@ def _validate(v: _Validator) -> None:
     if val_fraction is not None and test_fraction is not None and float(val_fraction) + float(test_fraction) >= 1:
         v.problems.append("diffusion.val_fraction + diffusion.test_fraction must be below 1 (the rest trains the model)")
     v.number("diffusion.score_latent_weight", minimum=0)
+    v.number("diffusion.score_tail_weight", minimum=0)
+    tail_levels = v.numbers("diffusion.score_tail_levels", minimum=0, min_open=True)
+    if tail_levels is not None and any(level >= 0.5 for level in tail_levels):
+        v.problems.append(f"diffusion.score_tail_levels: expected numbers > 0 and < 0.5, got {tail_levels!r}")
 
     # ---- decoding
     v.boolean("decoding.sample_cats")

@@ -57,8 +57,8 @@ conditional (`conditioning.columns` is required and cannot be empty).
 - **Data.** The joint latents are standardised again, per dimension (mean 0, std 1). A share `diffusion.val_fraction`
   and a share `diffusion.test_fraction` of the patients are held out and not used for training (the rest is the
   training split).
-- **Denoiser.** A conditioned MLP (`mlp_multicond`) with the hidden layers `diffusion.hidden_layers` and dropout
-  `diffusion.dropout`, taking the noisy latent, the timestep and the conditions.
+- **Denoiser.** A conditioned MLP (`mlp_multicond`) with the hidden layers `hidden_layers` (from the search) and
+  dropout `diffusion.dropout`, taking the noisy latent, the timestep and the conditions.
 - **Diffusion.** Gaussian diffusion over `num_timesteps` steps with the noise schedule `scheduler` (both from the
   search). With `diffusion.gaussian_parametrization: x0`, the network predicts the clean latent `z_0` directly
   (`eps`: it predicts the noise). The loss is `diffusion.gaussian_loss_type`; with `diffusion.use_min_snr`, each
@@ -94,8 +94,13 @@ Two phases (`diffusion.search_phases`), each trying every combination of its set
 
 | Phase | Settings searched | The other settings |
 |---|---|---|
-| phase1 | `steps`, `num_timesteps` | `lr`, `scheduler` from `diffusion.fallback` |
-| phase3 | `lr`, `scheduler` | `steps`, `num_timesteps` from the best of phase 1 (or `diffusion.fallback` if phase 1 is skipped) |
+| phase1 | `steps`, `num_timesteps`, `hidden_layers` | `lr`, `scheduler` from `diffusion.fallback` |
+| phase3 | `lr`, `scheduler` | `steps`, `num_timesteps`, `hidden_layers` from the best of phase 1 (or `diffusion.fallback` if phase 1 is skipped) |
+
+`hidden_layers` is the denoiser: each candidate is a list of layer widths, e.g.
+`hidden_layers: [[256, 256], [512, 512], [1024, 1024, 1024]]` (three candidates). With one candidate the search is
+the one made before the width was searched (same candidates, same folder names); with several, the width is in each
+phase-1 folder name (`p1_s30000_t3000_h512x512`).
 
 Every other setting is the one of the final run (the rest of the `diffusion:` block). Each candidate is trained,
 generates latents, and is decoded by the two VAEs exactly as `decode_synthetic` does (settings of `decoding:`). It
@@ -105,7 +110,16 @@ is scored (lower is better):
 score = mean JSD (categorical and ordinal columns) + mean Wasserstein (continuous columns)
       + normalised Frobenius norm of the correlation difference          (decoded data against the real data)
       + diffusion.score_latent_weight * ( mean |mean| + mean |std - 1| of the generated latents, per dimension )
+      + diffusion.score_tail_weight  * tail mass error of the continuous columns  (decoded data against the real data)
 ```
+
+The tail mass error (`deepsynth/evaluation/tails.py`, see `docs/TAIL_METRICS.html` §6b) is the mean of
+`|log((ratio + 0.05) / 1.05)|` over the continuous columns, both sides and the levels `diffusion.score_tail_levels`
+(e.g. `[0.05]`): 0 when every tail has the real mass, larger when tails are too thin or too heavy. It is computed on
+normal scores, which keep the order of the values, so the tail masses are those of the original units (after the
+preprocessing clip, if any: use levels inside the clip). It is saved for every candidate whatever its weight.
+`score_tail_weight: 0` gives the score made before this setting, bit for bit. Two limits: the search only picks among
+the candidates it trains, and it scores them on the patients they were trained on.
 
 The fidelity terms are computed by the functions of `deepsynth/evaluation/fidelity.py`. A candidate already trained in
 an earlier phase is not trained again. The best of each phase is written to `best_phase1.json` / `best_phase3.json`,
@@ -117,8 +131,9 @@ own tuning script (`tune_ddpm.py`, in the TabDDPM repository) is `steps` in {500
 
 ## The final run (`run.py`, step `run_diffusion`)
 
-Reads `steps`, `num_timesteps`, `lr` and `scheduler` from `diffusion/search/best_phase.json` (the only settings
-taken from the search), trains the model with the `diffusion:` settings, then generates the latents as above, in
+Reads `steps`, `num_timesteps`, `lr`, `scheduler` and `hidden_layers` from `diffusion/search/best_phase.json` (the
+only settings taken from the search; a result written before the width was searched has no `hidden_layers`, and
+`diffusion.fallback.hidden_layers` is used, with a message), trains the model with the `diffusion:` settings, then generates the latents as above, in
 `diffusion/run/`.
 
 ## Decoding the generated latents (step `decode_synthetic`)

@@ -106,6 +106,10 @@ ADDED = {
     "vae_cat_search": {"training": {"beta_error_sign": "target_minus_kld"}},
     "vae_cat_train": {"training": {"beta_error_sign": "target_minus_kld"}},
 }
+# The denoiser width: a fixed option of the original search and run, now a search setting (diffusion.search and
+# diffusion.fallback). The search must get the original width as its only candidate and as its fallback; the run
+# reads the searched width from best_phase.json, so the config must give it there and only there.
+WIDTH_SEARCHED = ("diffusion_search", "diffusion_run")
 
 
 def typed(value: object) -> object:
@@ -215,6 +219,13 @@ def expected(name: str, parsed: dict, new: dict) -> dict:
         old[option] = {**old[option], **settings}
     for option, new_name in RENAMED.get(name, {}).items():
         old[new_name] = old.pop(option)
+    if name in WIDTH_SEARCHED:
+        width = old.pop("hidden_layers")
+        diffusion = new["cfg"].diffusion
+        assert list(diffusion.search.hidden_layers) == [width] and list(diffusion.fallback.hidden_layers) == width
+        if name == "diffusion_search":
+            old["grid"] = {**old["grid"], "hidden_layers": [width]}
+            old["fallback"] = {**old["fallback"], "hidden_layers": width}
     if isinstance(old.get("phases"), str):
         old["phases"] = old["phases"].split(",")                   # "phase1,phase3" -> ["phase1", "phase3"]
     if name in ("copy_latents", "encode_nocross", "encode_joint_latents"):

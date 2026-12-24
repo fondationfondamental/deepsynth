@@ -16,7 +16,9 @@ original units with the quantile transformers of the experiment, then compared w
     Final synthetic data            diffusion/synthetic_data_full.csv
 
 Per continuous variable: tail mass ratios (with a bootstrap interval of the real data), quantile
-errors and tail Wasserstein distances. For the ordinal columns of the final table: the share of the
+errors and tail Wasserstein distances; for the four stages whose rows are the real patients, the tail
+recall (do the extreme patients stay extreme, and how far are they pulled toward the middle). Per stage,
+the tail mass error sums the ratios up in one number. For the ordinal columns of the final table: the share of the
 lowest and highest level. Time-of-day columns are skipped (circular, no tails).
 
 Privacy: the saved scores never hold a real minimum or maximum; real quantiles are kept only from
@@ -48,6 +50,7 @@ SIDES = ("upper", "lower")
 EXTREMES = ("lowest", "highest")   # the two extreme levels of an ordinal column
 QQ_GRID = np.round(np.linspace(0.01, 0.99, 99), 2)   # QQ plots: real quantiles from p1 to p99 only (privacy)
 TAIL_GRID_POINTS = 101             # quantile levels averaged by the tail Wasserstein distance
+TAIL_ERROR_FLOOR = 0.05            # added to a ratio before its log (tail_ratio_error): a ratio of 0 stays finite
 
 # Each stage: its label, the Experiment attribute naming its table, and the step that writes the table.
 TAIL_STAGES = [
@@ -58,7 +61,12 @@ TAIL_STAGES = [
     ("Final synthetic data", "synthetic_csv", "decode_synthetic"),
 ]
 
+# The stages whose rows are the real patients, in the same order (reconstructions of the real data, and the clipped
+# real data itself): tail recall compares each patient with itself. The final synthetic table has no such pairing.
+PAIRED_STAGES = tuple(label for label, attribute, _ in TAIL_STAGES if attribute != "synthetic_csv")
+
 Ratio = dict[str, float | list[float] | bool | None]   # {"ratio": ..., "ci": [low, high], "inside": ...}
+Recall = dict[str, float | int | None]                 # {"recall": ..., "shrinkage": ..., "patients": ...}
 
 
 # ---------------------------------------------------------------------------
@@ -277,6 +285,101 @@ def tail_wasserstein(real: np.ndarray, synth: np.ndarray, cut: float, side: str)
     return float(np.mean(np.abs(np.quantile(synth, grid) - np.quantile(real, grid))) / std)
 
 
+def tail_recall(real: np.ndarray, reconstructed: np.ndarray, level: float, side: str) -> Recall:
+    """Do the real patients beyond a tail threshold stay beyond it after a reconstruction?
+
+    The two arrays are the same patients in the same order. The threshold and its tolerance are those of
+    tail_mass_ratio (the real quantile of the level, see _tolerance). Over the real patients beyond it whose two
+    values are both present:
+        recall    = share whose reconstructed value is also beyond the threshold (1 = all stay extreme);
+        shrinkage = median of (reconstructed - real) / std(real), signed so that a negative value means pulled
+                    toward the middle on both sides (0 = not moved).
+    A patient whose reconstructed value is missing is left out: that comes from the missing-value prediction,
+    not from the tails.
+
+    Args:
+        real (np.ndarray): The real values, NaN = missing.
+        reconstructed (np.ndarray): The reconstructed values of the same patients, NaN = missing.
+        level (float): The tail level, e.g. 0.05.
+        side (str): "upper" or "lower".
+
+    Returns:
+        Recall: {"recall", "shrinkage", "patients"}: recall and shrinkage are None when no patient is counted
+            (patients = 0) or, for the shrinkage, when the real values are all the same.
+
+    Raises:
+        ValueError: If the arrays differ in length, the real values have no finite value, or the level or side
+            is invalid.
+    """
+    real = np.asarray(real, dtype=np.float64)
+    reconstructed = np.asarray(reconstructed, dtype=np.float64)
+    if real.shape != reconstructed.shape:
+        raise ValueError(f"real and reconstructed differ in length: {real.shape} vs {reconstructed.shape}")
+    observed = real[np.isfinite(real)]
+    _check_values(observed, "real")
+    _check_level(level, side)
+    threshold = np.quantile(observed, 1 - level if side == "upper" else level)
+    tol = _tolerance(observed, threshold)
+    present = np.isfinite(real) & np.isfinite(reconstructed)
+    extreme = present & _beyond(np.where(present, real, threshold), threshold, side, tol)
+    patients = int(extreme.sum())
+    if patients == 0:
+        return {"recall": None, "shrinkage": None, "patients": 0}
+    recall = float(np.mean(_beyond(reconstructed[extreme], threshold, side, tol)))
+    std = float(np.std(observed))
+    move = (reconstructed[extreme] - real[extreme]) * (1 if side == "upper" else -1)   # < 0 = toward the middle
+    shrinkage = None if std == 0 else float(np.median(move) / std)
+    return {"recall": recall, "shrinkage": shrinkage, "patients": patients}
+
+
+def tail_ratio_error(ratio: float | None) -> float | None:
+    """How far a tail mass ratio is from 1, on a log scale: |log((ratio + f) / (1 + f))|, f = TAIL_ERROR_FLOOR.
+
+    0 at ratio 1; half and twice the real tail mass are about equally bad (0.65 and 0.67); the floor keeps a ratio
+    of 0 (no extreme value at all) finite (3.0).
+
+    Args:
+        ratio (float | None): A tail mass ratio (see tail_mass_ratio); None = undefined.
+
+    Returns:
+        float | None: The error, None for an undefined ratio.
+
+    Raises:
+        ValueError: If the ratio is negative or not finite.
+    """
+    if ratio is None:
+        return None
+    if not np.isfinite(ratio) or ratio < 0:
+        raise ValueError(f"a tail mass ratio is finite and >= 0, got {ratio}")
+    return float(abs(np.log((ratio + TAIL_ERROR_FLOOR) / (1 + TAIL_ERROR_FLOOR))))
+
+
+def tail_mass_error(real: pd.DataFrame, synthetic: pd.DataFrame, levels: list[float]) -> float | None:
+    """One number for the tails of a table: the mean tail_ratio_error over variables, both sides and the levels.
+
+    0 = every tail has the real mass; it grows when tails are too thin or too heavy. Undefined ratios (a real tail
+    made only of ties) are left out. Meant as a selection score (lower is better).
+
+    Args:
+        real (pd.DataFrame): The real values, one column per continuous variable (NaN = missing).
+        synthetic (pd.DataFrame): The synthetic values, the same columns (NaN = missing).
+        levels (list[float]): The tail levels, e.g. [0.05].
+
+    Returns:
+        float | None: The error, None if no ratio is defined.
+
+    Raises:
+        ValueError: If synthetic lacks a column of real, a column has no value, or a level is invalid.
+    """
+    missing = [c for c in real.columns if c not in synthetic.columns]
+    if missing:
+        raise ValueError(f"the synthetic table lacks the columns {missing[:10]}")
+    errors = [tail_ratio_error(tail_mass_ratio(_values(real[c], f"real, column '{c}'"),
+                                               _values(synthetic[c], f"synthetic, column '{c}'"), level, side))
+              for c in real.columns for side in SIDES for level in levels]
+    return _mean(errors)
+
+
 def _ratio_entry(ratio: float | None, ci: list[float] | None) -> Ratio:
     """A ratio with its bootstrap interval, and whether it is inside it.
 
@@ -375,7 +478,9 @@ def summarize_stage(variables: dict[str, dict], settings: Config) -> dict:
 
     Returns:
         dict: mean_ratio, share_inside and undefined (side -> level), thin_tailed (count),
-            median_abs_quantile_error (level -> median |error|) and median_tail_wasserstein (side -> median).
+            median_abs_quantile_error (level -> median |error|), median_tail_wasserstein (side -> median),
+            tail_mass_error (mean tail_ratio_error over variables, sides and levels) and, for a stage whose
+            variables have a tail recall (PAIRED_STAGES), mean_recall and median_shrinkage (side -> level).
     """
     scores = list(variables.values())
 
@@ -383,7 +488,18 @@ def summarize_stage(variables: dict[str, dict], settings: Config) -> dict:
         return {side: {f"{level:g}": fn([v["tail_mass"][side][f"{level:g}"] for v in scores])
                        for level in settings.levels} for side in SIDES}
 
+    def recall_per_side_level(fn, key: str) -> dict[str, dict[str, float | None]]:
+        return {side: {f"{level:g}": fn([v["recall"][side][f"{level:g}"][key] for v in scores])
+                       for level in settings.levels} for side in SIDES}
+
+    paired = {}
+    if scores and all("recall" in v for v in scores):
+        paired = {"mean_recall": recall_per_side_level(_mean, "recall"),
+                  "median_shrinkage": recall_per_side_level(_median, "shrinkage")}
     return {
+        **paired,
+        "tail_mass_error": _mean([tail_ratio_error(v["tail_mass"][side][f"{level:g}"]["ratio"])
+                                  for v in scores for side in SIDES for level in settings.levels]),
         "mean_ratio": per_side_level(lambda rs: _mean([r["ratio"] for r in rs])),
         "share_inside": per_side_level(lambda rs: _mean([float(r["inside"]) if r["inside"] is not None else None
                                                          for r in rs])),
@@ -519,6 +635,34 @@ def _values(column: pd.Series, name: str) -> np.ndarray:
     return values
 
 
+def add_recall(variables: dict[str, dict], raw: pd.DataFrame, table: pd.DataFrame, table_name: str,
+               settings: Config) -> None:
+    """Add the tail recall of every variable of a stage whose rows are the real patients, in place.
+
+    Row i of the stage table is row i of the real data (the processed table and its reconstructions keep the
+    patient order of build_dataset; check_same_patients checks that order for the real data).
+
+    Args:
+        variables (dict[str, dict]): Variable -> its metrics (see score_variable); each gets "recall"
+            (side -> level -> Recall, see tail_recall).
+        raw (pd.DataFrame): The real continuous values, unclipped, one row per patient.
+        table (pd.DataFrame): The stage's continuous values, one row per patient, same order.
+        table_name (str): The table, for the message.
+        settings (Config): The tails section of the config (levels).
+
+    Raises:
+        ValueError: If the table does not have one row per real patient.
+    """
+    if len(table) != len(raw):
+        raise ValueError(f"{table_name} has {len(table)} rows, the real data {len(raw)}: its rows must be the real "
+                         f"patients in the same order to measure the tail recall")
+    for c, metrics in variables.items():
+        real = pd.to_numeric(raw[c], errors="coerce").to_numpy(dtype=np.float64)
+        rec = pd.to_numeric(table[c], errors="coerce").to_numpy(dtype=np.float64)
+        metrics["recall"] = {side: {f"{level:g}": tail_recall(real, rec, level, side) for level in settings.levels}
+                             for side in SIDES}
+
+
 def tail_scores(raw: pd.DataFrame, stages: list[tuple[str, str, pd.DataFrame]], real_ordinal: pd.DataFrame,
                 synthetic_ordinal: pd.DataFrame, settings: Config) -> dict:
     """The tail scores of every stage against the unclipped real data (the content of tail_scores.json).
@@ -533,10 +677,12 @@ def tail_scores(raw: pd.DataFrame, stages: list[tuple[str, str, pd.DataFrame]], 
 
     Returns:
         dict: real_rows, settings, stages (stage, table, rows, summary, variables), worst (stage, variables,
-            grid, qq) and ordinal (see score_ordinals).
+            grid, qq) and ordinal (see score_ordinals). The variables of a stage in PAIRED_STAGES also have their
+            tail recall (see add_recall).
 
     Raises:
-        ValueError: If a stage table lacks a continuous column, or a column has no value (the message names it).
+        ValueError: If a stage table lacks a continuous column, a column has no value, or a stage in
+            PAIRED_STAGES does not have one row per real patient (the message names it).
     """
     columns = raw.columns.tolist()
     real = {c: _values(raw[c], f"real data, column '{c}'") for c in columns}
@@ -547,6 +693,8 @@ def tail_scores(raw: pd.DataFrame, stages: list[tuple[str, str, pd.DataFrame]], 
             raise ValueError(f"{table_name} lacks the continuous columns {missing[:10]}")
         variables = {c: score_variable(real[c], _values(table[c], f"{table_name}, column '{c}'"), settings, (0, i))
                      for i, c in enumerate(columns)}
+        if label in PAIRED_STAGES:
+            add_recall(variables, raw, table, table_name, settings)
         out_stages.append({"stage": label, "table": table_name, "rows": int(len(table)),
                            "summary": summarize_stage(variables, settings), "variables": variables})
 
@@ -662,6 +810,14 @@ def stage_columns(scores: dict) -> dict[str, str]:
             "distance of these quantiles from the real ones, in real middle-50% ranges · 0 = same (median)")
     columns[f"Distance of outer {_pct(settings['tail_wasserstein_cut'])}"] = (
         "how far the whole outer tail is from the real one, in real standard deviations · 0 = same (median)")
+    columns["Tail mass error"] = (
+        "how far the tail masses are from the real ones (log scale), all variables, sides and levels · 0 = same")
+    widest = _pct(max(settings["levels"]))
+    columns[f"Extreme patients kept, {widest}"] = (
+        f"share of the real patients beyond the real {widest} threshold who stay beyond it · 1 = all · "
+        "n/a = rows are not the real patients")
+    columns[f"Pull toward the middle, {widest}"] = (
+        "median move of those patients, in real standard deviations · 0 = not moved · negative = pulled inward")
     return columns
 
 
@@ -687,6 +843,11 @@ def stage_table(scores: dict) -> pd.DataFrame:
         values += [None if inside is None else 100 * inside, s["thin_tailed"]]
         values += [_mean([s["median_abs_quantile_error"][q] for q in pair]) for pair in (outer, inner)]
         values.append(_mean(list(s["median_tail_wasserstein"].values())))
+        # absent from tail_scores.json files written before these scores existed: n/a
+        widest = f"{max(settings['levels']):g}"
+        values.append(s.get("tail_mass_error"))
+        for key in ("mean_recall", "median_shrinkage"):
+            values.append(_mean([s[key][side][widest] for side in SIDES]) if key in s else None)
         rows.append(dict(zip(names, values)))
     return pd.DataFrame(rows, index=[s["stage"] for s in scores["stages"]], columns=names)
 

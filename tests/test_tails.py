@@ -490,7 +490,11 @@ def test_evaluate_tails_writes_the_scores_and_the_page(built: tuple[Config, Expe
         "joint_latents_nocross/reconstructed_nocross.csv", "joint_latents/reconstructed_joint.csv",
         "diffusion/synthetic_data_full.csv"]
     summaries = [s["summary"] for s in scores["stages"]]
-    assert all(s == summaries[0] for s in summaries)
+    # the final table has no tail recall (its rows are not the real patients); every other score is the same
+    paired, final = summaries[:-1], summaries[-1]
+    assert all(s == paired[0] for s in paired)
+    assert {k: v for k, v in paired[0].items() if k not in ("mean_recall", "median_shrinkage")} == final
+    assert "mean_recall" not in final and "recall" not in next(iter(scores["stages"][-1]["variables"].values()))
     assert summaries[0]["mean_ratio"]["upper"]["0.01"] == 0.0      # the p2/p98 clip of the fake data
     assert '<section id="tails">' in Path(experiment.tail_report_html).read_text(encoding="utf-8")
 

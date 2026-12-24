@@ -37,6 +37,8 @@
   <li><a href="#boot">Bootstrap noise floor and "thin-tailed"</a></li>
   <li><a href="#qe">Quantile error</a></li>
   <li><a href="#tw">Tail Wasserstein</a></li>
+  <li><a href="#recall">Tail recall and pull toward the middle</a></li>
+  <li><a href="#tme">Tail mass error</a></li>
   <li><a href="#ord">Ordinal extremes</a></li>
   <li><a href="#qq">QQ plots</a></li>
   <li><a href="#stages">Reading the per-stage table</a></li>
@@ -168,6 +170,32 @@ that stops at 38. The upper end differs by up to 22 points; averaged over the to
 <p>Only this average goes to the JSON. It uses real values up to the maximum internally, but the maximum itself is
 never stored.</p>
 
+<h2 id="recall">6a. Tail recall and pull toward the middle</h2>
+<p><strong>Question it answers:</strong> "Do the patients who are extreme in the real data stay extreme after a
+reconstruction?" The tail mass ratio compares distributions only: a model can keep the right number of extreme values
+but give them to the wrong patients, and the ratio would still be 1.</p>
+<span class="f">E = the real patients beyond the real threshold t (as in §3, with its tolerance), whose real and reconstructed
+    values are both present
+recall    = share of E whose reconstructed value is also beyond t
+shrinkage = median over E of (reconstructed − real) / std(r), with the sign flipped on the lower side</span>
+<p>Only for the stages whose rows are the real patients in the same order: Preprocessing, Continuous VAE, Both VAEs,
+With fusion. The final synthetic table holds new patients: n/a. A stage with another number of rows stops the step.</p>
+<p><strong>Reading:</strong> recall 1 = every extreme patient stays extreme; 0.7 = 30 % of them fell back inside.
+Shrinkage 0 = not moved; negative = pulled toward the middle (on both sides); positive = pushed outward.</p>
+<p><strong>Example.</strong> 20 patients are above the real p95. After the continuous VAE, 14 are still above it
+(recall 0.70), and their median move is −0.4 real standard deviations.</p>
+<p>A patient whose reconstructed value is missing is left out (that comes from the missing-value prediction, not the
+tails). The per-stage table shows the widest level of <code>tails.levels</code> (most patients, least noise); the JSON
+has every level and side, with the number of patients counted.</p>
+
+<h2 id="tme">6b. Tail mass error</h2>
+<p><strong>Question it answers:</strong> "In one number, how far are the tail masses of this table from the real
+ones?" Meant to rank candidates in a search (lower is better).</p>
+<span class="f">error(ratio)    = | log((ratio + 0.05) / 1.05) |
+tail mass error = mean of error(ratio) over the variables, both sides and every level of tails.levels</span>
+<p>The log makes too thin and too heavy equally bad: ratio 0.5 → 0.65, ratio 2.0 → 0.67. Ratio 1 → exactly 0. The
+0.05 keeps a ratio of 0 (no extreme value at all) finite: 3.0. Undefined ratios (ties, §3) are left out.</p>
+
 <h2 id="ord">7. Ordinal extremes</h2>
 <p><strong>Question it answers:</strong> "For clinical scales coded as ordinal (PANSS items...), is the lowest and
 highest observed level as frequent as in the real data?"</p>
@@ -216,6 +244,9 @@ Their bootstrap intervals differ when the number of rows differs.</p>
   <tr><td>Variables with cut tails (of N)</td><td>number of thin-tailed variables</td><td class="n">≈ 0</td><td>variables whose top or bottom 1 % ratio is below the interval</td></tr>
   <tr><td>Shift of p1/p99, Shift of p5/p95</td><td><strong>median</strong> |quantile error|</td><td class="n">0</td><td>how far the extremes go, in real IQRs ("middle-50% ranges"). The median, not the mean: a variable with almost no real spread in its middle 50 % can have an error of 100 IQRs and would dominate a mean; such variables are named in the sentences above the table.</td></tr>
   <tr><td>Distance of outer 5%</td><td><strong>median</strong> tail Wasserstein</td><td class="n">0</td><td>distance of the outer 5 %, in real stds</td></tr>
+  <tr><td>Tail mass error</td><td>mean |log((ratio + 0.05) / 1.05)|</td><td class="n">0</td><td>all tail mass ratios of the stage in one number (§6b)</td></tr>
+  <tr><td>Extreme patients kept, 5%</td><td>mean tail recall, both sides, widest level</td><td class="n">1</td><td>share of the real extreme patients still extreme (§6a); n/a for the final table</td></tr>
+  <tr><td>Pull toward the middle, 5%</td><td>median shrinkage, both sides, widest level</td><td class="n">0</td><td>how far those patients moved, in real stds; negative = inward (§6a)</td></tr>
   <tr><td>(sentences only)</td><td>number of undefined ratios</td><td>—</td><td>variables where the top/bottom is all ties (not a quality score)</td></tr>
 </table>
 <p>Above the table, a few sentences say what the numbers mean: whether the 1 % tails are already lost at
@@ -233,6 +264,7 @@ scores; their thresholds are settings of the config (<code>tails.lost_ratio</cod
   <tr><td>1 % and 5 % ratios both low, quantile errors negative at p95 and p99</td><td>shrinkage (VAE KL, std rescaling, moment matching)</td></tr>
   <tr><td>drop between "With fusion" and "Final"</td><td>diffusion or post-hoc corrections (T3 to T6)</td></tr>
   <tr><td>drop between "Preprocessing" and "Continuous VAE"</td><td>the continuous VAE (T2)</td></tr>
+  <tr><td>ratio ≈ 1 but recall low</td><td>the right number of extremes, given to the wrong patients</td></tr>
   <tr><td>ratio &gt; upper bound</td><td>heavy tails, e.g. decoding noise</td></tr>
   <tr><td>ratio <code>null</code></td><td>ties at the extreme (bounded scale); use the quantile error</td></tr>
   <tr><td>ordinal highest-level ratio ≫ 1</td><td>decoding temperature spreading draws to rare levels</td></tr>

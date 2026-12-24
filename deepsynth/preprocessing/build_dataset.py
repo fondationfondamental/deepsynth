@@ -59,6 +59,7 @@ from deepsynth.preprocessing.column_rules import (TRAINED, ColumnDecision, add_o
                                                   describe_decisions, judge_columns, not_learned_record,
                                                   written_back_record)
 from deepsynth.preprocessing.data_types_file import check_csv_against_types, read_types_file
+from deepsynth.preprocessing.infer_data_types import MAX_ORD_LEVELS
 from deepsynth.preprocessing.missing_values import MissingCode, MissingValues, blank_missing, codes_for, missing_mask
 from deepsynth.preprocessing.normal_score import choose_normal_score, describe_choices
 
@@ -695,6 +696,62 @@ def dominant_continuous(df: pd.DataFrame, cols: list[str], threshold: float) -> 
     return dominated
 
 
+def few_level_continuous(df: pd.DataFrame, cols: list[str], max_levels: int = MAX_ORD_LEVELS) -> dict[str, int]:
+    """The continuous columns with few distinct observed values: possibly ordinal items typed `continue`.
+
+    Such a column is modelled as a smooth curve; typed `ord`, it would get one probability per level. Nothing is
+    changed here: the result is a warning, and the type is decided in the types file. A column with one value is
+    left to the column rules; a column without an observed value has nothing to count.
+
+    Args:
+        df (pd.DataFrame): The merged table, continuous columns already numbers (continuous_to_numeric).
+        cols (list[str]): The trained continuous columns.
+        max_levels (int): The most distinct values for a warning; the type inference limit between ord and
+            continuous (infer_data_types.MAX_ORD_LEVELS).
+
+    Returns:
+        dict[str, int]: column -> number of distinct observed values, for the columns with 2 to max_levels values,
+            in the order of cols.
+
+    Raises:
+        ValueError: If max_levels is below 2.
+    """
+    if max_levels < 2:
+        raise ValueError(f"max_levels must be at least 2, got {max_levels}")
+    levels = {col: int(df[col].dropna().nunique()) for col in cols}
+    return {col: n for col, n in levels.items() if 2 <= n <= max_levels}
+
+
+def describe_few_levels(few_levels: dict[str, int], max_levels: int = MAX_ORD_LEVELS) -> str:
+    """The build log lines for few_level_continuous: names and counts, never a value.
+
+    Args:
+        few_levels (dict[str, int]): column -> number of distinct values (few_level_continuous).
+        max_levels (int): The limit used, shown in the heading.
+
+    Returns:
+        str: The lines to print ("" if no column).
+    """
+    if not few_levels:
+        return ""
+    lines = [f"Continuous columns with at most {max_levels} distinct values "
+             f"(modelled as a smooth curve; consider ord in the types file):"]
+    lines += [f"  {col}: {n} distinct values" for col, n in few_levels.items()]
+    return "\n".join(lines)
+
+
+def few_levels_record(few_levels: dict[str, int]) -> list[dict[str, str | int]]:
+    """The metadata.json entry "few_level_continuous", shown in the report: names and counts, never a value.
+
+    Args:
+        few_levels (dict[str, int]): column -> number of distinct values (few_level_continuous).
+
+    Returns:
+        list[dict[str, str | int]]: One {"column", "levels"} per column (empty if none).
+    """
+    return [{"column": col, "levels": n} for col, n in few_levels.items()]
+
+
 def select_continuous(df: pd.DataFrame, cols: list[str], setting: str, threshold: float,
                       verbose: bool = False) -> list[str]:
     """The continuous columns kept by preprocessing.continuous_dominance.
@@ -882,6 +939,11 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
         metadata = metadata.drop([c for c in continuous_cols if c not in kept])
         continuous_cols = kept
 
+    # Warning only: continuous columns that look like ordinal items (the data is not changed)
+    few_levels = few_level_continuous(df_merged, continuous_cols)
+    if few_levels:
+        print(describe_few_levels(few_levels))
+
     X_num_raw = clip_continuous(df_merged[continuous_cols].to_numpy(dtype=np.float32), clip_lower, clip_upper)
 
     # Time columns → sin/cos
@@ -971,6 +1033,7 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
         "cat_cols": cat_cols_f,
         "heure_cols": time_cols,
         "categorical": categorical_struct,
+        "few_level_continuous": few_levels_record(few_levels),   # names and counts, no value (report)
     }
     if keep_dominant:
         meta["column_rules"] = "keep_dominant"

@@ -45,7 +45,9 @@ reproduction, with examples: [START_HERE.md, Input data](../../START_HERE.md#inp
    of its observed values (missing values left out) is dropped: it carries little more than its missing pattern
    (e.g. a score that happens to be the same for every observed patient of a dataset). With `keep` (the behaviour
    before this setting existed) it stays. Either way such columns are printed, with their share, never the value.
-   No column is named in the code: the rule is decided on the data of each run. Then the values are clipped to the
+   No column is named in the code: the rule is decided on the data of each run. A trained continuous column with
+   at most 10 distinct observed values is reported (see [Continuous columns with few distinct
+   values](#continuous-columns-with-few-distinct-values)). Then the values are clipped to the
    percentiles `preprocessing.clip_percentiles`, then turned into **normal scores** (see the next section).
    Missing values stay missing.
 4. **Time columns** (`heure`): each becomes two columns, `<name>_sin` and `<name>_cos`, turned into normal scores
@@ -91,6 +93,25 @@ preprocessing:
 - **Same columns everywhere:** `evaluate_tails` reads the raw continuous values through the same rules.
 
 `drop_dominant` gives the same processed dataset, byte for byte, as before this setting existed.
+
+## Continuous columns with few distinct values
+
+A column typed `continue` that takes only a few values, for example an item scored 0 to 4, is modelled as a smooth
+curve: the synthetic data can hold values between the real levels. Typed `ord`, it would get one probability per
+level.
+
+`build_dataset` reports every trained continuous column with 2 to 10 distinct observed values (missing cells are
+not a value; 10 is the limit `infer_data_types` uses between `ord` and `continue`):
+
+```
+Continuous columns with at most 10 distinct values (modelled as a smooth curve; consider ord in the types file):
+  <column>: 5 distinct values
+```
+
+Names and counts only, never a value. **Nothing is changed:** the data and the results are the same as without the
+check. You decide each column, and change its type in a copy of the types file. `processed/metadata.json` keeps the
+list (`few_level_continuous`, an empty list if none), and the report shows it in a table "Continuous columns with few
+distinct values" (no section for an experiment made before this check existed).
 
 ## Missing values: `input.missing_values` (`deepsynth/preprocessing/missing_values.py`)
 
@@ -184,7 +205,7 @@ To measure the problem on an existing experiment without rerunning it: `deepsynt
 - `dataset.csv`: row 0 = the type of each column, then one row per patient. Columns in this order: patient id
   (`input.patient_id_name`), continuous, time (`_sin`, `_cos`), categorical, ordinal.
 - `metadata.json`: the lists of continuous, ordinal, categorical and time columns, and for each categorical or
-  ordinal column its legend (code -> original value; `-1` = missing).
+  ordinal column its legend (code -> original value; `-1` = missing), and `few_level_continuous` (see above).
 - `quantile_transformers.pkl`: the fitted normal-score transformer of each continuous and time column (scikit-learn
   or mid-rank, as `normal_scores.json` says).
 - `normal_scores.json`: the normal score of each continuous and time column, and why (see above).

@@ -73,6 +73,7 @@ from deepsynth.report.global_scores import compute_global_scores  # noqa: E402
 from deepsynth.config import Config
 from deepsynth.experiment import Experiment, run_from_command_line
 from deepsynth.preprocessing.column_rules import OBSERVED_SUFFIX
+from deepsynth.preprocessing.infer_data_types import MAX_ORD_LEVELS
 
 
 def _is_numeric_column(series: pd.Series, coercion_threshold: float = 0.98, min_unique: int = 8) -> bool:
@@ -1148,6 +1149,35 @@ def _not_learned_section_html(not_learned: list[dict] | None) -> str:
   </section>"""
 
 
+def _few_levels_section_html(few_levels: list[dict] | None) -> str:
+    """The table "Continuous columns with few distinct values" (build_dataset.few_level_continuous).
+
+    Args:
+        few_levels (list[dict] | None): metadata.json "few_level_continuous" (column, levels);
+            None for an experiment made before this record existed: no section.
+
+    Returns:
+        str: The HTML section ("" if None).
+    """
+    if few_levels is None:
+        return ""
+    rows = "".join(f"<tr><td>{html.escape(r['column'])}</td><td class='num'>{r['levels']}</td></tr>"
+                   for r in few_levels)
+    body = (f"""<table>
+      <thead><tr><th>Column</th><th>Distinct values</th></tr></thead>
+      <tbody>{rows}</tbody>
+    </table>""" if few_levels
+            else f"<p>No continuous column has {MAX_ORD_LEVELS} or fewer distinct values.</p>")
+    return f"""<section id="few-levels">
+    <h2>Continuous columns with few distinct values</h2>
+    <p>These columns are typed <code>continue</code> but have at most {MAX_ORD_LEVELS} distinct observed values: they
+    are modelled as a smooth curve, so the synthetic data can hold values between the real levels. If a column is an
+    item with a fixed set of answers, consider typing it <code>ord</code> in the types file. Nothing was changed
+    automatically.</p>
+    {body}
+  </section>"""
+
+
 def _normal_scores_section_html(record: dict | None) -> str:
     """The 'Preprocessing' section: the normal score of each continuous column, and why.
 
@@ -1412,6 +1442,7 @@ def generate_html_report(
     tail_scores: dict | None = None,
     normal_scores: dict | None = None,
     not_learned: list[dict] | None = None,
+    few_levels: list[dict] | None = None,
 ) -> str:
     """
     Builds a self-contained HTML page (images inlined, a few lines of JavaScript for sorting and
@@ -1455,6 +1486,10 @@ def generate_html_report(
 
     `not_learned`: the columns not trained (processed/metadata.json, preprocessing.column_rules keep_dominant).
     If given, a "Columns not learned by the model" table follows the Preprocessing section; if None, none.
+
+    `few_levels`: the continuous columns with few distinct values (processed/metadata.json
+    "few_level_continuous"). If given, a "Continuous columns with few distinct values" section follows; if None (an
+    experiment made before this record existed), none.
 
     Any failure stops the function: no variable or section is skipped silently.
     Returns the output_path written.
@@ -1610,7 +1645,8 @@ def generate_html_report(
     if latent_scores is not None:
         latents_html = _latents_section_html(latent_scores)
         latents_nav = '<a href="#latents">Latent spaces</a>'
-    preprocessing_html = _normal_scores_section_html(normal_scores) + _not_learned_section_html(not_learned)
+    preprocessing_html = (_normal_scores_section_html(normal_scores) + _not_learned_section_html(not_learned)
+                          + _few_levels_section_html(few_levels))
     tails_html, tails_nav = "", ""
     if tail_scores is not None:
         tails_html = _tails_section_html(tail_scores)
@@ -1798,10 +1834,12 @@ def write_report(cfg: Config, experiment: Experiment) -> None:
     if os.path.isfile(experiment.normal_scores_json):
         with open(experiment.normal_scores_json, encoding="utf-8") as f:
             normal_scores = json.load(f)
-    not_learned = None                            # keep_dominant only (metadata.json); names and counts, no value
+    not_learned, few_levels = None, None          # metadata.json; names and counts, no value
     if os.path.isfile(experiment.metadata_json):
         with open(experiment.metadata_json, encoding="utf-8") as f:
-            not_learned = json.load(f).get("not_learned")
+            meta = json.load(f)
+        not_learned = meta.get("not_learned")             # keep_dominant only
+        few_levels = meta.get("few_level_continuous")     # absent in older experiments
     real, syn, column_types = read_report_inputs(real, synthetic, patient_id_name)
 
     generate_html_report(
@@ -1825,6 +1863,7 @@ def write_report(cfg: Config, experiment: Experiment) -> None:
         tail_scores=tails,
         normal_scores=normal_scores,
         not_learned=not_learned,
+        few_levels=few_levels,
     )
 
 

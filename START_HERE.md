@@ -298,8 +298,11 @@ With these files, patient 1001 keeps `visitnum` 2 (age 35) and patient 1002 keep
 ### What the first step does with it
 
 `build_dataset` (`deepsynth/preprocessing/build_dataset.py`):
-- drops columns with more than `max_missing` missing values, and cat/ord columns where one value exceeds `max_dominance`
-  (continuous columns too with `continuous_dominance: drop`);
+- `column_rules: drop_dominant` (the rules before this setting): drops columns with more than `max_missing` missing
+  values, and cat/ord columns where one value exceeds `max_dominance` (continuous columns too with
+  `continuous_dominance: drop`). `keep_dominant`: judges each column once on the final table: too few observed
+  patients (`max_missing`, `min_observed`) = left out; one single value = not trained, written back in the output;
+  anything else, even 99 % one value = trained (docs/modules/PREPROCESSING.md);
 - continuous: clipped to `clip_percentiles`, then mapped to N(0, 1) by `normal_score`: `auto` decides per column
   (details: docs/modules/PREPROCESSING.md), or one method for all: `sklearn_quantile` (today;
   can send a floor level at 0 or a small constant to ±5.2) or `mid_rank` (each value gets the normal quantile of its

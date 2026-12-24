@@ -55,6 +55,9 @@ import pandas as pd
 
 from deepsynth.config import Config, as_dict
 from deepsynth.experiment import Experiment, run_from_command_line
+from deepsynth.preprocessing.column_rules import (TRAINED, ColumnDecision, add_observed_helpers, check_conditioning,
+                                                  describe_decisions, judge_columns, not_learned_record,
+                                                  written_back_record)
 from deepsynth.preprocessing.data_types_file import check_csv_against_types, read_types_file
 from deepsynth.preprocessing.missing_values import MissingCode, MissingValues, blank_missing, codes_for, missing_mask
 from deepsynth.preprocessing.normal_score import choose_normal_score, describe_choices
@@ -69,7 +72,7 @@ class _Keys:
     patient_id: str                 # name given to the patient-id column (processed dataset, joins)
     visit_key_prefix: str | None    # name prefix of the visit-key column (None: no visit filter)
     visit_key: str | None           # name given to the visit-key column while visits are compared
-    max_missing: float              # drop columns with a missing share above this
+    max_missing: float | None       # drop columns with a missing share above this (None: not when reading)
     missing_values: MissingValues   # input.missing_values: the missing codes of each column type
 
 # ---------------------------------------------------------------------------
@@ -167,13 +170,15 @@ def drop_missing_columns(df: pd.DataFrame, type_row: pd.Series, data_cols: list[
         df (pd.DataFrame): The table (raw cells).
         type_row (pd.Series): The type of each column of df (indexed by name).
         data_cols (list[str]): The typed columns to check (not the merge keys).
-        keys (_Keys): max_missing and missing_values.
+        keys (_Keys): max_missing (None: nothing is dropped) and missing_values.
 
     Returns:
         tuple[pd.DataFrame, pd.Series, list[str]]: The table and its types without the dropped columns,
             and the dropped columns.
     """
     drop = []
+    if keys.max_missing is None:       # column_rules keep_dominant: judged once, on the final table
+        return df, type_row, drop
     for col in data_cols:
         codes = codes_for(keys.missing_values, type_row[col])
         if missing_mask(df[col], codes).mean() > keys.max_missing:
@@ -386,7 +391,7 @@ def filter_dominant(df: pd.DataFrame, cols: list[str], threshold: float,
             continue
         vc = s[mask].value_counts(normalize=True)
         if vc.iloc[0] > threshold:
-            removed[col] = f"{vc.iloc[0]:.1%} {vc.index[0]}"
+            removed[col] = f"{vc.iloc[0]:.1%}"
         else:
             kept.append(col)
     if removed:
@@ -519,7 +524,7 @@ def input_settings(cfg: Config) -> dict[str, InputValue | MissingValues]:
         visit_key_prefix=visit.key_prefix if visit else None,
         visit_key_name=visit.key_name if visit else None,
         no_visit_filter=mode == "tables" and visit is None,
-        max_missing=cfg.preprocessing.max_missing,
+        max_missing=cfg.preprocessing.max_missing if cfg.preprocessing.column_rules == "drop_dominant" else None,
         missing_values=as_dict(inp.missing_values),
     )
 
@@ -527,7 +532,7 @@ def input_settings(cfg: Config) -> dict[str, InputValue | MissingValues]:
 def read_input(*, mode: str, input_csv: str | None, types_file: str | None, data_dir: str | None,
                patient_id_prefix: str, patient_id_name: str, visit_table: str | None, visit_column: str | None,
                visit_value: str | int | float | None, visit_key_prefix: str | None, visit_key_name: str | None,
-               no_visit_filter: bool, max_missing: float,
+               no_visit_filter: bool, max_missing: float | None,
                missing_values: MissingValues) -> tuple[pd.DataFrame, pd.Series]:
     """Read the input files into one table, one row per patient, sorted by patient id.
 
@@ -548,7 +553,8 @@ def read_input(*, mode: str, input_csv: str | None, types_file: str | None, data
         visit_key_prefix (str | None): Name prefix of the visit-key column.
         visit_key_name (str | None): Name given to the visit-key column while visits are compared.
         no_visit_filter (bool): Mode "tables" without visit filter (one row per patient already).
-        max_missing (float): Drop the columns with a missing share above this.
+        max_missing (float | None): Drop the columns with a missing share above this, table by table (None:
+            keep them; preprocessing.column_rules keep_dominant judges them on the final table).
         missing_values (MissingValues): input.missing_values: the missing codes of each column type.
 
     Returns:
@@ -735,14 +741,54 @@ def clip_continuous(values: np.ndarray, lower: float, upper: float) -> np.ndarra
     return values
 
 
+def column_decisions(df: pd.DataFrame, metadata: pd.Series, cfg: Config) -> list[ColumnDecision]:
+    """The rule of every typed column of the final table (preprocessing.column_rules keep_dominant).
+
+    Args:
+        df (pd.DataFrame): The merged table, continuous columns already numbers (continuous_to_numeric).
+        metadata (pd.Series): The type of each column (the patient id has none).
+        cfg (Config): The run config (input.missing_values, preprocessing.max_missing, min_observed).
+
+    Returns:
+        list[ColumnDecision]: One decision per typed column (see column_rules.py).
+    """
+    types = {c: t for c, t in metadata.items() if t in VALID_TYPES}
+    return judge_columns(df, types, as_dict(cfg.input.missing_values), cfg.preprocessing.max_missing,
+                         cfg.preprocessing.min_observed)
+
+
+def kept_continuous(df: pd.DataFrame, metadata: pd.Series, cols: list[str], cfg: Config,
+                    verbose: bool = False) -> list[str]:
+    """The continuous columns that are trained, by preprocessing.column_rules.
+
+    drop_dominant: preprocessing.continuous_dominance (select_continuous). keep_dominant: the columns whose rule
+    is "trained" (column_rules.py).
+
+    Args:
+        df (pd.DataFrame): The merged table, continuous columns already numbers.
+        metadata (pd.Series): The type of each column.
+        cols (list[str]): The continuous columns.
+        cfg (Config): The run config.
+        verbose (bool): Print the dominated columns (drop_dominant only).
+
+    Returns:
+        list[str]: The kept columns, in their order.
+    """
+    pre = cfg.preprocessing
+    if pre.column_rules == "drop_dominant":
+        return select_continuous(df, cols, pre.continuous_dominance, pre.max_dominance, verbose=verbose)
+    trained = {d.column for d in column_decisions(df, metadata, cfg) if d.rule == TRAINED}
+    return [c for c in cols if c in trained]
+
+
 def load_raw_continuous(cfg: Config) -> pd.DataFrame:
     """The real continuous values in original units, before any clipping (used by evaluate_tails).
 
-    The same patients and continuous columns (after preprocessing.continuous_dominance), in the same order,
+    The same patients and continuous columns (after preprocessing.column_rules), in the same order,
     as the processed dataset. Nothing is written to disk.
 
     Args:
-        cfg (Config): The run config (input, preprocessing.max_missing, max_dominance, continuous_dominance).
+        cfg (Config): The run config (input, preprocessing).
 
     Returns:
         pd.DataFrame: One column per continuous variable (type "continue"; time-of-day columns are
@@ -755,8 +801,7 @@ def load_raw_continuous(cfg: Config) -> pd.DataFrame:
     df_merged, metadata = read_input(**settings)
     continuous_cols = metadata[metadata == "continue"].index.tolist()
     continuous_to_numeric(df_merged, continuous_cols, codes_for(settings["missing_values"], "continue"))
-    pre = cfg.preprocessing
-    continuous_cols = select_continuous(df_merged, continuous_cols, pre.continuous_dominance, pre.max_dominance)
+    continuous_cols = kept_continuous(df_merged, metadata, continuous_cols, cfg)
     return df_merged.set_index(cfg.input.patient_id_name)[continuous_cols]
 
 
@@ -797,12 +842,13 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
     output_qt = experiment.quantile_transformers
     output_choices = experiment.normal_scores_json
 
+    keep_dominant = pre.column_rules == "keep_dominant"
     df_merged, metadata = read_input(
         mode=mode, input_csv=input_csv, types_file=types_file, data_dir=data_dir,
         patient_id_prefix=patient_id_prefix, patient_id_name=patient_id_name, visit_table=visit_table,
         visit_column=visit_column, visit_value=visit_value, visit_key_prefix=visit_key_prefix,
-        visit_key_name=visit_key_name, no_visit_filter=no_visit_filter, max_missing=max_missing,
-        missing_values=missing_values,
+        visit_key_name=visit_key_name, no_visit_filter=no_visit_filter,
+        max_missing=None if keep_dominant else max_missing, missing_values=missing_values,
     )
 
     continuous_cols = metadata[metadata == "continue"].index.tolist()
@@ -817,9 +863,24 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
     # Continuous: clip + normal score (preprocessing.normal_score)
     # ------------------------------------------------------------------
     continuous_to_numeric(df_merged, continuous_cols, codes_for(missing_values, "continue"))
-    kept = select_continuous(df_merged, continuous_cols, pre.continuous_dominance, max_dominance, verbose=True)
-    metadata = metadata.drop([c for c in continuous_cols if c not in kept])
-    continuous_cols = kept
+    decisions, helpers = [], []
+    if keep_dominant:
+        # Each column judged once, on the final table (column_rules.py); only the trained ones go on
+        decisions = column_decisions(df_merged, metadata, cfg)
+        check_conditioning(decisions, list(cfg.conditioning.columns))
+        print(describe_decisions(decisions))
+        trained = {d.column for d in decisions if d.rule == TRAINED}
+        helpers = add_observed_helpers(df_merged, decisions, missing_values)
+        metadata = pd.concat([metadata.drop([d.column for d in decisions if d.rule != TRAINED]),
+                              pd.Series("cat", index=helpers, dtype=object)])
+        continuous_cols = [c for c in continuous_cols if c in trained]
+        cat_cols = [c for c in cat_cols if c in trained] + helpers
+        ord_cols = [c for c in ord_cols if c in trained]
+        time_cols = [c for c in time_cols if c in trained]
+    else:
+        kept = select_continuous(df_merged, continuous_cols, pre.continuous_dominance, max_dominance, verbose=True)
+        metadata = metadata.drop([c for c in continuous_cols if c not in kept])
+        continuous_cols = kept
 
     X_num_raw = clip_continuous(df_merged[continuous_cols].to_numpy(dtype=np.float32), clip_lower, clip_upper)
 
@@ -860,9 +921,12 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
     # ------------------------------------------------------------------
     # Cat / Ord: dominance filter then encode
     # ------------------------------------------------------------------
-    print(f"\nFiltering dominant categories (>{max_dominance:.0%})...")
-    cat_cols_f = filter_dominant(df_merged, cat_cols, max_dominance, codes_for(missing_values, "cat"))
-    ord_cols_f = filter_dominant(df_merged, ord_cols, max_dominance, codes_for(missing_values, "ord"))
+    if keep_dominant:                  # dominated columns are kept and trained
+        cat_cols_f, ord_cols_f = cat_cols, ord_cols
+    else:
+        print(f"\nFiltering dominant categories (>{max_dominance:.0%})...")
+        cat_cols_f = filter_dominant(df_merged, cat_cols, max_dominance, codes_for(missing_values, "cat"))
+        ord_cols_f = filter_dominant(df_merged, ord_cols, max_dominance, codes_for(missing_values, "ord"))
 
     removed = (set(cat_cols) - set(cat_cols_f)) | (set(ord_cols) - set(ord_cols_f))
     if removed:
@@ -908,6 +972,10 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
         "heure_cols": time_cols,
         "categorical": categorical_struct,
     }
+    if keep_dominant:
+        meta["column_rules"] = "keep_dominant"
+        meta["not_learned"] = not_learned_record(decisions)     # names, rules and counts, no value
+        meta["written_back"] = written_back_record(decisions)   # what decode_dataset writes back
     with open(output_meta, "w") as f:
         json.dump(meta, f, indent=4, ensure_ascii=False)
 

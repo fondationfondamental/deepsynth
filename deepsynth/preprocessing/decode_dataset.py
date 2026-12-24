@@ -31,6 +31,8 @@ import pickle
 import numpy as np
 import pandas as pd
 
+from deepsynth.preprocessing.column_rules import OBSERVED_SUFFIX, OBSERVED_YES
+
 def load_encoded(path, meta):
     """Read an encoded CSV, dropping the metadata/type row if present.
 
@@ -92,6 +94,30 @@ def inverse_quantile(values, qt):
     return out
 
 
+def write_back(columns: dict[str, object], meta: dict, n_rows: int) -> dict[str, object]:
+    """Add the written-back columns and remove the helper columns (preprocessing.column_rules keep_dominant).
+
+    A written-back column without missing cells gets its value on every row. With missing cells, its value
+    where its "<name>__observed" helper says yes, and empty elsewhere. The helpers are never in the output.
+
+    Args:
+        columns (dict[str, object]): The decoded columns (name -> values); not changed.
+        meta (dict): The metadata of build_dataset ("written_back" is absent with drop_dominant).
+        n_rows (int): The number of rows.
+
+    Returns:
+        dict[str, object]: The output columns.
+    """
+    out = {name: values for name, values in columns.items() if not name.endswith(OBSERVED_SUFFIX)}
+    for col, info in meta.get("written_back", {}).items():
+        if info["helper"] is None:
+            out[col] = [info["value"]] * n_rows
+        else:
+            observed = pd.Series(columns[info["helper"]]).astype(str).eq(OBSERVED_YES).to_numpy()
+            out[col] = np.where(observed, info["value"], None)
+    return out
+
+
 def decode_dataset(*, input_csv: str, output_csv: str, metadata_json: str, quantile_transformers_pkl: str) -> None:
     """Turn an encoded table back into the original units and labels.
 
@@ -140,6 +166,7 @@ def decode_dataset(*, input_csv: str, output_csv: str, metadata_json: str, quant
             df[col], categorical[col]["code_to_value"], categorical[col]["cardinality"]
         )
 
+    columns = write_back(columns, meta, len(df))
     decoded = pd.concat(
         {name: pd.Series(values, index=df.index) for name, values in columns.items()},
         axis=1,

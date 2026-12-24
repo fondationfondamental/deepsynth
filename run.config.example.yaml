@@ -50,6 +50,9 @@ preprocessing:
                                    #   mid_rank          middle-rank scores for every column (no isolated point)
                                    #   auto              per column: sklearn_quantile, switched to mid_rank only for the
                                    #                     columns where it puts patients on +-5.2 (listed in the report)
+  column_rules: drop_dominant   # which columns are trained: drop_dominant (the rules before this setting) |
+                                #   keep_dominant (constant columns written back, dominated ones kept; docs/modules/PREPROCESSING.md)
+  min_observed: null            # keep_dominant: a column with fewer observed patients is left out (null: no minimum)
   quantile_transformer:       # scikit-learn's settings (sklearn_quantile, and the auto check)
     n_quantiles: 1000
     seed: 42

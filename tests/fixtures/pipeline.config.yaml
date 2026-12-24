@@ -46,6 +46,9 @@ preprocessing:
   clip_percentiles: [2, 98]   # continuous columns are clipped to these percentiles
   normal_score: sklearn_quantile
   continuous_dominance: keep   # continuous column where one value is more than max_dominance of the patients: keep (as before) or drop
+  column_rules: drop_dominant   # which columns are trained: drop_dominant (the rules before this setting) |
+                                #   keep_dominant (constant columns written back, dominated ones kept; docs/modules/PREPROCESSING.md)
+  min_observed: null            # keep_dominant: a column with fewer observed patients is left out (null: no minimum)
   quantile_transformer:
     n_quantiles: 1000
     seed: 42

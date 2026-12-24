@@ -35,6 +35,8 @@ from deepsynth.utils.training_config import TRAINING_KEYS
 NORMAL_SCORES = ("sklearn_quantile", "mid_rank", "auto")
 # preprocessing.continuous_dominance: what to do with a continuous column where one value dominates
 CONTINUOUS_DOMINANCE = ("keep", "drop")
+# preprocessing.column_rules: which columns are trained and what the output contains (preprocessing/column_rules.py)
+COLUMN_RULES = ("drop_dominant", "keep_dominant")
 # input.missing_values: the column types that get missing codes (deepsynth/preprocessing/missing_values.py)
 MISSING_VALUE_TYPES = ("cat", "ord", "continue", "heure")
 
@@ -513,6 +515,13 @@ def _validate(v: _Validator) -> None:
                           f"with 0 <= lower < upper <= 100, got {clip!r}")
     v.choice("preprocessing.normal_score", NORMAL_SCORES)
     v.choice("preprocessing.continuous_dominance", CONTINUOUS_DOMINANCE)
+    v.choice("preprocessing.column_rules", COLUMN_RULES)
+    min_observed, found = v.peek("preprocessing.min_observed")
+    if not found:
+        v.problems.append("preprocessing.min_observed: required (a number of patients, or null for no minimum)")
+    elif min_observed is not None and (isinstance(min_observed, bool) or not isinstance(min_observed, int)
+                                       or min_observed < 1):
+        v.problems.append(f"preprocessing.min_observed: expected an integer >= 1, or null, got {min_observed!r}")
     v.integer("preprocessing.quantile_transformer.n_quantiles", minimum=2)
     v.integer("preprocessing.quantile_transformer.seed")
 

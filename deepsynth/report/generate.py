@@ -72,6 +72,7 @@ from scipy.optimize import linear_sum_assignment
 from deepsynth.report.global_scores import compute_global_scores  # noqa: E402
 from deepsynth.config import Config
 from deepsynth.experiment import Experiment, run_from_command_line
+from deepsynth.preprocessing.column_rules import OBSERVED_SUFFIX
 
 
 def _is_numeric_column(series: pd.Series, coercion_threshold: float = 0.98, min_unique: int = 8) -> bool:
@@ -1116,6 +1117,37 @@ def _cell(x: float | int | str | None, fmt: str) -> str:
     return f"<td class='num'>{'n/a' if x is None or pd.isna(x) else format(x, fmt)}</td>"
 
 
+def _not_learned_section_html(not_learned: list[dict] | None) -> str:
+    """The table "Columns not learned by the model" (preprocessing.column_rules keep_dominant).
+
+    Args:
+        not_learned (list[dict] | None): metadata.json "not_learned" (column, type, rule, observed, patients);
+            None with drop_dominant: no section.
+
+    Returns:
+        str: The HTML section ("" if None).
+    """
+    if not_learned is None:
+        return ""
+    what = {"single_value": "written back with its single value", "too_few_observed": "left out (too few observed)"}
+    rows = "".join(
+        f"<tr><td>{html.escape(r['column'])}</td><td>{html.escape(r['type'])}</td>"
+        f"<td>{html.escape(what.get(r['rule'], r['rule']))}</td>"
+        f"<td class='num'>{r['observed']} of {r['patients']}</td></tr>" for r in not_learned)
+    body = (f"""<table>
+      <thead><tr><th>Column</th><th>Type</th><th>In the output</th><th>Observed patients</th></tr></thead>
+      <tbody>{rows}</tbody>
+    </table>""" if not_learned else "<p>Every column is learned by the model.</p>")
+    return f"""<section id="not-learned">
+    <h2>Columns not learned by the model</h2>
+    <p>With <code>preprocessing.column_rules: keep_dominant</code>, a column with one single observed value is not
+    trained: the output gets that value back (empty where a trained yes/no helper says the value is missing). A
+    column with too few observed patients (<code>max_missing</code>, <code>min_observed</code>) is left out. None
+    of these columns is in the scores of this report.</p>
+    {body}
+  </section>"""
+
+
 def _normal_scores_section_html(record: dict | None) -> str:
     """The 'Preprocessing' section: the normal score of each continuous column, and why.
 
@@ -1379,6 +1411,7 @@ def generate_html_report(
     latent_scores: dict | None = None,
     tail_scores: dict | None = None,
     normal_scores: dict | None = None,
+    not_learned: list[dict] | None = None,
 ) -> str:
     """
     Builds a self-contained HTML page (images inlined, a few lines of JavaScript for sorting and
@@ -1419,6 +1452,9 @@ def generate_html_report(
     `normal_scores`: processed/normal_scores.json of build_dataset (the normal score of each continuous
     column, and why). A "Preprocessing" section always shows it; if None (an experiment made before this
     record existed), the section says so.
+
+    `not_learned`: the columns not trained (processed/metadata.json, preprocessing.column_rules keep_dominant).
+    If given, a "Columns not learned by the model" table follows the Preprocessing section; if None, none.
 
     Any failure stops the function: no variable or section is skipped silently.
     Returns the output_path written.
@@ -1574,7 +1610,7 @@ def generate_html_report(
     if latent_scores is not None:
         latents_html = _latents_section_html(latent_scores)
         latents_nav = '<a href="#latents">Latent spaces</a>'
-    preprocessing_html = _normal_scores_section_html(normal_scores)
+    preprocessing_html = _normal_scores_section_html(normal_scores) + _not_learned_section_html(not_learned)
     tails_html, tails_nav = "", ""
     if tail_scores is not None:
         tails_html = _tails_section_html(tail_scores)
@@ -1690,6 +1726,7 @@ def read_report_inputs(real_csv: str, synthetic_csv: str, patient_id_name: str
     raw = pd.read_csv(real_csv, low_memory=False)
     if patient_id_name not in raw.columns:
         raise ValueError(f"{real_csv}: no column named '{patient_id_name}' (patient_id_name)")
+    raw = raw[[c for c in raw.columns if not str(c).endswith(OBSERVED_SUFFIX)]]   # helpers: trained, not reported
     type_row = raw.iloc[0]                        # row 0 of the processed dataset: the type of each column
     # every column but the patient id (any text, e.g. "P0001") must be numeric; parsed with pd.to_numeric like
     # the evaluation step (load_typed_real): astype(float) rounds some values to the neighbouring float, and
@@ -1761,6 +1798,10 @@ def write_report(cfg: Config, experiment: Experiment) -> None:
     if os.path.isfile(experiment.normal_scores_json):
         with open(experiment.normal_scores_json, encoding="utf-8") as f:
             normal_scores = json.load(f)
+    not_learned = None                            # keep_dominant only (metadata.json); names and counts, no value
+    if os.path.isfile(experiment.metadata_json):
+        with open(experiment.metadata_json, encoding="utf-8") as f:
+            not_learned = json.load(f).get("not_learned")
     real, syn, column_types = read_report_inputs(real, synthetic, patient_id_name)
 
     generate_html_report(
@@ -1783,6 +1824,7 @@ def write_report(cfg: Config, experiment: Experiment) -> None:
         latent_scores=latents,
         tail_scores=tails,
         normal_scores=normal_scores,
+        not_learned=not_learned,
     )
 
 

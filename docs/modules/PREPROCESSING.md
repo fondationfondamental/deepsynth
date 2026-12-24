@@ -32,12 +32,15 @@ reproduction, with examples: [START_HERE.md, Input data](../../START_HERE.md#inp
 
 ## What `build_dataset` does, in order
 
-1. **Read** the CSV, or every table of the folder, keeping the patient id and the typed columns. Columns with more
-   than `preprocessing.max_missing` missing values are dropped (in tables mode, table by table). Missing is
-   decided by `input.missing_values` (see [Missing values](#missing-values-inputmissing_values)).
+1. **Read** the CSV, or every table of the folder, keeping the patient id and the typed columns. With
+   `column_rules: drop_dominant`, columns with more than `preprocessing.max_missing` missing values are dropped
+   here (in tables mode, table by table). Missing is decided by `input.missing_values` (see
+   [Missing values](#missing-values-inputmissing_values)). With `keep_dominant` every column is judged later, once,
+   on the final table (see [Which columns are trained](#which-columns-are-trained-preprocessingcolumn_rules)).
 2. **Tables mode:** keep the selected visit of each patient (`input.visit`), then join the tables on the patient id
    (a patient missing from one table is dropped). In both modes the rows are then sorted by patient id.
-3. **Continuous columns** (`continue`): the missing codes become missing, then a leading `<` is removed (`<5` -> 5). With
+3. **Continuous columns** (`continue`): the missing codes become missing, then a leading `<` is removed (`<5` -> 5).
+   With `keep_dominant`, the column rules are applied here, on the final table. With `drop_dominant` and
    `preprocessing.continuous_dominance: drop`, a column where one value is more than `preprocessing.max_dominance`
    of its observed values (missing values left out) is dropped: it carries little more than its missing pattern
    (e.g. a score that happens to be the same for every observed patient of a dataset). With `keep` (the behaviour
@@ -47,8 +50,47 @@ reproduction, with examples: [START_HERE.md, Input data](../../START_HERE.md#inp
    Missing values stay missing.
 4. **Time columns** (`heure`): each becomes two columns, `<name>_sin` and `<name>_cos`, turned into normal scores
    like the continuous columns.
-5. **Categorical and ordinal columns** (`cat`, `ord`): a column where one value is more than `preprocessing.max_dominance`
-   of its non-missing values is dropped; the others are encoded as integer codes (0, 1, 2, ...). Missing = `-1`.
+5. **Categorical and ordinal columns** (`cat`, `ord`): with `drop_dominant`, a column where one value is more than
+   `preprocessing.max_dominance` of its non-missing values is dropped (with `keep_dominant`, none). The columns
+   are encoded as integer codes (0, 1, 2, ...). Missing = `-1`.
+
+## Which columns are trained: `preprocessing.column_rules` (`deepsynth/preprocessing/column_rules.py`)
+
+| Setting | What happens |
+|---|---|
+| `drop_dominant` | The rules of every run made before this setting: `max_missing` checked table by table when reading; cat/ord columns where one value is above `max_dominance` dropped (continuous ones too with `continuous_dominance: drop`). A dropped column is absent from the output. A constant continuous column is trained. |
+| `keep_dominant` | Each column is judged **once, on the final table** (after the visit filter, the join and the conversion to numbers), with the three rules below. `max_dominance` and `continuous_dominance` are not used. |
+
+With `keep_dominant`, in this order:
+
+| The column has | Trained | In the output |
+|---|---|---|
+| too few observed patients: a missing share above `max_missing`, or fewer than `min_observed` | no | absent, listed in the report |
+| one single observed value | no | **written back** with that value |
+| anything else, even 99 % one value | yes | generated |
+
+```yaml
+preprocessing:
+  column_rules: keep_dominant
+  min_observed: 30      # a number of patients, or null for no minimum
+```
+
+- **Why a minimum count:** a share does not tell sizes apart. 5 % observed is 5,000 patients out of 100,000, but
+  25 out of 500. There is no standard number: it is a judgement on your data.
+- **Written back, no missing cell:** every synthetic patient gets the value.
+- **Written back, with missing cells:** a yes/no column `<name>__observed` is trained with the categorical columns.
+  The output has the value where it says yes, and is empty where it says no. This helper is never in the output and
+  never scored. Input column names ending with `__observed` are refused.
+- **Scores:** the main scores use only the trained columns: a written-back column would always be perfect.
+- **A conditioning column** that is not trained (too few observed, or one value) stops `build_dataset` with a clear
+  error.
+- **A time column** (`heure`) is judged before it is split into its two parts.
+- **Log and report:** one line per column not trained: its name, its rule and its number of observed patients, never
+  a value. The report has a table "Columns not learned by the model". `processed/metadata.json` keeps the list
+  (`not_learned`) and what to write back (`written_back`).
+- **Same columns everywhere:** `evaluate_tails` reads the raw continuous values through the same rules.
+
+`drop_dominant` gives the same processed dataset, byte for byte, as before this setting existed.
 
 ## Missing values: `input.missing_values` (`deepsynth/preprocessing/missing_values.py`)
 

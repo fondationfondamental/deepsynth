@@ -33,6 +33,7 @@ import pandas as pd
 
 from deepsynth.config import Config
 from deepsynth.experiment import Experiment, run_from_command_line
+from deepsynth.preprocessing.column_rules import OBSERVED_SUFFIX
 from scipy.linalg import sqrtm
 from scipy.spatial.distance import jensenshannon
 from scipy.stats import chi2_contingency, wasserstein_distance
@@ -60,7 +61,20 @@ def mark_missing(df: pd.DataFrame, categorical_cols: list[str]) -> pd.DataFrame:
 
 
 def load_typed_real(path):
+    """Read the processed dataset for scoring: the typed columns, missing values as NaN.
+
+    The "<name>__observed" helper columns (preprocessing.column_rules keep_dominant) are trained but never
+    scored: they are not in the output.
+
+    Args:
+        path (str): The processed dataset (row 0 = the type of each column).
+
+    Returns:
+        tuple[pd.DataFrame, list[str], list[str], list[str]]: The data, and its continuous, ordinal and nominal
+            columns.
+    """
     df = pd.read_csv(path, low_memory=False)
+    df = df[[c for c in df.columns if not str(c).endswith(OBSERVED_SUFFIX)]]
     metadata = df.iloc[0]
     data = df.iloc[1:].reset_index(drop=True)
 

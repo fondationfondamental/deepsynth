@@ -29,7 +29,7 @@ import yaml
 
 from deepsynth.utils.search_grid import SEARCH_KEYS
 from deepsynth.utils.score_config import SCORE_KEYS
-from deepsynth.utils.training_config import TRAINING_KEYS
+from deepsynth.utils.training_config import BETA_ERROR_SIGNS, TRAINING_KEYS
 
 # preprocessing.normal_score: how continuous columns are mapped to N(0, 1) (deepsynth/preprocessing/normal_score.py)
 NORMAL_SCORES = ("sklearn_quantile", "mid_rank", "auto")
@@ -546,6 +546,8 @@ def _validate(v: _Validator) -> None:
                 v.integer(f"vae.{kind}_training.{key}", minimum)
             else:
                 v.number(f"vae.{kind}_training.{key}", minimum, maximum, min_open)
+        if kind == "categorical":
+            v.choice("vae.categorical_training.beta_error_sign", BETA_ERROR_SIGNS)
         for key in SCORE_KEYS:
             minimum, min_open = SCORE_SETTINGS[key]
             v.number(f"vae.{kind}_score.{key}", minimum, min_open=min_open)

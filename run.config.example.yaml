@@ -105,6 +105,7 @@ vae:
     beta_init: 0.1              # KL weight at the start, adjusted each epoch toward target_kld
     beta_min: 0.01              # lowest KL weight
     beta_valid_min: 0.001       # a run counts as converged if its final beta is above this and below beta_max
+    beta_error_sign: target_minus_kld   # KL above target_kld lowers β: the behaviour before this setting (kld_minus_target: raises it)
     mask_weight: 0.5            # weight of the "is this value present" prediction in the loss
     ssim_mask_threshold: 0.3    # correlations weaker than this are ignored by the correlation loss
     ssim_alpha: 0.5             # correlation loss = alpha x (absolute difference) + (1 - alpha) x (structural difference)

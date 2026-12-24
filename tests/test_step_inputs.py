@@ -100,6 +100,12 @@ RENAMED = {   # original option name -> the name it has now
     "decode_joint_latents": {"cat_model_dir": "vae_cat_model_dir", "cont_model_dir": "vae_cont_model_dir"},
 }
 JSON_OPTIONS = ("search_grid", "search_fallback", "training", "score")
+# Settings added after the recording, with the value that gives the original behaviour: the step must receive
+# exactly that value (step -> option -> setting -> value).
+ADDED = {
+    "vae_cat_search": {"training": {"beta_error_sign": "target_minus_kld"}},
+    "vae_cat_train": {"training": {"beta_error_sign": "target_minus_kld"}},
+}
 
 
 def typed(value: object) -> object:
@@ -205,6 +211,8 @@ def expected(name: str, parsed: dict, new: dict) -> dict:
     for option in JSON_OPTIONS:
         if option in old:
             old[option] = json.loads(old[option])                  # JSON text -> dict
+    for option, settings in ADDED.get(name, {}).items():
+        old[option] = {**old[option], **settings}
     for option, new_name in RENAMED.get(name, {}).items():
         old[new_name] = old.pop(option)
     if isinstance(old.get("phases"), str):

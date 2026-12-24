@@ -232,6 +232,7 @@ def train_categorical_vae(cfg: Config, experiment: Experiment) -> None:
             target_kld=best_cfg["target_kld"],
             Kp=best_cfg["Kp"],
             Ki=best_cfg["Ki"],
+            beta_error_sign=training["beta_error_sign"],
             hidden_dim=best_cfg["hidden_dim"],
             emb_dim=best_cfg["emb_dim"],
             corr_ssim_weight=best_cfg["corr_ssim_weight"],

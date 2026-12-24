@@ -462,6 +462,7 @@ def train_and_eval(
         target_kld=cfg.target_kld,
         Kp=cfg.Kp,
         Ki=cfg.Ki,
+        beta_error_sign=training["beta_error_sign"],
         hidden_dim=cfg.hidden_dim,
         emb_dim=cfg.emb_dim,
         device=device,

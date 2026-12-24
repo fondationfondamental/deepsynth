@@ -152,7 +152,8 @@ def experiment(tmp_path: Path) -> Experiment:
     x_cat, x_ord = data[CAT].to_numpy(np.int64), data[ORD].to_numpy(np.int64)
     torch.manual_seed(0)
     with contextlib.redirect_stdout(io.StringIO()):
-        train_categorical(x_cat, x_ord, [2, 3], [4], out_prefix=f"{exp.vae_cat_models}/vae_run1", emb_dim=4, **COMMON)
+        train_categorical(x_cat, x_ord, [2, 3], [4], out_prefix=f"{exp.vae_cat_models}/vae_run1", emb_dim=4,
+                          beta_error_sign="target_minus_kld", **COMMON)
         train_continuous(data[CONT].to_numpy(np.float32), out_prefix=f"{exp.vae_cont_models}/vae_run1",
                          n_gmm_components=2, mean_anchor_weight=0.0, gumbel_tau=1.0, **COMMON)
     _write_vae(exp.vae_cat_models, exp.vae_cat_metrics, {"continuous_cols": [], "cat_cols": CAT, "ord_cols": ORD}, 1)

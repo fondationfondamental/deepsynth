@@ -27,6 +27,7 @@ import torch
 
 from deepsynth.diffusion.sample import sample as sample_diffusion
 from deepsynth.diffusion.train import train
+from deepsynth.diffusion.tail_weighting import sampling_weights
 from deepsynth.diffusion.utils import denoiser_params, latent_transform_config
 from deepsynth.config import Config
 from deepsynth.experiment import Experiment, run_from_command_line
@@ -166,6 +167,7 @@ def run_diffusion(cfg: Config, experiment: Experiment) -> None:
         correlation_weight=correlation_weight,
         latent_val_frac=val_fraction,
         latent_test_frac=test_fraction,
+        sample_weights=sampling_weights(diff.tail_weighting, experiment.dataset_csv, experiment.metadata_json),
     )
 
     model_path = os.path.join(parent_dir, "model_ema.pt")

@@ -630,6 +630,10 @@ def _validate(v: _Validator) -> None:
         v.problems.append("diffusion.val_fraction + diffusion.test_fraction must be below 1 (the rest trains the model)")
     v.number("diffusion.score_latent_weight", minimum=0)
     v.number("diffusion.score_tail_weight", minimum=0)
+    v.number("diffusion.tail_weighting.alpha", minimum=0)
+    v.integer("diffusion.tail_weighting.cap", minimum=1)
+    v.number("diffusion.tail_weighting.level", minimum=0, maximum=0.499, min_open=True)
+    v.boolean("diffusion.tail_weighting.include_ordinal")
     tail_levels = v.numbers("diffusion.score_tail_levels", minimum=0, min_open=True)
     if tail_levels is not None and any(level >= 0.5 for level in tail_levels):
         v.problems.append(f"diffusion.score_tail_levels: expected numbers > 0 and < 0.5, got {tail_levels!r}")

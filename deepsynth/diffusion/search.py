@@ -57,6 +57,7 @@ from deepsynth.evaluation.fidelity import load_synthetic, load_typed_real, margi
 from deepsynth.evaluation.tails import tail_mass_error
 from deepsynth.fusion.decode import decode_joint_latents
 from deepsynth.utils.search_grid import SEARCH_KEYS
+from deepsynth.diffusion.tail_weighting import sampling_weights
 from deepsynth.diffusion.utils import denoiser_params, latent_transform_config
 from deepsynth.config import Config, as_dict
 from deepsynth.experiment import Experiment, run_from_command_line
@@ -115,6 +116,7 @@ class SearchSettings:
     score_tail_weight: float            # diffusion.score_tail_weight (0 = today's score)
     score_tail_levels: list[float]      # diffusion.score_tail_levels
     dropout: float                      # diffusion.dropout (the denoiser's widths come from each candidate)
+    sample_weights: np.ndarray | None   # diffusion.tail_weighting: one weight per latent row (None = uniform batches)
 
 
 config_cache = {}
@@ -314,6 +316,7 @@ def _run_config(
             correlation_weight=settings.correlation_weight,
             latent_val_frac=settings.val_fraction,
             latent_test_frac=settings.test_fraction,
+            sample_weights=settings.sample_weights,
         )
 
     # Check if samples already exist (skip sampling if they do)
@@ -605,6 +608,7 @@ def search_diffusion(cfg: Config, experiment: Experiment) -> None:
         decode_seed=decode_seed, cont_std_max=dec.cont_std_max, block_std_max_ratio=dec.block_std_max_ratio,
         score_latent_weight=score_latent_weight, score_tail_weight=score_tail_weight,
         score_tail_levels=score_tail_levels, dropout=dropout,
+        sample_weights=sampling_weights(diff.tail_weighting, processed_csv, experiment.metadata_json),
     )
 
     T_dict = latent_transform_config(seed)

@@ -144,6 +144,35 @@ def _beyond(values: np.ndarray, threshold: float, side: str, tol: float) -> np.n
     return values > threshold + tol if side == "upper" else values < threshold - tol
 
 
+def beyond_real_tail(values: np.ndarray, level: float, side: str) -> np.ndarray:
+    """Which values are beyond the tail threshold of their own observed values (the rule of tail_mass_ratio).
+
+    The threshold is the quantile of the level among the finite values, with the tolerance of _tolerance.
+    A missing value (NaN) is never beyond.
+
+    Args:
+        values (np.ndarray): The values of one variable, NaN = missing.
+        level (float): The tail level, e.g. 0.05.
+        side (str): "upper" or "lower".
+
+    Returns:
+        np.ndarray: One boolean per value (all False when no value is observed).
+
+    Raises:
+        ValueError: If the level or side is invalid.
+    """
+    _check_level(level, side)
+    values = np.asarray(values, dtype=np.float64)
+    observed = np.isfinite(values)
+    if not observed.any():
+        return np.zeros(values.shape, dtype=bool)
+    real = values[observed]
+    threshold = np.quantile(real, 1 - level if side == "upper" else level)
+    out = np.zeros(values.shape, dtype=bool)
+    out[observed] = _beyond(real, threshold, side, _tolerance(real, threshold))
+    return out
+
+
 def real_tail_share(real: np.ndarray, level: float, side: str) -> float:
     """The share of real values beyond the real quantile of a tail level.
 

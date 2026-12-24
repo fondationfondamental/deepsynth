@@ -232,6 +232,11 @@ diffusion:
   score_latent_weight: 0.2    # search score = fidelity of the decoded data + this x the latent statistics
   score_tail_weight: 0.0      # search score + this x the tail mass error of the decoded data (0 = off)
   score_tail_levels: [0.05]   # tail levels of that error (top and bottom 5 %)
+  tail_weighting:              # training batches draw extreme patients more often (deepsynth/diffusion/tail_weighting.py)
+    alpha: 0.0                 # weight = 1 + alpha x min(variables the patient is extreme on, cap); 0 = uniform batches
+    cap: 3
+    level: 0.05                # extreme = beyond the real p95 or p5 of a continuous variable
+    include_ordinal: false     # also count ordinal columns at their lowest or highest level
 
 decoding:
   sample_cats: true

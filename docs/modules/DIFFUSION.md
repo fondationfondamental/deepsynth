@@ -13,6 +13,7 @@ deepsynth/diffusion/
 ├── search.py       the step search_diffusion: search of the training settings, scored on decoded data
 ├── run.py          the step run_diffusion: final training with the best settings, then generation
 ├── train.py        the training loop (Trainer) and the dataset folder it trains on
+├── tail_weighting.py  the sampling weights of diffusion.tail_weighting (extreme patients drawn more often)
 ├── sample.py       the generation (reverse diffusion) and the processing of the generated latents
 ├── utils.py        the denoiser network, the dataset, the moving average of the weights
 └── tab_ddpm/       the diffusion core derived from TabDDPM (GaussianMultinomialDiffusion, the denoisers)
@@ -70,6 +71,27 @@ conditional (`conditioning.columns` is required and cannot be empty).
 - **Optimisation.** AdamW (`lr` from the search, `diffusion.weight_decay`), the learning rate falling linearly to 0
   over the `steps`; batches of `diffusion.batch_size`; gradient norm clipped to 1.0; seed `diffusion.seed`. The
   weights used for generation are a moving average of the training weights (rate 0.999).
+- **Tail weighting** (`tail_weighting.py`, `diffusion.tail_weighting`). Off with `alpha: 0`: batches are uniform
+  shuffles of the training split, the training made before this setting, bit for bit. With `alpha > 0`, each batch
+  draws its patients with replacement, with a probability proportional to
+
+  ```
+  w_i = 1 + alpha x min(e_i, cap)
+  e_i = number of continuous columns where patient i is beyond the real p(1 - level) or p(level)
+        (+ ordinal columns at their lowest or highest observed level, with include_ordinal: true)
+  ```
+
+  Example (`alpha: 1`, `cap: 3`): a typical patient has weight 1; a patient extreme on 2 columns is drawn 3 times
+  as often; on 5 columns, 4 times (the cap). The thresholds follow the tail metrics (`beyond_real_tail` in
+  `deepsynth/evaluation/tails.py`); a missing value is never extreme; time columns are not counted. The draws use a
+  generator of their own, seeded with `diffusion.seed`, so a run is reproducible and the other random numbers of the
+  training do not change. The counts of patients per `e_i` and the share of extreme patients in a batch are printed
+  (counts only). The weights apply to the search candidates and the final run alike.
+
+  The model learns a distribution where extreme patients are over-represented by exactly these weights: too large
+  an `alpha` makes the tails too heavy, which the tail mass error also penalises. `alpha` is set by comparing runs
+  (e.g. 0.5, 1, 2) on the tail mass error and the other fidelity scores. Extreme patients are also the easiest to
+  re-identify: check the privacy scores of a weighted run.
 
 ## Generation (`sample.py`)
 

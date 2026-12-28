@@ -47,7 +47,8 @@ def _train(vae: str, learning_rate: float, out_prefix: str) -> tuple[float, str]
                                         learning_rate=learning_rate, **COMMON)
         else:
             _, _, _, beta, *_ = train_continuous(X_NUM, out_prefix=out_prefix, n_gmm_components=2,
-                                                 mean_anchor_weight=0.0, gumbel_tau=1.0,
+                                                 mean_anchor_weight=0.0, gumbel_tau=1.0, quantile_loss_weight=0.0,
+                                                 quantile_tail_share=0.1, quantile_tail_boost=3.0,
                                                  learning_rate=learning_rate, **COMMON)
     return beta, printed.getvalue()
 

@@ -576,6 +576,84 @@ def ssim_correlation_loss_cont(
 
 
 # ---------------------------------------------------------------------------
+# 4b'. Quantile-matching loss (vae.continuous_training.quantile_loss_weight)
+# ---------------------------------------------------------------------------
+
+
+def differentiable_mixture_draw(
+    gmm_pi_logits: torch.Tensor, gmm_mus: torch.Tensor, gmm_log_sigmas: torch.Tensor, gumbel_tau: float
+) -> torch.Tensor:
+    """One value per patient and column drawn from the decoder's mixture, differentiable.
+
+    The component is chosen by Gumbel-softmax weights (temperature gumbel_tau), the value is that
+    component's mean plus Gaussian noise times its spread (reparameterisation). Used by the correlation
+    loss and the quantile-matching loss, which share one draw per batch.
+
+    Args:
+        gmm_pi_logits (torch.Tensor): Mixture logits (B, n_num, K).
+        gmm_mus (torch.Tensor): Component means (B, n_num, K).
+        gmm_log_sigmas (torch.Tensor): Component log spreads (B, n_num, K).
+        gumbel_tau (float): Gumbel-softmax temperature, > 0.
+
+    Returns:
+        torch.Tensor: The drawn values (B, n_num).
+    """
+    gumbel_w = F.gumbel_softmax(gmm_pi_logits, tau=gumbel_tau, hard=False)  # (B, n_num, K)
+    eps = torch.randn_like(gmm_mus)
+    sigma = torch.exp(gmm_log_sigmas).clamp(1e-4, 1e4)
+    return (gumbel_w * (gmm_mus + eps * sigma)).sum(-1)
+
+
+def quantile_matching_loss(
+    drawn: torch.Tensor, x_num: torch.Tensor, mask_num: torch.Tensor, tail_share: float, tail_boost: float
+) -> torch.Tensor:
+    """Distance between the batch distribution of the drawn values and of the real values, tilted to the tails.
+
+    Per column, on the patients observed in that column: both sets of values are sorted and the k-th drawn
+    value is compared with the k-th real value (a 1-D Wasserstein-2 between the two batch distributions):
+
+        loss_j = sum_k w_k (drawn_(k) - real_(k))^2 / sum_k w_k
+        w_k    = tail_boost if rank k is in the outer tail_share of the ranks (half on each side), else 1
+
+    The loss is the mean over the columns with at least 2 observed values. Only the distributions matter:
+    which drawn value belongs to which patient does not. A decoder that pulls the extremes toward the middle
+    has sorted drawn values inside the sorted real ones at both ends, hence a positive loss there.
+
+    Args:
+        drawn (torch.Tensor): Values drawn from the decoder (B, n_num).
+        x_num (torch.Tensor): The real values (B, n_num).
+        mask_num (torch.Tensor): Observation mask (B, n_num); 1 = observed.
+        tail_share (float): Share of the ranks counted as tails, in (0, 1), e.g. 0.1 = the outer 5 % on each side.
+        tail_boost (float): Weight of the tail ranks, >= 1 (1 = plain Wasserstein-2).
+
+    Returns:
+        torch.Tensor: Scalar loss (0.0 if no column has 2 observed values).
+
+    Raises:
+        ValueError: If tail_share is not in (0, 1) or tail_boost < 1.
+    """
+    if not 0 < tail_share < 1:
+        raise ValueError(f"tail_share must be in (0, 1), got {tail_share}")
+    if tail_boost < 1:
+        raise ValueError(f"tail_boost must be >= 1, got {tail_boost}")
+    losses = []
+    for j in range(drawn.shape[1]):
+        observed = mask_num[:, j] > 0.5
+        n = int(observed.sum())
+        if n < 2:
+            continue
+        drawn_sorted = torch.sort(drawn[observed, j]).values
+        real_sorted = torch.sort(x_num[observed, j]).values
+        position = (torch.arange(n, device=drawn.device, dtype=drawn.dtype) + 0.5) / n  # rank as a share
+        in_tail = (position < tail_share / 2) | (position > 1 - tail_share / 2)
+        weights = torch.where(in_tail, torch.full_like(position, tail_boost), torch.ones_like(position))
+        losses.append((weights * (drawn_sorted - real_sorted) ** 2).sum() / weights.sum())
+    if not losses:
+        return torch.tensor(0.0, device=drawn.device)
+    return torch.stack(losses).mean()
+
+
+# ---------------------------------------------------------------------------
 # 4c. VAE loss
 # ---------------------------------------------------------------------------
 
@@ -610,11 +688,19 @@ def vae_loss(
     gumbel_tau,
     corr_ssim_weight=0.0,
     questionnaire_groups=None,
+    quantile_loss_weight=0.0,
+    quantile_tail_share=None,
+    quantile_tail_boost=None,
 ):
     """Compute the total VAE loss for a numeric tabular batch.
 
     The loss is:
         L = rec_num + β·KLD + mask_weight·mask_loss
+            (+ corr_ssim_weight·ssim_loss) (+ quantile_loss_weight·quantile_loss)
+
+    Both optional terms use one draw from the mixture (differentiable_mixture_draw); no random number
+    is drawn when both weights are 0. The score of the VAE search calls this with both weights at 0
+    (the ELBO alone, comparable between configurations).
 
     Args:
         num_mu (torch.Tensor)          : Numeric reconstructions (B, n_num).
@@ -635,12 +721,21 @@ def vae_loss(
         ssim_alpha (float)             : Weight of the L1 part vs the SSIM part of the SSIM loss.
         ssim_min_batch (int)           : Batches smaller than this skip the SSIM loss.
         mean_anchor_weight (float)     : Weight of the loss term keeping the mixture mean on the real value.
-        gumbel_tau (float)             : Temperature of the Gumbel sampling used by the SSIM loss.
+        gumbel_tau (float)             : Temperature of the Gumbel sampling used by the SSIM and quantile losses.
+        corr_ssim_weight (float)       : Weight of the correlation (SSIM) loss; 0 = off.
+        quantile_loss_weight (float)   : Weight of the quantile-matching loss; 0 = off.
+        quantile_tail_share (float | None): Share of the ranks counted as tails (quantile_matching_loss).
+        quantile_tail_boost (float | None): Weight of the tail ranks (quantile_matching_loss).
 
     Returns:
-        tuple[Tensor x 7]:
-            total_loss, rec_num, rec_cat (=0), rec_ord (=0), kld, mask_loss, ssim_loss
+        tuple[Tensor x 8]:
+            total_loss, rec_num, rec_cat (=0), rec_ord (=0), kld, mask_loss, ssim_loss, quantile_loss
+
+    Raises:
+        ValueError: If quantile_loss_weight > 0 without quantile_tail_share and quantile_tail_boost.
     """
+    if quantile_loss_weight > 0 and (quantile_tail_share is None or quantile_tail_boost is None):
+        raise ValueError("quantile_loss_weight > 0 needs quantile_tail_share and quantile_tail_boost")
 
     device = mu.device
 
@@ -690,15 +785,17 @@ def vae_loss(
     else:
         print("Warning: mask_loss is NaN, skipping")
 
+    # One differentiable draw shared by the SSIM and quantile losses (none when both are off,
+    # so the random numbers of a training without them are unchanged)
+    drawn = None
+    if (corr_ssim_weight > 0.0 or quantile_loss_weight > 0.0) and gmm_mus.numel() > 0:
+        drawn = differentiable_mixture_draw(gmm_pi_logits, gmm_mus, gmm_log_sigmas, gumbel_tau)  # (B, n_num)
+
     # SSIM correlation loss
     ssim_loss = torch.tensor(0.0, device=device)
-    if corr_ssim_weight > 0.0 and gmm_mus.numel() > 0:
-        gumbel_w = F.gumbel_softmax(gmm_pi_logits, tau=gumbel_tau, hard=False)  # (B, n_num, K)
-        eps      = torch.randn_like(gmm_mus)
-        sigma    = torch.exp(gmm_log_sigmas).clamp(1e-4, 1e4)
-        num_sample_ssim = (gumbel_w * (gmm_mus + eps * sigma)).sum(-1)   # (B, n_num)
+    if corr_ssim_weight > 0.0 and drawn is not None:
         ssim_loss = ssim_correlation_loss_cont(
-            num_mu=num_sample_ssim,
+            num_mu=drawn,
             x_num=x_num,
             mask_num=mask_num,
             mask_threshold=ssim_mask_threshold,
@@ -710,6 +807,15 @@ def vae_loss(
             total_loss += corr_ssim_weight * ssim_loss
         else:
             ssim_loss = torch.tensor(0.0, device=device)
+
+    # Quantile-matching loss: the drawn distribution against the real one, tails weighted more
+    quantile_loss = torch.tensor(0.0, device=device)
+    if quantile_loss_weight > 0.0 and drawn is not None:
+        quantile_loss = quantile_matching_loss(drawn, x_num, mask_num, quantile_tail_share, quantile_tail_boost)
+        if not torch.isnan(quantile_loss):
+            total_loss += quantile_loss_weight * quantile_loss
+        else:
+            quantile_loss = torch.tensor(0.0, device=device)
 
     if torch.isnan(total_loss):
         print("Warning: total_loss is NaN, setting to 0")
@@ -723,6 +829,7 @@ def vae_loss(
         kld,
         mask_loss,
         ssim_loss,
+        quantile_loss,
     )
 
 
@@ -762,6 +869,9 @@ def train_vae(
     ssim_min_batch,
     mean_anchor_weight,
     gumbel_tau,
+    quantile_loss_weight,
+    quantile_tail_share,
+    quantile_tail_boost,
     device="cuda" if torch.cuda.is_available() else "cpu",
     questionnaire_groups=None,
 ):
@@ -796,7 +906,11 @@ def train_vae(
         ssim_alpha (float): Weight of the L1 part vs the SSIM part of the SSIM loss.
         ssim_min_batch (int): Batches smaller than this skip the SSIM loss.
         mean_anchor_weight (float): Weight of the mixture-mean anchor term.
-        gumbel_tau (float): Gumbel-softmax temperature of the SSIM loss.
+        gumbel_tau (float): Gumbel-softmax temperature of the SSIM and quantile losses.
+        quantile_loss_weight (float): Weight of the quantile-matching loss (0 = off, the training made before
+            this setting); its value per epoch is printed in the log.
+        quantile_tail_share (float): Share of the ranks counted as tails by the quantile-matching loss.
+        quantile_tail_boost (float): Weight of the tail ranks in the quantile-matching loss.
         device (str): Torch device string ("cuda" or "cpu").
 
     Returns:
@@ -856,6 +970,7 @@ def train_vae(
         epoch_rec_num = 0.0
         epoch_rec_cat = 0.0
         epoch_rec_ord = 0.0
+        epoch_quantile = 0.0
 
         for x_num, x_cat, x_ord, mask_num, mask_cat, mask_ord in train_dl:
             x_num = x_num.to(device)
@@ -876,7 +991,7 @@ def train_vae(
                 logvar,
             ) = model(x_num, mask_num=mask_num)
 
-            loss, rn, rc, ro, kld, mask_loss, ssim_l = vae_loss(
+            loss, rn, rc, ro, kld, mask_loss, ssim_l, quantile_l = vae_loss(
                 num_mu,
                 gmm_pi_logits,
                 gmm_mus,
@@ -903,6 +1018,9 @@ def train_vae(
                 gumbel_tau=gumbel_tau,
                 corr_ssim_weight=corr_ssim_weight,
                 questionnaire_groups=questionnaire_groups,
+                quantile_loss_weight=quantile_loss_weight,
+                quantile_tail_share=quantile_tail_share,
+                quantile_tail_boost=quantile_tail_boost,
             )
 
             opt.zero_grad()
@@ -917,12 +1035,14 @@ def train_vae(
             epoch_rec_num += rn.item() * bs
             epoch_rec_cat += rc.item() * bs
             epoch_rec_ord += ro.item() * bs
+            epoch_quantile += quantile_l.item() * bs
 
         epoch_kld /= kld_batches
         train_loss /= train_samples
         epoch_rec_num /= train_samples
         epoch_rec_cat /= train_samples
         epoch_rec_ord /= train_samples
+        epoch_quantile /= train_samples
 
         if epoch >= epochs - 10:
             pass  # beta does not change any more
@@ -969,7 +1089,7 @@ def train_vae(
 
                 mu_vals.append(mu.cpu().numpy())
 
-                loss, rn_val, rc_val, ro_val, kld_val, mask_loss_val, ssim_val = vae_loss(
+                loss, rn_val, rc_val, ro_val, kld_val, mask_loss_val, ssim_val, _ = vae_loss(
                     num_mu,
                     gmm_pi_logits,
                     gmm_mus,
@@ -996,6 +1116,9 @@ def train_vae(
                     gumbel_tau=gumbel_tau,
                     corr_ssim_weight=corr_ssim_weight,
                     questionnaire_groups=questionnaire_groups,
+                    quantile_loss_weight=quantile_loss_weight,
+                    quantile_tail_share=quantile_tail_share,
+                    quantile_tail_boost=quantile_tail_boost,
                 )
 
                 val_loss += loss.item() * bs
@@ -1038,9 +1161,11 @@ def train_vae(
         beta_history.append(beta)
 
         ssim_str = f" | ssim={ssim_val.item():.4f}" if corr_ssim_weight > 0.0 else ""
+        # the quantile term unweighted, to compare its size with rec_num when choosing its weight
+        quantile_str = f" | quantile={epoch_quantile:.4f}" if quantile_loss_weight > 0.0 else ""
         print(
             f"Epoch {epoch+1}/{epochs} | beta={beta:.5f} | KLD={epoch_kld:.4f} | train={train_loss:.4f} | val={val_loss:.4f} | rec_num={epoch_rec_num:.4f} | rec_cat={epoch_rec_cat:.4f} | rec_ord={epoch_rec_ord:.4f} | latent_var={latent_variance:.4f} | latent_indep={latent_independence:.4f}"
-            + ssim_str,
+            + ssim_str + quantile_str,
             file=output.log,                                            # the epoch line: log only
         )
         bar.set_postfix_str(f"beta={beta:.4f} KLD={epoch_kld:.3f} train={train_loss:.3f} val={val_loss:.3f}")

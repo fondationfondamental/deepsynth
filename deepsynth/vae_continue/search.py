@@ -230,8 +230,8 @@ def evaluate_model(
                 synthetic_num_vals.append(num_mu.cpu().numpy())
                 mask_num_vals.append(mask_num.cpu().numpy())
 
-            # β=1 gives the standard ELBO for a fair cross-config comparison
-            loss, _, _, _, _, _, _ = vae_loss(
+            # β=1 gives the standard ELBO for a fair cross-config comparison (no SSIM or quantile term)
+            loss, _, _, _, _, _, _, _ = vae_loss(
                 num_mu,
                 gmm_pi_logits,
                 gmm_mus,
@@ -408,6 +408,9 @@ def train_and_eval(
         ssim_min_batch=training["ssim_min_batch"],
         mean_anchor_weight=training["mean_anchor_weight"],
         gumbel_tau=training["gumbel_tau"],
+        quantile_loss_weight=training["quantile_loss_weight"],
+        quantile_tail_share=training["quantile_tail_share"],
+        quantile_tail_boost=training["quantile_tail_boost"],
     )
     beta_final = recorded_beta(beta)
 

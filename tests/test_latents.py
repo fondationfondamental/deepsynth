@@ -155,7 +155,8 @@ def experiment(tmp_path: Path) -> Experiment:
         train_categorical(x_cat, x_ord, [2, 3], [4], out_prefix=f"{exp.vae_cat_models}/vae_run1", emb_dim=4,
                           beta_error_sign="target_minus_kld", **COMMON)
         train_continuous(data[CONT].to_numpy(np.float32), out_prefix=f"{exp.vae_cont_models}/vae_run1",
-                         n_gmm_components=2, mean_anchor_weight=0.0, gumbel_tau=1.0, **COMMON)
+                         n_gmm_components=2, mean_anchor_weight=0.0, gumbel_tau=1.0, quantile_loss_weight=0.0,
+                         quantile_tail_share=0.1, quantile_tail_boost=3.0, **COMMON)
     _write_vae(exp.vae_cat_models, exp.vae_cat_metrics, {"continuous_cols": [], "cat_cols": CAT, "ord_cols": ORD}, 1)
     _write_vae(exp.vae_cont_models, exp.vae_cont_metrics, {"continuous_cols": CONT, "cat_cols": [], "ord_cols": []}, 2)
     return exp

@@ -482,8 +482,10 @@ def test_a_missing_tail_weighting_block_is_rejected(tmp_path: Path) -> None:
 
 
 def test_every_config_of_the_project_keeps_uniform_batches() -> None:
-    """The block added to the configs keeps today's training: alpha 0."""
+    """The block added to the configs keeps today's training: alpha 0 (configs/tails/ holds the tail experiments)."""
     root = Path(__file__).resolve().parents[1]
     for path in [*root.glob("configs/**/*.config.yaml"), root / "tests/fixtures/pipeline.config.yaml"]:
+        if path.parent.parent.name == "tails":
+            continue
         cfg = yaml.safe_load(path.read_text(encoding="utf-8"))
         assert cfg["diffusion"]["tail_weighting"]["alpha"] == 0.0, path

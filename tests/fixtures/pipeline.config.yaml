@@ -159,6 +159,9 @@ vae:
     gmm_components: 4           # Gaussians mixed to model each continuous column
     mean_anchor_weight: 0.05    # weight of the loss term that keeps the mixture mean on the real value
     gumbel_tau: 0.5             # temperature of the sampling used by the correlation loss
+    quantile_loss_weight: 0.0   # loss on the drawn distribution, tails weighted more (0 = off)
+    quantile_tail_share: 0.1    # share of the ranks counted as tails: the outer 5 % on each side
+    quantile_tail_boost: 3.0    # weight of the tail ranks (1 = no extra weight)
   continuous_score:             # same settings as categorical_score
     marginal_distance_weight: 1.0
     association_weight: 1.0

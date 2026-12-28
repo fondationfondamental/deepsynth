@@ -194,6 +194,9 @@ def train_continuous_vae(cfg: Config, experiment: Experiment) -> None:
             ssim_min_batch=training["ssim_min_batch"],
             mean_anchor_weight=training["mean_anchor_weight"],
             gumbel_tau=training["gumbel_tau"],
+            quantile_loss_weight=training["quantile_loss_weight"],
+            quantile_tail_share=training["quantile_tail_share"],
+            quantile_tail_boost=training["quantile_tail_boost"],
         )
         beta_final = recorded_beta(beta)
 

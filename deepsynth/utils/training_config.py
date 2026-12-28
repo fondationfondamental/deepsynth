@@ -20,7 +20,8 @@ _COMMON = (
 
 TRAINING_KEYS = {
     "categorical": _COMMON,
-    "continuous": _COMMON + ("gmm_components", "mean_anchor_weight", "gumbel_tau"),
+    "continuous": _COMMON + ("gmm_components", "mean_anchor_weight", "gumbel_tau",
+                             "quantile_loss_weight", "quantile_tail_share", "quantile_tail_boost"),
 }
 
 # vae.categorical_training.beta_error_sign: the error the β controller of the categorical VAE acts on

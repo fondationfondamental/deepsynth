@@ -83,6 +83,9 @@ TRAINING_SETTINGS = {
     "gmm_components": (True, 1, False, None),
     "mean_anchor_weight": (False, 0, False, None),
     "gumbel_tau": (False, 0, True, None),
+    "quantile_loss_weight": (False, 0, False, None),   # 0 = off
+    "quantile_tail_share": (False, 0, True, 0.5),      # share of the ranks counted as tails (both sides)
+    "quantile_tail_boost": (False, 1, False, None),    # 1 = no extra weight on the tails
 }
 
 # Rules of the settings of the VAE score (vae.<kind>_score). Which settings there are is in

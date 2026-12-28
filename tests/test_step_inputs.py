@@ -105,6 +105,10 @@ JSON_OPTIONS = ("search_grid", "search_fallback", "training", "score")
 ADDED = {
     "vae_cat_search": {"training": {"beta_error_sign": "target_minus_kld"}},
     "vae_cat_train": {"training": {"beta_error_sign": "target_minus_kld"}},
+    "vae_continue_search": {"training": {"quantile_loss_weight": 0.0, "quantile_tail_share": 0.1,
+                                         "quantile_tail_boost": 3.0}},
+    "vae_continue_train": {"training": {"quantile_loss_weight": 0.0, "quantile_tail_share": 0.1,
+                                        "quantile_tail_boost": 3.0}},
 }
 # The denoiser width: a fixed option of the original search and run, now a search setting (diffusion.search and
 # diffusion.fallback). The search must get the original width as its only candidate and as its fallback; the run

@@ -67,6 +67,7 @@ no effect.
 
 ```
 L = rec_num + mean_anchor_weight * rec_num_mean + beta * KLD + mask_weight * mask_loss + corr_ssim_weight * ssim_loss
+    + quantile_loss_weight * quantile_loss
 ```
 
 - `rec_num`: negative log-likelihood of each observed value under its Gaussian mixture,
@@ -79,9 +80,30 @@ L = rec_num + mean_anchor_weight * rec_num_mean + beta * KLD + mask_weight * mas
   plus Gaussian noise). The variables are first reordered by a hierarchical clustering of the real correlations,
   so that correlated variables are neighbours. L1 term and 1 - SSIM, on the pairs whose real correlation is above
   `ssim_mask_threshold`; `ssim_alpha` weighs the two terms; batches smaller than `ssim_min_batch` skip it.
+- `quantile_loss` (`quantile_matching_loss`): compares the distribution of the drawn values with the real one,
+  per variable, on the observed values of the batch. Both are sorted and the k-th drawn value is compared with
+  the k-th real value (a 1-D Wasserstein-2 between the two batch distributions); the outer `quantile_tail_share`
+  of the ranks (half on each side, e.g. 0.1 = the outer 5 % on each side) weigh `quantile_tail_boost` times more:
 
-`mean_anchor_weight`, `gumbel_tau`, `gmm_components`, `mask_weight`, `ssim_mask_threshold`, `ssim_alpha` and
-`ssim_min_batch` are in `vae.continuous_training`; `corr_ssim_weight` comes from the search.
+  ```
+  quantile_loss = mean over variables of  sum_k w_k (drawn_(k) - real_(k))^2 / sum_k w_k
+  ```
+
+  `rec_num` rewards each patient's own reconstruction, but nothing in it asks the spread of the drawn values to
+  match the real spread: a decoder that pulls the extremes toward the middle is not penalised. This term is. Only
+  the distributions count, not which drawn value belongs to which patient. Example: the three largest real values
+  of a batch are 2.1, 2.3, 2.6 and the three largest drawn ones 1.6, 1.7, 1.8: the term is large there and its
+  gradient pushes the drawn extremes outward. A batch of 128 has about 6 values in each 5 % tail, so the term is
+  noisy from one batch to the next; it averages over the steps.
+
+  `quantile_loss_weight: 0` turns it off: the training made before this setting, bit for bit (no random number is
+  drawn for it). The SSIM and quantile terms share one draw of the mixtures. With the term on, each epoch line of the
+  log gives its unweighted value (`quantile=`), to compare with `rec_num` when choosing the weight. It is part of
+  the training and validation losses (early stopping), not of the ELBO that scores the search candidates.
+
+`mean_anchor_weight`, `gumbel_tau`, `gmm_components`, `mask_weight`, `ssim_mask_threshold`, `ssim_alpha`,
+`ssim_min_batch`, `quantile_loss_weight`, `quantile_tail_share` and `quantile_tail_boost` are in
+`vae.continuous_training`; `corr_ssim_weight` comes from the search.
 
 ## The β controller (`model.py`, `train_vae`)
 

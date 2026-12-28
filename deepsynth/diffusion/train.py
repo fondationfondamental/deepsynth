@@ -15,6 +15,7 @@ import os
 import numpy as np
 import zero
 from deepsynth.diffusion.tab_ddpm.gaussian_multinomial_diffsuion import GaussianMultinomialDiffusion
+from deepsynth.diffusion.tail_weighting import weighted_batches
 from deepsynth.diffusion.utils import get_model, make_dataset, update_ema
 import deepsynth.external.tab_ddpm_lib as lib
 import json
@@ -206,11 +207,14 @@ def _prepare_latent_dataset_dir(
     ord_npy: str | None = None,
     continuous_npy: str | None = None,
     cond_npy: str | None = None,
+    sample_weights: np.ndarray | None = None,
 ) -> str:
     """Create a dataset folder compatible with make_dataset from latent + cat/ord arrays.
 
     If continuous_npy is provided, continuous variables are concatenated with latents
     so diffusion learns correlations between latent space (cat/ord) and continuous variables.
+    With sample_weights (one per latent row, diffusion.tail_weighting), the weights of the training
+    split are saved as w_train.npy, in the order of X_num_train.npy.
     """
     latents = np.load(latents_path)
     mean_latent = latents.mean(axis=0, keepdims=True)
@@ -242,6 +246,9 @@ def _prepare_latent_dataset_dir(
     if X_ord is not None and X_ord.shape[0] != latents.shape[0]:
         raise ValueError("ord_npy rows must match latents rows")
     n = latents.shape[0]
+    if sample_weights is not None and len(sample_weights) != n:
+        raise ValueError(f"{len(sample_weights)} sampling weights for {n} latent rows: the weights must follow the "
+                         "rows of the processed dataset, which the latents follow")
     rng = np.random.default_rng(seed)
     perm = rng.permutation(n)
     n_test = int(n * test_frac)
@@ -257,6 +264,8 @@ def _prepare_latent_dataset_dir(
     np.save(os.path.join(out_dir, "X_num_train.npy"), latents[train_idx])
     np.save(os.path.join(out_dir, "X_num_val.npy"), latents[val_idx])
     np.save(os.path.join(out_dir, "X_num_test.npy"), latents[test_idx])
+    if sample_weights is not None:
+        np.save(os.path.join(out_dir, "w_train.npy"), np.asarray(sample_weights, dtype=np.float64)[train_idx])
 
     stats_path = os.path.join(parent_dir, "latent_stats.npz")
     if mean_cont is not None:
@@ -324,6 +333,25 @@ def _prepare_latent_dataset_dir(
     return out_dir
 
 
+def _train_tensors(dataset) -> tuple[torch.Tensor, torch.Tensor]:
+    """The training rows and their conditions, built as lib.prepare_fast_dataloader builds them.
+
+    Args:
+        dataset (lib.Dataset): The dataset of make_dataset.
+
+    Returns:
+        tuple[torch.Tensor, torch.Tensor]: x (latents, then the categorical columns if any) and y.
+    """
+    if dataset.X_cat is not None:
+        if dataset.X_num is not None:
+            x = torch.from_numpy(np.concatenate([dataset.X_num["train"], dataset.X_cat["train"]], axis=1)).float()
+        else:
+            x = torch.from_numpy(dataset.X_cat["train"]).float()
+    else:
+        x = torch.from_numpy(dataset.X_num["train"]).float()
+    return x, torch.from_numpy(dataset.y["train"])
+
+
 def train(
     parent_dir,
     real_data_path=None,
@@ -351,6 +379,7 @@ def train(
     seed=0,
     change_val=False,
     correlation_weight=0.0,
+    sample_weights=None,
 ) -> None:
     """Train a diffusion model and write checkpoints/losses under `parent_dir`.
 
@@ -371,6 +400,8 @@ def train(
         device: Torch device.
         seed: Random seed.
         change_val: If True, uses a randomized train/val split via `lib.change_val`.
+        sample_weights: One sampling weight per latent row (diffusion.tail_weighting); batches then draw rows in
+            proportion to their weight. None = uniform shuffled batches, as before this setting.
 
     Returns:
         None.
@@ -384,7 +415,13 @@ def train(
             test_frac=latent_test_frac,
             continuous_npy=continuous_npy,
             cond_npy=cond_npy,
+            sample_weights=sample_weights,
         )
+    elif sample_weights is not None:
+        raise ValueError("sample_weights needs latent_npy (the weights follow its rows)")
+    if sample_weights is not None and change_val:
+        # change_val redraws the train split: w_train.npy would no longer follow its rows
+        raise ValueError("sample_weights cannot be combined with change_val")
     if real_data_path is None:
         raise ValueError("real_data_path is required when latent_npy is not given")
     real_data_path = os.path.normpath(real_data_path)
@@ -441,9 +478,15 @@ def train(
     model.to(device)
 
     # train_loader = lib.prepare_beton_loader(dataset, split='train', batch_size=batch_size)
-    train_loader = lib.prepare_fast_dataloader(
-        dataset, split="train", batch_size=batch_size
-    )
+    if sample_weights is None:
+        train_loader = lib.prepare_fast_dataloader(
+            dataset, split="train", batch_size=batch_size
+        )
+    else:
+        # diffusion.tail_weighting: rows drawn in proportion to their weight (deepsynth/diffusion/tail_weighting.py)
+        x_train, y_train = _train_tensors(dataset)
+        w_train = np.load(os.path.join(real_data_path, "w_train.npy"))
+        train_loader = weighted_batches(x_train, y_train, w_train, batch_size, seed)
 
     diffusion = GaussianMultinomialDiffusion(
         num_classes=K,

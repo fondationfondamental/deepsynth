@@ -71,14 +71,32 @@ L = rec_cat + rec_ord + beta * KLD + mask_weight * mask_loss + corr_ssim_weight 
   `ssim_min_batch` skip it (all three in `vae.categorical_training`; `corr_ssim_weight` comes from the search).
 - `aux_loss`: cross-entropy of the auxiliary heads.
 
-## The β controller (`model.py`, `train_vae`)
+## The β controller (`model.py`, `update_beta`, called by `train_vae`)
 
-After each epoch, with `e = target_kld - KLD` (the mean KLD of the epoch):
+After each epoch, with an error `e` computed from the mean KLD of the epoch:
 
 ```
 I    = I + Ki * e          (not updated while beta is at beta_min with e < 0, or at beta_max with e > 0)
 beta = clip(beta_min + Kp * e + I,  beta_min,  beta_max)
 ```
+
+A positive `e` raises β. The sign of `e` is `vae.categorical_training.beta_error_sign`:
+
+| Setting | Error | Effect |
+|---|---|---|
+| `kld_minus_target` | `e = KLD - target_kld` | KLD above its target raises β, which pulls the latents back toward the prior; below, β goes down. The controller settles where KLD = `target_kld`. The continuous VAE works this way. |
+| `target_minus_kld` | `e = target_kld - KLD` | The opposite: KLD below its target raises β and pushes the KLD further down (and the other way round), so β runs to `beta_min` or `beta_max` instead of settling, and `target_kld` is not reached. The behaviour of every run made before this setting existed, and the value of the existing configs, so that they reproduce. |
+
+```yaml
+vae:
+  categorical_training:
+    beta_error_sign: kld_minus_target
+```
+
+With `target_minus_kld`, `target_kld` was never reached, so its value was never really tested: with
+`kld_minus_target`, search it (e.g. `target_kld: [0.5, 1.0, 2.0]` in `vae.categorical_search`). The target is per
+latent dimension (KLD is a mean over the dimensions). Unlike the continuous VAE, the categorical one keeps adjusting
+β until its last epoch.
 
 β starts at `beta_init`. `target_kld`, `beta_max`, `Kp` and `Ki` are search settings; `beta_init` and `beta_min`
 are in `vae.categorical_training`. Training stops early after `patience` epochs without a better validation loss;
@@ -158,4 +176,4 @@ is strict: a mismatch stops the step.
   (mu) by supervised heads, rather than given to the decoder, so the decoder does not need them at generation time.
   The aim is a latent space structured by these columns, for the conditioned diffusion.
 - **Cumulative BCE for ordinals.** Predicting a level close to the true one costs less than a distant one.
-- **β controller.** β is adapted each epoch from the gap between the KLD and its target, instead of a fixed schedule.
+- **β controller.** β is adapted each epoch from the gap between the KLD and its target, instead of a fixed schedule. Its sign is a setting (`beta_error_sign`, see above).

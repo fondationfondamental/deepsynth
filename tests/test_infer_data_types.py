@@ -89,8 +89,14 @@ def test_free_text_is_ignored_with_its_distinct_count() -> None:
 
 
 def test_missing_values_are_left_out_of_the_count() -> None:
-    """-1 and empty cells are missing: a 0/1 column with -1 is still binary, so cat."""
-    assert infer_column_type(_series(["0", "1", "-1", "", float("nan"), "1", "0"])).label == "cat"
+    """With --missing-code -1, -1 and empty cells are missing: a 0/1 column with -1 is still binary, so cat."""
+    values = _series(["0", "1", "-1", "", float("nan"), "1", "0"])
+    assert infer_column_type(values, missing_codes=("-1",)).label == "cat"
+
+
+def test_without_a_missing_code_minus_one_is_a_level() -> None:
+    """No --missing-code: -1 is a value, so 0/1/-1 has 3 integer levels (ord); empty cells stay missing."""
+    assert infer_column_type(_series(["0", "1", "-1", "", float("nan"), "1", "0"])).label == "ord"
 
 
 def test_ord_and_borderline_integers_are_flagged_for_a_check() -> None:

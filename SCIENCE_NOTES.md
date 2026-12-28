@@ -14,6 +14,7 @@ Contents
 - Found during the refactoring (behaviour kept unchanged): 14–24
 - Found with the stage and latent checks: 25 the decoded tables use different decoding rules, **26 the continuous
   latents are random draws**
+- Found with the tail checks: **27 the quantile transform sends some minimum and maximum values to ±5.2**
 
 > **⚠ High impact: read §26 first.** The fusion and the diffusion learn the categorical latents as the encoder's
 > means, but the continuous latents as one random draw per patient. The two halves of the joint latents are not the
@@ -468,3 +469,43 @@ the checkpoint of the **best** epoch.
 
 (A) and (B) change the fusion, the diffusion and every later result. Decide it together with §14, so that the saved
 latents and the decoder come from the same weights.
+
+---
+
+### 27. The quantile transform sends some minimum and maximum values to ±5.2
+
+**What the code does.** `build_dataset` turns each continuous (and time) column into a normal score with
+scikit-learn's `QuantileTransformer(output_distribution="normal")`, on float32 values. It turns a value into a
+rank fraction u (0 = smallest, 1 = largest), then into z = Φ⁻¹(u), and caps z at ±5.199
+(`sklearn/preprocessing/_data.py`, `_transform_col`; `BOUNDS_THRESHOLD = 1e-7`):
+
+```python
+lower_bounds_idx = X_col - BOUNDS_THRESHOLD < lower_bound_x        # value "equal" to the fitted minimum
+upper_bounds_idx = X_col + BOUNDS_THRESHOLD > upper_bound_x        # value "equal" to the fitted maximum
+X_col[upper_bounds_idx] = upper_bound_y                            # u = 1
+X_col[lower_bounds_idx] = lower_bound_y                            # u = 0
+X_col = np.clip(stats.norm.ppf(X_col), -5.199, +5.199)
+```
+
+**When a value lands on ±5.199** (checked on made-up numbers, scikit-learn, float32, about 2,000 rows, 1,000 quantiles):
+
+| Case | Normal score |
+|---|---|
+| a single row holds the column's minimum or maximum (any value) | ±5.199 |
+| many rows tied at a minimum close to 0 (below about 2–4) | all at −5.199: in float32, `x − 1e-7` rounds below `x` only for small `x` |
+| many rows tied at a larger minimum or maximum | the middle of the tie (e.g. −3.3, −2.5): no artefact |
+| a constant column | all at −5.199 |
+
+**Consequences.** The most extreme row of most columns sits 1.5–2 standard deviations beyond its neighbour, an
+artificial outlier no smooth model reproduces. Columns whose lowest value is a small number held by many rows (e.g.
+a duration or count where many rows are 0) get a large pile at −5.199. A constant column becomes −5.199 everywhere.
+`deepsynth.analysis.bound_counts` measures the share of rows on ±5.199 per column of an experiment.
+
+**Possible fix.** A mid-rank normal score: u = (rank − 0.5) / n, ties get their average rank, z = Φ⁻¹(u). It does
+not depend on float rounding. The ends never reach 0 or 1: for n = 250 the largest value maps to ≈ +2.9, for
+n = 2,000 to ≈ +3.5. A tie holding 25 % of the rows at the bottom gets ≈ −1.15; a constant column gets 0. The order
+of the rows is unchanged and the inverse transform maps back into the observed range.
+
+**Decide:** keep scikit-learn's transform (and state the artefact), or switch to the mid-rank normal score
+(`preprocessing.normal_score: mid_rank`). Switching changes the processed data and every later result. Plan:
+`docs/PREPROCESSING_FIXES_PLAN.md`.

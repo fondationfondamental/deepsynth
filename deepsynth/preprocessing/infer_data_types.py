@@ -20,7 +20,7 @@ cell value: the comments and the summary hold column names and counts only.
 
 How a column is typed, in this order:
     1. its name starts with --id-prefix (the patient id) or --ignore-prefix       -> ignore
-    2. every value is missing (empty, NA, #NOM?, -1)                              -> ignore
+    2. every value is missing (empty, NA, #NOM?, a --missing-code)                -> ignore
     3. one distinct value                                                         -> ignore
     4. at least 95% of the values look like H:M or HH:MM                          -> heure
     5. every value is a number (a leading "<" is removed, as the pipeline does):
@@ -33,6 +33,11 @@ How a column is typed, in this order:
 
 A whole file is ignored when: it matches --ignore-file (it is not even read), it has no column starting
 with --id-prefix (it cannot be joined to the patients), or no column is left to model.
+
+Missing cells are decided as in the pipeline (deepsynth/preprocessing/missing_values.py): empty cells and
+#NOM? always, plus the codes given with --missing-code (e.g. --missing-code -1). The tool runs before the
+types are known, so a code counts as missing in every column while guessing; in the run config,
+input.missing_values then gives the codes of each type.
 
     infer_column_type(values, ...)   the type of one column
     infer_file(path, ...)            the types of the columns of one CSV file
@@ -52,6 +57,7 @@ import pandas as pd
 
 from deepsynth.preprocessing.check_input import HEADER_SCAN_ROWS, guess_format
 from deepsynth.preprocessing.data_types_file import IGNORE, VALID_TYPES, looks_like_type_row
+from deepsynth.preprocessing.missing_values import MissingCode, missing_mask
 
 MAX_ORD_LEVELS = 10          # integers with more distinct values are continuous
 MAX_CATEGORIES = 50          # text with more distinct values is free text
@@ -59,7 +65,6 @@ TIME_SHARE = 0.95            # share of the values that must look like a time to
 NUMERIC_SHARE = 0.9          # share of numbers above which a text column is reported as "mostly numeric"
 HELPER_MAX_VARIABLES = 2     # a file with so few variables left may be a helper table (visits, keys)
 LIST_MAX = 8                 # columns listed per line of the summary
-MISSING_TEXT = ("", "-1")    # besides the missing values pandas reads (and "#NOM?"), these are missing
 TIME_PATTERN = r"^\d{1,2}:\d{2}$"             # H:M or HH:MM, the only time format the pipeline reads
 DECIMAL_COMMA_PATTERN = r"^-?\d+,\d+$"        # 3,5
 
@@ -86,19 +91,20 @@ class FileTypes:
 
 
 def infer_column_type(values: pd.Series, max_ord_levels: int = MAX_ORD_LEVELS,
-                      max_categories: int = MAX_CATEGORIES) -> Guess:
+                      max_categories: int = MAX_CATEGORIES, missing_codes: tuple[MissingCode, ...] = ()) -> Guess:
     """Guess the type of one column from its values (rules 2 to 6 of the module docstring).
 
     Args:
         values (pd.Series): The values of the column as text (missing values as NaN).
         max_ord_levels (int): Integer columns with up to this many distinct values are ord.
         max_categories (int): Text columns with up to this many distinct values are cat.
+        missing_codes (tuple[MissingCode, ...]): Codes that mean "not collected" (--missing-code); empty
+            cells and #NOM? are always missing.
 
     Returns:
         Guess: The label, and why (counts only).
     """
-    present = values.dropna().astype(str).str.strip()
-    present = present[~present.isin(MISSING_TEXT)]
+    present = values[~missing_mask(values, missing_codes)].astype(str).str.strip()
     if present.empty:
         return Guess(IGNORE, "empty")
     distinct = int(present.nunique())
@@ -238,7 +244,8 @@ def _clean(label: str) -> str:
 
 
 def _guess_column(column: str, values: pd.Series, existing: dict[str, str] | None, id_prefix: str | None,
-                  ignore_prefixes: list[str], max_ord_levels: int, max_categories: int) -> Guess:
+                  ignore_prefixes: list[str], max_ord_levels: int, max_categories: int,
+                  missing_codes: tuple[MissingCode, ...]) -> Guess:
     """The type of one column: from the file's own type row, from its name, or from its values.
 
     Args:
@@ -249,6 +256,7 @@ def _guess_column(column: str, values: pd.Series, existing: dict[str, str] | Non
         ignore_prefixes (list[str]): Name prefixes of the other columns to ignore.
         max_ord_levels (int): See infer_column_type.
         max_categories (int): See infer_column_type.
+        missing_codes (tuple[MissingCode, ...]): See infer_column_type.
 
     Returns:
         Guess: The type and why.
@@ -259,18 +267,18 @@ def _guess_column(column: str, values: pd.Series, existing: dict[str, str] | Non
             return Guess(label, "from the file")
         if label == "":
             return Guess(IGNORE, "empty type cell in the file")
-        guess = infer_column_type(values, max_ord_levels, max_categories)
+        guess = infer_column_type(values, max_ord_levels, max_categories, missing_codes)
         return Guess(guess.label, f"the file says '{_clean(label)}'; " + guess.comment, uncertain=True)
     if id_prefix and column.startswith(id_prefix):
         return Guess(IGNORE, "patient id")
     if any(column.startswith(p) for p in ignore_prefixes):
         return Guess(IGNORE, "prefix to ignore")
-    return infer_column_type(values, max_ord_levels, max_categories)
+    return infer_column_type(values, max_ord_levels, max_categories, missing_codes)
 
 
 def infer_file(path: str, id_prefix: str | None = None, ignore_prefixes: tuple[str, ...] = (),
                keep_existing: bool = False, max_ord_levels: int = MAX_ORD_LEVELS,
-               max_categories: int = MAX_CATEGORIES) -> FileTypes:
+               max_categories: int = MAX_CATEGORIES, missing_codes: tuple[MissingCode, ...] = ()) -> FileTypes:
     """Guess the types of the columns of one CSV file.
 
     Args:
@@ -282,6 +290,7 @@ def infer_file(path: str, id_prefix: str | None = None, ignore_prefixes: tuple[s
             instead of guessing. Without it, that row is skipped.
         max_ord_levels (int): See infer_column_type.
         max_categories (int): See infer_column_type.
+        missing_codes (tuple[MissingCode, ...]): See infer_column_type.
 
     Returns:
         FileTypes: The types of the columns, or why the whole file is ignored.
@@ -305,7 +314,7 @@ def infer_file(path: str, id_prefix: str | None = None, ignore_prefixes: tuple[s
         existing = None
     for column in data.columns:
         result.columns[column] = _guess_column(column, data[column], existing, id_prefix, prefixes,
-                                               max_ord_levels, max_categories)
+                                               max_ord_levels, max_categories, missing_codes)
     if all(g.label == IGNORE for g in result.columns.values()):
         result.ignored = "no column left to model"
     return result
@@ -341,7 +350,7 @@ def infer_input(path: str, ignore_files: tuple[str, ...] = (), **options: object
         ignore_files (tuple[str, ...]): File names (patterns allowed, e.g. "visit*.csv") to ignore
             without reading them.
         **options (object): The options of infer_file (id_prefix, ignore_prefixes, keep_existing,
-            max_ord_levels, max_categories).
+            max_ord_levels, max_categories, missing_codes).
 
     Returns:
         dict[str, FileTypes]: For each file name (in the order of the folder), its types.
@@ -476,6 +485,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
                         help="ignore a whole file without reading it, e.g. visits.csv or 'visit*.csv' (repeatable)")
     parser.add_argument("--keep-existing", action="store_true",
                         help="copy the labels of the type row of a file that already has one (instead of guessing)")
+    parser.add_argument("--missing-code", action="append", default=[], metavar="CODE",
+                        help="a code that means 'not collected' in your files, e.g. -1 (repeatable); empty cells "
+                             "and #NOM? are always missing")
     parser.add_argument("--force", action="store_true", help="overwrite the output file if it exists")
     parser.add_argument("--max-ord-levels", type=int, default=MAX_ORD_LEVELS, metavar="N",
                         help=f"integer columns with up to N distinct values are ord (default {MAX_ORD_LEVELS})")
@@ -503,7 +515,8 @@ def main(argv: list[str] | None = None) -> None:
         results = infer_input(
             args.path, tuple(args.ignore_file), id_prefix=args.id_prefix,
             ignore_prefixes=tuple(args.ignore_prefix), keep_existing=args.keep_existing,
-            max_ord_levels=args.max_ord_levels, max_categories=args.max_categories)
+            max_ord_levels=args.max_ord_levels, max_categories=args.max_categories,
+            missing_codes=tuple(args.missing_code))
         with open(args.output, "w", encoding="utf-8") as f:
             f.write(format_types_file(results))
     except (ValueError, OSError) as e:

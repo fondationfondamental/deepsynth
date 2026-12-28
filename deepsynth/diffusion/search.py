@@ -9,11 +9,13 @@ memory so that configurations shared across phases are never retrained.
 The best configuration (lowest score) from each phase is saved to a JSON
 file and the overall best across all phases is written to best_phase.json.
 
-Score (lower is better) combines:
-    - latent_mean_abs     : deviation of generated latent means from zero
-    - latent_std_abs_err  : deviation of generated latent stds from one
+Score (lower is better), on the candidate decoded like the final synthetic table:
+    fidelity (mean JSD + mean Wasserstein + Frobenius)
+    + diffusion.score_latent_weight x (latent mean and std error)
+    + diffusion.score_tail_weight x tail mass error (deepsynth/evaluation/tails.py; 0 = today's score)
+The tail mass error is computed and saved for every candidate, whatever its weight.
 
-Phase 1: grid search over (steps, num_timesteps).
+Phase 1: grid search over (steps, num_timesteps, hidden_layers: the widths of the denoiser).
 Phase 3: grid search over (lr, scheduler) using the best Phase 1 config.
 
 Where the candidate values come from
@@ -32,7 +34,7 @@ Module structure:
     2. get_config_key()      – cache key for a DiffusionConfig
     3. _latent_stats()       – compute quality statistics on generated latents
     4. _score()              – aggregate quality statistics into a scalar score
-    5. _run_config()         – train + sample one configuration
+    5. _run_config()         – train + sample one configuration (its denoiser: denoiser_params)
     6. _phase1_configs()     – generate Phase 1 candidate configurations
     7. _phase3_configs()     – generate Phase 3 candidate configurations
     8. _run_phase()          – run all configurations in one phase with caching
@@ -52,8 +54,10 @@ from deepsynth.diffusion.sample import sample
 from deepsynth.diffusion.train import train
 
 from deepsynth.evaluation.fidelity import load_synthetic, load_typed_real, marginal_fidelity, structural_fidelity
+from deepsynth.evaluation.tails import tail_mass_error
 from deepsynth.fusion.decode import decode_joint_latents
 from deepsynth.utils.search_grid import SEARCH_KEYS
+from deepsynth.diffusion.tail_weighting import sampling_weights
 from deepsynth.diffusion.utils import denoiser_params, latent_transform_config
 from deepsynth.config import Config, as_dict
 from deepsynth.experiment import Experiment, run_from_command_line
@@ -68,6 +72,7 @@ class DiffusionConfig:
     lr: float
     num_timesteps: int
     scheduler: str
+    hidden_layers: list[int]
     sample_batch_size: int
     clip_low: float
     clip_high: float
@@ -105,7 +110,13 @@ class SearchSettings:
     vae_cat_model_dir: str | None
     vae_cont_model_dir: str | None
     decode_seed: int
+    cont_std_max: float | None          # decoding.cont_std_max (None = off)
+    block_std_max_ratio: float | None   # decoding.block_std_max_ratio (None = off)
     score_latent_weight: float
+    score_tail_weight: float            # diffusion.score_tail_weight (0 = today's score)
+    score_tail_levels: list[float]      # diffusion.score_tail_levels
+    dropout: float                      # diffusion.dropout (the denoiser's widths come from each candidate)
+    sample_weights: np.ndarray | None   # diffusion.tail_weighting: one weight per latent row (None = uniform batches)
 
 
 config_cache = {}
@@ -115,7 +126,7 @@ def get_config_key(cfg: DiffusionConfig) -> tuple:
     """Generate a hashable cache key from the training-relevant fields of a DiffusionConfig.
 
     Only fields that affect training are included (steps, lr, num_timesteps,
-    scheduler). Decoding fields (cat_temp, ord_temp, sample_*) are included
+    scheduler, hidden_layers). Decoding fields (cat_temp, ord_temp, sample_*) are included
     because they affect the sampling output stored on disk.
 
     Args:
@@ -129,6 +140,7 @@ def get_config_key(cfg: DiffusionConfig) -> tuple:
         cfg.lr,
         cfg.num_timesteps,
         cfg.scheduler,
+        tuple(cfg.hidden_layers),
         cfg.sample_batch_size,
         cfg.clip_low,
         cfg.clip_high,
@@ -168,11 +180,24 @@ def _latent_stats(path: str) -> dict:
     }
 
 
-def _fidelity_stats(decoded_csv: str, processed_csv: str) -> dict:
+def _fidelity_stats(decoded_csv: str, processed_csv: str, tail_levels: list[float]) -> dict:
     """Decoded-space fidelity of one candidate: mean categorical JSD, mean
     continuous Wasserstein, and the mixed-type Frobenius norm, computed with
     the same functions the pipeline is ultimately evaluated with
-    (deepsynth/evaluation/fidelity.py) against the real processed dataset.
+    (deepsynth/evaluation/fidelity.py) against the real processed dataset;
+    and the tail mass error of the continuous columns (deepsynth/evaluation/tails.py).
+
+    Both tables hold normal scores: a tail threshold is a quantile and the normal score keeps the order of the
+    values, so the tail masses are those of the original units (with the preprocessing clip, if any).
+
+    Args:
+        decoded_csv (str): The decoded candidate.
+        processed_csv (str): The real processed dataset.
+        tail_levels (list[float]): diffusion.score_tail_levels.
+
+    Returns:
+        dict: mean_jsd, mean_wasserstein, frobenius_norm_normalized and tail_mass_error (None without a
+            continuous column or a defined ratio).
     """
     real, continuous_cols, ordinal_cols, nominal_cols = load_typed_real(processed_csv)
     categorical_cols = ordinal_cols + nominal_cols
@@ -185,10 +210,12 @@ def _fidelity_stats(decoded_csv: str, processed_csv: str) -> dict:
         "mean_jsd": float(marginal_summary["mean"].get("categorical", 0.0)),
         "mean_wasserstein": float(marginal_summary["mean"].get("continuous", 0.0)),
         "frobenius_norm_normalized": structural_summary["frobenius_norm_normalized"],
+        "tail_mass_error": (tail_mass_error(real[continuous_cols], synth[continuous_cols], tail_levels)
+                            if continuous_cols else None),
     }
 
 
-def _score(stats: dict, latent_weight: float) -> float:
+def _score(stats: dict, latent_weight: float, tail_weight: float) -> float:
     """
     Compute overall score for a diffusion configuration.
 
@@ -198,6 +225,19 @@ def _score(stats: dict, latent_weight: float) -> float:
     - Decoded-space fidelity (mean JSD, mean Wasserstein, Frobenius norm)
       against real data, when available — this is the dominant term since
       it's what the pipeline is actually evaluated on.
+    - With tail_weight > 0, the tail mass error of the decoded data (0 = the real tail masses).
+
+    Args:
+        stats (dict): The statistics of the candidate (_latent_stats, _fidelity_stats).
+        latent_weight (float): diffusion.score_latent_weight.
+        tail_weight (float): diffusion.score_tail_weight; 0 leaves the score exactly as before this setting.
+
+    Returns:
+        float: The score.
+
+    Raises:
+        ValueError: If tail_weight > 0 and the tail mass error is unavailable (no decoded data, no continuous
+            column or no defined ratio): the score would silently ignore the tails.
     """
     stat_score = stats["latent_mean_abs"] + stats["latent_std_abs_err"]
 
@@ -205,15 +245,21 @@ def _score(stats: dict, latent_weight: float) -> float:
         fidelity_score = (
             stats["mean_jsd"] + stats["mean_wasserstein"] + stats["frobenius_norm_normalized"]
         )
-        return fidelity_score + latent_weight * stat_score
+        score = fidelity_score + latent_weight * stat_score
+    else:
+        score = stat_score
 
-    return stat_score
+    if tail_weight > 0:     # added only when on, so that weight 0 gives the former score bit for bit
+        if stats.get("tail_mass_error") is None:
+            raise ValueError("diffusion.score_tail_weight > 0 needs the tail mass error of the decoded candidate "
+                             "(decoded data with at least one continuous column with a defined tail)")
+        score += tail_weight * stats["tail_mass_error"]
+    return score
 
 
 def _run_config(
     cfg: DiffusionConfig,
     settings: SearchSettings,
-    model_params: dict,
     T_dict: dict,
 ) -> dict:
     """Train and sample one diffusion configuration, then evaluate it.
@@ -225,7 +271,6 @@ def _run_config(
     Args:
         cfg (DiffusionConfig)       : Hyperparameters for this run.
         settings (SearchSettings)   : Settings shared by every candidate (device, seed, etc.).
-        model_params (dict)         : Architecture parameters forwarded to train().
         T_dict (dict)               : Tabular data processing parameters.
 
     Returns:
@@ -238,7 +283,7 @@ def _run_config(
     cond_cardinalities = settings.cond_cardinalities
     cond_npy = settings.cond_npy
     model_type = "mlp_multicond" if cond_cardinalities else "mlp"
-    run_model_params = dict(model_params)
+    run_model_params = denoiser_params(cfg.hidden_layers, settings.dropout)
     if model_type == "mlp_multicond":
         run_model_params["p_uncond"] = settings.p_uncond
 
@@ -271,6 +316,7 @@ def _run_config(
             correlation_weight=settings.correlation_weight,
             latent_val_frac=settings.val_fraction,
             latent_test_frac=settings.test_fraction,
+            sample_weights=settings.sample_weights,
         )
 
     # Check if samples already exist (skip sampling if they do)
@@ -344,27 +390,31 @@ def _run_config(
                 out_csv=decoded_csv,
                 processed_csv=settings.processed_csv,
                 seed=settings.decode_seed,
+                cont_std_max=settings.cont_std_max,
+                block_std_max_ratio=settings.block_std_max_ratio,
                 sample_cats=cfg.sample_cats,
                 sample_ords=cfg.sample_ords,
                 cat_temp=cfg.cat_temp,
                 ord_temp=cfg.ord_temp,
             )
-        stats.update(_fidelity_stats(decoded_csv, settings.processed_csv))
+        stats.update(_fidelity_stats(decoded_csv, settings.processed_csv, settings.score_tail_levels))
 
     return {
         **asdict(cfg),
         "run_dir": run_dir,
         **stats,
-        "score": _score(stats, settings.score_latent_weight),
+        "score": _score(stats, settings.score_latent_weight, settings.score_tail_weight),
     }
 
 
 def _phase1_configs(grid: dict, fallback: dict, sampling: dict) -> List[DiffusionConfig]:
     """Generate Phase 1 candidate configurations.
 
-    Performs a grid search over (steps, num_timesteps) to find the best
-    combination of training length and diffusion schedule granularity.
+    Performs a grid search over (steps, num_timesteps, hidden_layers) to find the best
+    combination of training length, diffusion schedule granularity and denoiser width.
     The settings not searched yet (lr, scheduler) come from the fallback values.
+    The width is in the candidate's name only when several widths are searched (one width: the names of the
+    runs made before hidden_layers was searched).
 
     Args:
         grid (dict)     : Candidate values per setting (diffusion.search).
@@ -372,22 +422,27 @@ def _phase1_configs(grid: dict, fallback: dict, sampling: dict) -> List[Diffusio
         sampling (dict) : Sampling and decoding settings of the run config (same for every candidate).
 
     Returns:
-        list[DiffusionConfig]: One config per (steps, num_timesteps) pair.
+        list[DiffusionConfig]: One config per (steps, num_timesteps, hidden_layers).
     """
     configs = []
+    widths = grid["hidden_layers"]
     for steps in grid["steps"]:
         for num_timesteps in grid["num_timesteps"]:
-            name = f"p1_s{steps}_t{num_timesteps}"
-            configs.append(
-                DiffusionConfig(
-                    name=name,
-                    steps=steps,
-                    lr=fallback["lr"],
-                    num_timesteps=num_timesteps,
-                    scheduler=fallback["scheduler"],
-                    **sampling,
+            for hidden_layers in widths:
+                name = f"p1_s{steps}_t{num_timesteps}"
+                if len(widths) > 1:
+                    name += "_h" + "x".join(str(w) for w in hidden_layers)
+                configs.append(
+                    DiffusionConfig(
+                        name=name,
+                        steps=steps,
+                        lr=fallback["lr"],
+                        num_timesteps=num_timesteps,
+                        scheduler=fallback["scheduler"],
+                        hidden_layers=list(hidden_layers),
+                        **sampling,
+                    )
                 )
-            )
     return configs
 
 
@@ -395,7 +450,7 @@ def _phase3_configs(best: DiffusionConfig, grid: dict) -> List[DiffusionConfig]:
     """Generate Phase 3 candidate configurations.
 
     Performs a grid search over (lr, scheduler) while keeping the best
-    (steps, num_timesteps) found in Phase 1 fixed.
+    (steps, num_timesteps, hidden_layers) found in Phase 1 fixed.
 
     Args:
         best (DiffusionConfig): Best configuration from Phase 1.
@@ -415,6 +470,7 @@ def _phase3_configs(best: DiffusionConfig, grid: dict) -> List[DiffusionConfig]:
                     lr=lr,
                     num_timesteps=best.num_timesteps,
                     scheduler=scheduler,
+                    hidden_layers=list(best.hidden_layers),
                     sample_batch_size=best.sample_batch_size,
                     clip_low=best.clip_low,
                     clip_high=best.clip_high,
@@ -428,7 +484,7 @@ def _phase3_configs(best: DiffusionConfig, grid: dict) -> List[DiffusionConfig]:
 
 
 def _run_phase(
-    name: str, configs: Iterable[DiffusionConfig], settings: SearchSettings, model_params, T_dict
+    name: str, configs: Iterable[DiffusionConfig], settings: SearchSettings, T_dict
 ) -> List[dict]:
     """Run one search phase with caching support.
 
@@ -441,7 +497,6 @@ def _run_phase(
         name: Phase identifier ("1", "2", "3").
         configs: Configurations to evaluate.
         settings: Settings shared by every candidate.
-        model_params: Model architecture parameters.
         T_dict: Tabular data processing parameters.
 
     Returns:
@@ -471,7 +526,7 @@ def _run_phase(
 
         # Train and evaluate
         print(f"[PHASE {name}] Running {cfg.name}")
-        result = _run_config(cfg, settings, model_params, T_dict)
+        result = _run_config(cfg, settings, T_dict)
 
         # Cache the result
         config_cache[config_key] = result
@@ -482,7 +537,7 @@ def _run_phase(
 
 
 def search_diffusion(cfg: Config, experiment: Experiment) -> None:
-    """Search the diffusion training settings (phase 1: steps, num_timesteps; phase 3: lr, scheduler).
+    """Search the diffusion training settings (phase 1: steps, num_timesteps, hidden_layers; phase 3: lr, scheduler).
 
     Every candidate is trained and sampled with the same recipe as the final run, then decoded like
     the final synthetic table and scored on the decoded data (lower is better).
@@ -507,7 +562,6 @@ def search_diffusion(cfg: Config, experiment: Experiment) -> None:
     correlation_weight = diff.correlation_weight
     cfg_scale = diff.cfg_scale
     p_uncond = diff.p_uncond
-    hidden_layers = list(diff.hidden_layers)
     dropout = diff.dropout
     seed = diff.seed
     val_fraction = diff.val_fraction
@@ -521,6 +575,8 @@ def search_diffusion(cfg: Config, experiment: Experiment) -> None:
     ord_temp = dec.ord_temp
     decode_seed = dec.seed
     score_latent_weight = diff.score_latent_weight
+    score_tail_weight = diff.score_tail_weight
+    score_tail_levels = list(diff.score_tail_levels)
     num_samples = None if diff.num_samples == "real" else diff.num_samples
     processed_csv = experiment.dataset_csv
     joint_config_path = experiment.joint_config
@@ -549,10 +605,12 @@ def search_diffusion(cfg: Config, experiment: Experiment) -> None:
         processed_csv=processed_csv, joint_config_path=joint_config_path,
         vae_cat_metrics=vae_cat_metrics, vae_cont_metrics=vae_cont_metrics,
         vae_cat_model_dir=vae_cat_model_dir, vae_cont_model_dir=vae_cont_model_dir,
-        decode_seed=decode_seed, score_latent_weight=score_latent_weight,
+        decode_seed=decode_seed, cont_std_max=dec.cont_std_max, block_std_max_ratio=dec.block_std_max_ratio,
+        score_latent_weight=score_latent_weight, score_tail_weight=score_tail_weight,
+        score_tail_levels=score_tail_levels, dropout=dropout,
+        sample_weights=sampling_weights(diff.tail_weighting, processed_csv, experiment.metadata_json),
     )
 
-    model_params = denoiser_params(hidden_layers, dropout)
     T_dict = latent_transform_config(seed)
 
     # sampling and decoding settings: the same for every candidate
@@ -572,7 +630,7 @@ def search_diffusion(cfg: Config, experiment: Experiment) -> None:
     results = []
 
     if "phase1" in phases:
-        phase1_results = _run_phase("1", _phase1_configs(grid, fallback, sampling), settings, model_params, T_dict)
+        phase1_results = _run_phase("1", _phase1_configs(grid, fallback, sampling), settings, T_dict)
         results.extend(phase1_results)
         best_p1 = min(phase1_results, key=lambda r: r["score"])
         with open(
@@ -586,6 +644,7 @@ def search_diffusion(cfg: Config, experiment: Experiment) -> None:
             "lr": fallback["lr"],
             "num_timesteps": fallback["num_timesteps"],
             "scheduler": fallback["scheduler"],
+            "hidden_layers": list(fallback["hidden_layers"]),
             **sampling,
         }
 
@@ -602,6 +661,7 @@ def search_diffusion(cfg: Config, experiment: Experiment) -> None:
                 lr=float(best_p1["lr"]),
                 num_timesteps=int(best_p1["num_timesteps"]),
                 scheduler=best_p1["scheduler"],
+                hidden_layers=[int(w) for w in best_p1["hidden_layers"]],
                 sample_batch_size=int(best_p1["sample_batch_size"]),
                 clip_low=float(best_p1["clip_low"]),
                 clip_high=float(best_p1["clip_high"]),
@@ -614,7 +674,7 @@ def search_diffusion(cfg: Config, experiment: Experiment) -> None:
             raise ValueError("phase3 requires phase1 (best config).")
 
         phase3_results = _run_phase(
-            "3", _phase3_configs(best_cfg, grid), settings, model_params, T_dict
+            "3", _phase3_configs(best_cfg, grid), settings, T_dict
         )
         results.extend(phase3_results)
         best_p3 = min(phase3_results, key=lambda r: r["score"])

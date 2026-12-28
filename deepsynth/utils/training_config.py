@@ -22,3 +22,8 @@ TRAINING_KEYS = {
     "categorical": _COMMON,
     "continuous": _COMMON + ("gmm_components", "mean_anchor_weight", "gumbel_tau"),
 }
+
+# vae.categorical_training.beta_error_sign: the error the β controller of the categorical VAE acts on
+# (deepsynth/vae_cat/model.py, update_beta). kld_minus_target raises β when the KL is above its target, as the
+# continuous VAE does; target_minus_kld is the opposite sign, the categorical VAE's behaviour before this setting.
+BETA_ERROR_SIGNS = ("target_minus_kld", "kld_minus_target")

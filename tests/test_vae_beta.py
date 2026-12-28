@@ -43,6 +43,7 @@ def _train(vae: str, learning_rate: float, out_prefix: str) -> tuple[float, str]
     with contextlib.redirect_stdout(printed):
         if vae == "categorical":
             _, beta = train_categorical(X_CAT, X_ORD, [3] * 3, [4] * 2, out_prefix=out_prefix, emb_dim=4,
+                                        beta_error_sign="target_minus_kld",
                                         learning_rate=learning_rate, **COMMON)
         else:
             _, _, _, beta, *_ = train_continuous(X_NUM, out_prefix=out_prefix, n_gmm_components=2,

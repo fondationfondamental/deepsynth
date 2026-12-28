@@ -36,6 +36,7 @@ class Experiment:
         self.dataset_csv = p("processed", "dataset.csv")
         self.metadata_json = p("processed", "metadata.json")
         self.quantile_transformers = p("processed", "quantile_transformers.pkl")
+        self.normal_scores_json = p("processed", "normal_scores.json")   # the normal score of each column, and why
         # categorical/ordinal VAE
         self.vae_cat_search_results = p("vae_cat", "phased_search_results.csv")
         self.vae_cat_best_config = p("vae_cat", "best_vae_config.json")
@@ -79,6 +80,14 @@ class Experiment:
         self.privacy_scores = p("diffusion", "privacy_scores.json")
         self.stage_scores = p("diffusion", "stage_scores.json")
         self.latent_scores = p("diffusion", "latent_scores.json")
+        self.tail_scores = p("diffusion", "tail_scores.json")
+        self.tail_report_html = p("diffusion", "tail_report.html")   # the tail section of the report, alone
+        # diagnostics run by hand, outside the pipeline (deepsynth/analysis/)
+        self.diagnostics_dir = p("diagnostics")
+        self.latent_pca_json = p("diagnostics", "latent_pca.json")
+        self.latent_pca_png = p("diagnostics", "latent_pca.png")
+        self.bound_counts_json = p("diagnostics", "bound_counts.json")
+        self.bound_counts_html = p("diagnostics", "bound_counts.html")
 
     @classmethod
     def new(cls, name: str) -> "Experiment":

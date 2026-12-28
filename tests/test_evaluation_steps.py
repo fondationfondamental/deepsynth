@@ -19,6 +19,7 @@ from deepsynth.evaluation.fidelity import (evaluate_fidelity, global_fidelity, l
                                            marginal_fidelity, structural_fidelity)
 from deepsynth.evaluation.privacy import evaluate_privacy
 from deepsynth.evaluation.stages import evaluate_stages
+from deepsynth.evaluation.tails import tail_scores
 from deepsynth.experiment import Experiment
 from deepsynth.report.generate import _evaluation_section_html, _stages_section_html, write_report
 
@@ -77,6 +78,7 @@ def experiment(tmp_path: Path) -> Experiment:
     _table(rng, 60).drop(columns="patient_id").to_csv(exp.baseline_reconstructed, index=False)
     _table(rng, 60).drop(columns="patient_id").to_csv(exp.joint_reconstructed, index=False)
     _write_latent_scores(exp)
+    _write_tail_scores(exp)
     return exp
 
 
@@ -96,6 +98,24 @@ def _write_latent_scores(experiment: Experiment) -> None:
 
     with open(experiment.latent_scores, "w", encoding="utf-8") as f:
         json.dump({"vaes": [vae("Categorical VAE", [1.2, 0.01]), vae("Continuous VAE", [0.8, 0.6])]}, f)
+
+
+def _write_tail_scores(experiment: Experiment) -> None:
+    """A tail_scores.json as evaluate_tails writes it (this tiny folder has no raw input to read).
+
+    The real values stand in for the unclipped input; the stage tables are those of the folder.
+
+    Args:
+        experiment (Experiment): The experiment folder.
+    """
+    real, _, ordinal, _ = load_typed_real(experiment.dataset_csv)
+    stages = [("Preprocessing (real, clipped)", "processed/dataset.csv", real[CONTINUOUS]),
+              ("Final synthetic data", "diffusion/synthetic_data_full.csv",
+               load_synthetic(experiment.synthetic_csv, CONTINUOUS).astype(float))]
+    synthetic = load_synthetic(experiment.synthetic_csv, ordinal, categorical_cols=ordinal)
+    settings = load_config(str(FIXTURE)).tails
+    with open(experiment.tail_scores, "w", encoding="utf-8") as f:
+        json.dump(tail_scores(real[CONTINUOUS], stages, real[ordinal], synthetic[ordinal], settings), f)
 
 
 @pytest.fixture
@@ -364,6 +384,40 @@ def test_the_report_needs_the_latent_scores(experiment: Experiment, cfg: Config)
     Path(experiment.latent_scores).unlink()
     with pytest.raises(FileNotFoundError, match="latent_scores.json"):
         write_report(cfg, experiment)
+
+
+def test_the_report_needs_the_tail_scores(experiment: Experiment, cfg: Config) -> None:
+    """Without tail_scores.json (evaluate_tails not run), the report stops and names the missing file.
+
+    Args:
+        experiment (Experiment): The tiny experiment.
+        cfg (Config): The config.
+    """
+    evaluate_fidelity(cfg, experiment)
+    evaluate_stages(cfg, experiment)
+    evaluate_privacy(cfg, experiment)
+    Path(experiment.tail_scores).unlink()
+    with pytest.raises(FileNotFoundError, match="tail_scores.json"):
+        write_report(cfg, experiment)
+
+
+def test_the_report_shows_the_tail_section(experiment: Experiment, cfg: Config) -> None:
+    """After the evaluation steps, the report has the 'Extreme values (tails)' section, linked in the menu,
+    with one row per stage of tail_scores.json.
+
+    Args:
+        experiment (Experiment): The tiny experiment.
+        cfg (Config): The config.
+    """
+    evaluate_fidelity(cfg, experiment)
+    evaluate_stages(cfg, experiment)
+    evaluate_privacy(cfg, experiment)
+    write_report(cfg, experiment)
+    page = Path(experiment.report_html).read_text(encoding="utf-8")
+    assert '<a href="#tails">Extreme values</a>' in page
+    section = page[page.index('<section id="tails">'):page.index('<section id="latents">')]
+    for stage in _read(experiment.tail_scores)["stages"]:
+        assert stage["stage"] in section and stage["table"] in section
 
 
 def test_the_report_shows_the_latent_section(experiment: Experiment, cfg: Config) -> None:

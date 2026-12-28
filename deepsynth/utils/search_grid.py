@@ -28,7 +28,7 @@ SEARCH_KEYS = {
         "hidden_dim",                                       # phase 4
     ),
     "diffusion": (
-        "steps", "num_timesteps",                           # phase 1
+        "steps", "num_timesteps", "hidden_layers",          # phase 1
         "lr", "scheduler",                                  # phase 3
     ),
 }

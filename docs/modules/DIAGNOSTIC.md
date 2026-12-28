@@ -20,8 +20,11 @@ deepsynth/evaluation/
 Both run in block 6 of `run_pipeline.py`, after `evaluate_fidelity` and before `write_report`:
 
 ```
-evaluate_fidelity  ->  evaluate_stages  ->  evaluate_latents  ->  evaluate_privacy  ->  write_report
+evaluate_fidelity  ->  evaluate_stages  ->  evaluate_tails  ->  evaluate_latents  ->  evaluate_privacy  ->  write_report
 ```
+
+`evaluate_tails` (extreme values of every stage, `deepsynth/evaluation/tails.py`) is described in
+`docs/TAIL_METRICS.html` and `docs/TAIL_FIDELITY_PLAN.md`.
 
 The report needs both score files: it stops and names the missing file if one of the two steps has not run.
 
@@ -215,6 +218,43 @@ fusion and the diffusion were made by the model of the **last** epoch, and are r
 the encoder that goes with the decoder, not exactly the one that made those latents (`SCIENCE_NOTES.md` §14 and §26).
 
 ---
+
+## Latent size by PCA (`deepsynth/analysis/latent_pca.py`, run by hand)
+
+Not a pipeline step. It checks how many dimensions the latents really use (plan: `docs/LATENT_SIZE_PCA_PLAN.md`).
+
+- Run: `.venv/bin/python -m deepsynth.analysis.latent_pca --config <config> --experiment experiments/<folder>`.
+- Inputs: the joint latents, the categorical and continuous blocks, the continuous μ and log-variance
+  (re-encoded), and the generated latents. A missing file stops the run and names the step that writes it.
+- What it reports for each set:
+  - the explained-variance curve;
+  - the components needed for 80/90/95/99 % of the variance;
+  - the effective dimension, compared with Gaussian noise of the same shape.
+- It also reports:
+  - the noise share of the continuous draws (how much of each dimension is σ·ε);
+  - a Mahalanobis check of whether the generated latents reach the outer shell of the real ones. It is fitted on half
+    the real patients and scored on the other half.
+- Output: `diagnostics/latent_pca.json` and `diagnostics/latent_pca.png`. It writes aggregate numbers only, never a
+  patient row.
+
+## Values on scikit-learn's ±5.2 bounds (`deepsynth/analysis/bound_counts.py`, run by hand)
+
+Not a pipeline step (it motivates the mid-rank normal score, `preprocessing.normal_score: mid_rank`).
+
+- Run: `.venv/bin/python -m deepsynth.analysis.bound_counts --config <config> --experiment experiments/<folder>`.
+- Why: scikit-learn's quantile transform can send a column's lowest or highest values to exactly ±5.199. On the
+  float32 values of `build_dataset`, this happens to:
+  - the lowest level of few-level columns (Likert items, sum scores);
+  - constant and two-value columns;
+  - the clipped minimum of some continuous columns (it depends on float rounding).
+- Output, per continuous column:
+  - the number of observed rows and of distinct values;
+  - the share of rows at −5.2 and at +5.2 in the experiment's dataset;
+  - the share at ±5.2 without the clip;
+  - the largest score `normal_score: mid_rank` would give.
+- Output: `diagnostics/bound_counts.html` (sentences, a bar chart of the affected columns, histograms of the
+  6 worst columns today and with `mid_rank`, the table with a hint on each header) and
+  `diagnostics/bound_counts.json`. Counts and shares only: no patient value.
 
 ## Tests
 

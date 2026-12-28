@@ -30,6 +30,7 @@ import torch.nn.functional as F
 from torch.utils.data import Dataset, DataLoader, random_split
 
 from deepsynth.utils import output
+from deepsynth.utils.training_config import BETA_ERROR_SIGNS
 
 # ---------------------------------------------------------------------------
 # 1. Encoder backbone
@@ -890,6 +891,51 @@ def vae_loss(
 # ---------------------------------------------------------------------------
 
 
+def update_beta(beta: float, integral: float, kld: float, target_kld: float, kp: float, ki: float,
+                beta_min: float, beta_max: float, error_sign: str) -> tuple[float, float]:
+    """One step of the PI controller that sets β from the KL divergence of the epoch.
+
+    β = beta_min + kp·e + Σ ki·e, clipped to [beta_min, beta_max]. A positive error raises β. The integral stops
+    growing while β sits at a limit and the error pushes further past it (anti-windup).
+
+    The error e (vae.categorical_training.beta_error_sign):
+      - kld_minus_target: e = KL − target. A KL above the target raises β, which pulls the latents back toward the
+        prior; a KL below lowers it. The continuous VAE works this way.
+      - target_minus_kld: e = target − KL, the opposite: a KL below the target raises β and pushes the KL further
+        down, so β runs to a limit instead of settling. The categorical VAE's behaviour before this setting.
+
+    Args:
+        beta (float): β of the epoch that just ended.
+        integral (float): Sum of ki·e so far.
+        kld (float): Mean KL divergence of the epoch (per latent dimension).
+        target_kld (float): The KL the controller aims at.
+        kp (float): Proportional gain.
+        ki (float): Integral gain.
+        beta_min (float): Lowest β.
+        beta_max (float): Highest β.
+        error_sign (str): One of BETA_ERROR_SIGNS.
+
+    Returns:
+        tuple[float, float]: The new β and the new integral.
+
+    Raises:
+        ValueError: If error_sign is not one of BETA_ERROR_SIGNS.
+    """
+    if error_sign == "target_minus_kld":
+        e = target_kld - kld
+    elif error_sign == "kld_minus_target":
+        e = kld - target_kld
+    else:
+        raise ValueError(f"error_sign: expected one of {BETA_ERROR_SIGNS}, got {error_sign!r}")
+    p_term = kp * e
+    saturated_low = (beta <= beta_min) and (e < 0)
+    saturated_high = (beta >= beta_max) and (e > 0)
+    if not (saturated_low or saturated_high):
+        integral += ki * e
+    beta = beta_min + p_term + integral
+    return float(np.clip(beta, beta_min, beta_max)), integral
+
+
 def train_vae(
     X_cat,
     X_ord,
@@ -908,6 +954,7 @@ def train_vae(
     target_kld,
     Kp,
     Ki,
+    beta_error_sign,
     hidden_dim,
     emb_dim,
     corr_ssim_weight,
@@ -948,6 +995,7 @@ def train_vae(
         target_kld (float): Desired KL divergence (PI controller set-point).
         Kp (float): Proportional gain of the β PI controller.
         Ki (float): Integral gain of the β PI controller.
+        beta_error_sign (str): The controller's error, one of BETA_ERROR_SIGNS (see update_beta).
         hidden_dim (int): Hidden layer width.
         emb_dim (int): Base embedding dimension for cat/ord features.
         learning_rate (float): Adam learning rate.
@@ -967,6 +1015,8 @@ def train_vae(
 
     if cond_cat_indices and aux_weight is None:
         raise ValueError("aux_weight is required when cond_cat_indices is given")
+    if beta_error_sign not in BETA_ERROR_SIGNS:
+        raise ValueError(f"beta_error_sign: expected one of {BETA_ERROR_SIGNS}, got {beta_error_sign!r}")
 
     # Dataset and DataLoaders
     full_ds = TabularDataset(None, X_cat, X_ord)
@@ -1064,17 +1114,8 @@ def train_vae(
         epoch_kld /= kld_batches
         train_loss /= train_samples
 
-        # PI controller
-        e = target_kld - epoch_kld
-        P_term = Kp * e
-        saturated_low  = (beta <= beta_min) and (e < 0)
-        saturated_high = (beta >= beta_max) and (e > 0)
-        if not (saturated_low or saturated_high):
-            I_term += Ki * e
-        # if beta_min <= beta <= beta_max:
-        #     I_term += Ki * e
-        beta = beta_min + P_term + I_term
-        beta = float(np.clip(beta, beta_min, beta_max))
+        # PI controller (vae.categorical_training.beta_error_sign)
+        beta, I_term = update_beta(beta, I_term, epoch_kld, target_kld, Kp, Ki, beta_min, beta_max, beta_error_sign)
 
         # Validation pass
         model.eval()

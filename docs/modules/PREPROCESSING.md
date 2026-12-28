@@ -32,25 +32,183 @@ reproduction, with examples: [START_HERE.md, Input data](../../START_HERE.md#inp
 
 ## What `build_dataset` does, in order
 
-1. **Read** the CSV, or every table of the folder, keeping the patient id and the typed columns. Columns with more
-   than `preprocessing.max_missing` missing values are dropped (in tables mode, table by table).
+1. **Read** the CSV, or every table of the folder, keeping the patient id and the typed columns. With
+   `column_rules: drop_dominant`, columns with more than `preprocessing.max_missing` missing values are dropped
+   here (in tables mode, table by table). Missing is decided by `input.missing_values` (see
+   [Missing values](#missing-values-inputmissing_values)). With `keep_dominant` every column is judged later, once,
+   on the final table (see [Which columns are trained](#which-columns-are-trained-preprocessingcolumn_rules)).
 2. **Tables mode:** keep the selected visit of each patient (`input.visit`), then join the tables on the patient id
    (a patient missing from one table is dropped). In both modes the rows are then sorted by patient id.
-3. **Continuous columns** (`continue`): a leading `<` is removed (`<5` -> 5), the values are clipped to the
-   percentiles `preprocessing.clip_percentiles`, then quantile-transformed to a normal distribution
-   (`preprocessing.quantile_transformer.n_quantiles` and `.seed`). Missing values stay missing.
-4. **Time columns** (`heure`): each becomes two columns, `<name>_sin` and `<name>_cos`, quantile-transformed like
-   the continuous columns.
-5. **Categorical and ordinal columns** (`cat`, `ord`): a column where one value is more than `preprocessing.max_dominance`
-   of its non-missing values is dropped; the others are encoded as integer codes (0, 1, 2, ...). Missing = `-1`.
+3. **Continuous columns** (`continue`): the missing codes become missing, then a leading `<` is removed (`<5` -> 5).
+   With `keep_dominant`, the column rules are applied here, on the final table. With `drop_dominant` and
+   `preprocessing.continuous_dominance: drop`, a column where one value is more than `preprocessing.max_dominance`
+   of its observed values (missing values left out) is dropped: it carries little more than its missing pattern
+   (e.g. a score that happens to be the same for every observed patient of a dataset). With `keep` (the behaviour
+   before this setting existed) it stays. Either way such columns are printed, with their share, never the value.
+   No column is named in the code: the rule is decided on the data of each run. A trained continuous column with
+   at most 10 distinct observed values is reported (see [Continuous columns with few distinct
+   values](#continuous-columns-with-few-distinct-values)). Then the values are clipped to the
+   percentiles `preprocessing.clip_percentiles`, then turned into **normal scores** (see the next section).
+   Missing values stay missing.
+4. **Time columns** (`heure`): each becomes two columns, `<name>_sin` and `<name>_cos`, turned into normal scores
+   like the continuous columns.
+5. **Categorical and ordinal columns** (`cat`, `ord`): with `drop_dominant`, a column where one value is more than
+   `preprocessing.max_dominance` of its non-missing values is dropped (with `keep_dominant`, none). The columns
+   are encoded as integer codes (0, 1, 2, ...). Missing = `-1`.
+
+## Which columns are trained: `preprocessing.column_rules` (`deepsynth/preprocessing/column_rules.py`)
+
+| Setting | What happens |
+|---|---|
+| `drop_dominant` | The rules of every run made before this setting: `max_missing` checked table by table when reading; cat/ord columns where one value is above `max_dominance` dropped (continuous ones too with `continuous_dominance: drop`). A dropped column is absent from the output. A constant continuous column is trained. |
+| `keep_dominant` | Each column is judged **once, on the final table** (after the visit filter, the join and the conversion to numbers), with the three rules below. `max_dominance` and `continuous_dominance` are not used. |
+
+With `keep_dominant`, in this order:
+
+| The column has | Trained | In the output |
+|---|---|---|
+| too few observed patients: a missing share above `max_missing`, or fewer than `min_observed` | no | absent, listed in the report |
+| one single observed value | no | **written back** with that value |
+| anything else, even 99 % one value | yes | generated |
+
+```yaml
+preprocessing:
+  column_rules: keep_dominant
+  min_observed: 30      # a number of patients, or null for no minimum
+```
+
+- **Why a minimum count:** a share does not tell sizes apart. 5 % observed is 5,000 patients out of 100,000, but
+  25 out of 500. There is no standard number: it is a judgement on your data.
+- **Written back, no missing cell:** every synthetic patient gets the value.
+- **Written back, with missing cells:** a yes/no column `<name>__observed` is trained with the categorical columns.
+  The output has the value where it says yes, and is empty where it says no. This helper is never in the output and
+  never scored. Input column names ending with `__observed` are refused.
+- **Scores:** the main scores use only the trained columns: a written-back column would always be perfect.
+- **A conditioning column** that is not trained (too few observed, or one value) stops `build_dataset` with a clear
+  error.
+- **A time column** (`heure`) is judged before it is split into its two parts.
+- **Log and report:** one line per column not trained: its name, its rule and its number of observed patients, never
+  a value. The report has a table "Columns not learned by the model". `processed/metadata.json` keeps the list
+  (`not_learned`) and what to write back (`written_back`).
+- **Same columns everywhere:** `evaluate_tails` reads the raw continuous values through the same rules.
+
+`drop_dominant` gives the same processed dataset, byte for byte, as before this setting existed.
+
+## Continuous columns with few distinct values
+
+A column typed `continue` that takes only a few values, for example an item scored 0 to 4, is modelled as a smooth
+curve: the synthetic data can hold values between the real levels. Typed `ord`, it would get one probability per
+level.
+
+`build_dataset` reports every trained continuous column with 2 to 10 distinct observed values (missing cells are
+not a value; 10 is the limit `infer_data_types` uses between `ord` and `continue`):
+
+```
+Continuous columns with at most 10 distinct values (modelled as a smooth curve; consider ord in the types file):
+  <column>: 5 distinct values
+```
+
+Names and counts only, never a value. **Nothing is changed:** the data and the results are the same as without the
+check. You decide each column, and change its type in a copy of the types file. `processed/metadata.json` keeps the
+list (`few_level_continuous`, an empty list if none), and the report shows it in a table "Continuous columns with few
+distinct values" (no section for an experiment made before this check existed).
+
+## Missing values: `input.missing_values` (`deepsynth/preprocessing/missing_values.py`)
+
+Whoever built the input files chose how to write "not collected": an empty cell, or a code such as `-1`, `-9`,
+`9999` or `NR`. The pipeline cannot guess which numbers are codes (`99` can be a real age, `-1` a real
+temperature), so the config lists them, for each column type:
+
+```yaml
+input:
+  missing_values:
+    cat: -1              # one code
+    ord: [-1, -9]        # several codes (e.g. "not collected" and "refused")
+    continue: []         # none: only empty cells are missing
+    heure: []
+```
+
+- **Always missing**, whatever the list: an empty or blank cell and `#NOM?` (an Excel error). pandas already reads
+  `NA`, `N/A`, `NaN`, `null`, `None` and `#N/A` as empty.
+- **Numbers are compared as numbers:** the code `-1` matches the cells `-1`, `-1.0` and ` -1 `. A text code matches
+  that exact text, spaces around removed (`NR` matches `NR`, not `nr`).
+- **All four types must be written**; `[]` means no code. An unknown type, `true`/`false` or an empty code is refused.
+- **A code not listed is a value.** With `continue: []`, a `-1` in a continuous column is the measurement -1: it is
+  clipped, turned into a normal score and generated like any other value. If it means "not collected" in your
+  files, list it, or the model learns it as a real measurement.
+- **One rule everywhere.** The same cells are missing for the `max_missing` filter, the dominance filters, the
+  cat/ord encoding, the continuous and time columns, and the raw values read by `evaluate_tails`.
+- **Input only.** The processed dataset always writes missing as `-1` (cat/ord codes) or an empty cell (continuous
+  and time columns), whatever the codes of the input.
+
+`infer_data_types` runs before the types are known: give it the codes with `--missing-code` (repeatable,
+e.g. `--missing-code -1 --missing-code -9`), and they are not counted as values while guessing. Without the option
+only empty cells are missing, so a `-1` in a 0/1 column makes it a 3-level column.
+
+With `cat: -1, ord: -1, continue: [], heure: []` the processed dataset is the same, byte for byte, as before this
+setting existed, except for three corrections: a cell written `-1.0` or ` -1 ` in a cat/ord column is now missing (before,
+only the exact text `-1` was), a blank cell (spaces only) is missing instead of a category, and a `-1` in a continuous column now counts as an observed value for `max_missing`
+and the continuous dominance check, as it already did for the training.
+
+## Normal scores: `preprocessing.normal_score` (`deepsynth/preprocessing/normal_score.py`)
+
+The models learn bell-curve scores, not original units. Each column gets its own mapping, fitted on its own
+patients: the median patient gets about 0, a patient above 98 % of the others about +2.
+
+| Setting | What each column gets |
+|---|---|
+| `sklearn_quantile` | scikit-learn's quantile transform, for every column. This is what every run did before the setting existed. |
+| `mid_rank` | mid-rank scores, for every column: tied patients share the score of their middle rank. |
+| `auto` | decided **per column, from its own data**: scikit-learn first; if it puts any patient of the column on −5.2 or +5.2, that column is refitted with mid-rank, otherwise it keeps the scikit-learn scores unchanged. |
+
+**Why `auto` exists.** scikit-learn can put patients on −5.199 or +5.199, a fixed bound of its code where a bell
+curve has 1 patient in 10 million. The models cannot reproduce such an isolated spike. On the float32 values of
+`build_dataset` it happens to:
+- the lowest level of a column whose lowest value is 0 or small (Likert items, sum scores, counts), often
+  10–50 % of its patients;
+- every patient of a constant column whose value is 0 or small;
+- both levels of a 0/1 column;
+- the lowest and the highest patient of a column that is not clipped.
+
+On an ordinary clipped column (age, BMI, most lab values) it does not happen, and mid-rank would give almost the
+same scores anyway.
+
+**Example.** A sleep item 0–4 with 25 % of the patients at 0. scikit-learn: those patients at −5.2, the next level
+at −0.3. Mid-rank: those patients at −1.15, next to the others.
+
+**Back to original units (mid-rank).** Each distinct value owns a range of ranks: in a column with 26 % of the
+patients at 0 and 4 % at 1, the value 0 owns the ranks 0–26 % and 1 owns 26–30 %. A generated score z has the rank
+Φ(z) and gives back the value whose range holds it: −0.85 (rank 19.8 %) gives 0. Linear interpolation between the two
+scores would give 0.51, and only about half of the floor would come back. Consequences:
+- a floor or ceiling level comes back with its real share, and a training score gives back exactly its own value;
+- the output holds only values that exist in the training data: integers stay integers, and a value held by a
+  single patient can be generated again (a privacy question, see `docs/PREPROCESSING_FIXES_PLAN.md`, open decisions);
+- the ranges are rebuilt from the saved scores, so transformers saved by earlier runs give the same result.
+
+scikit-learn's transform (`sklearn_quantile`) is unchanged: it still interpolates between its quantiles.
+
+**What you see.** `build_dataset` prints the choice, with names and shares only, e.g.:
+```
+Normal score (preprocessing.normal_score: auto): 4 of 20 columns use mid_rank, 16 use sklearn_quantile.
+  switched to mid_rank (share of patients at +-5.2 with sklearn_quantile): item_a 25.0%, score_b 12.0%, ...
+```
+(made-up column names and shares)
+The same is saved in `processed/normal_scores.json` (for every setting: method, share at ±5.2 with scikit-learn,
+reason) and shown in the report, section **Preprocessing**, one row per column. Older experiments have no such
+file; the section then says that every column used `sklearn_quantile`.
+
+To measure the problem on an existing experiment without rerunning it: `deepsynth/analysis/bound_counts.py`
+([DIAGNOSTIC.md](DIAGNOSTIC.md)).
 
 ## Outputs, in `processed/` of the experiment
 
 - `dataset.csv`: row 0 = the type of each column, then one row per patient. Columns in this order: patient id
   (`input.patient_id_name`), continuous, time (`_sin`, `_cos`), categorical, ordinal.
 - `metadata.json`: the lists of continuous, ordinal, categorical and time columns, and for each categorical or
-  ordinal column its legend (code -> original value; `-1` = missing).
-- `quantile_transformers.pkl`: the fitted quantile transformer of each continuous and time column.
+  ordinal column its legend (code -> original value; `-1` = missing), and `few_level_continuous` (see above).
+- `quantile_transformers.pkl`: the fitted normal-score transformer of each continuous and time column (scikit-learn
+  or mid-rank, as `normal_scores.json` says).
+- `normal_scores.json`: the normal score of each continuous and time column, and why (see above).
 
 `decode_dataset` uses `metadata.json` and `quantile_transformers.pkl` to turn the synthetic table back into the
 original units and labels (`diffusion/synthetic_data_decoded.csv`).

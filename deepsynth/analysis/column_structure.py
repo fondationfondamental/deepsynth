@@ -43,12 +43,13 @@ from glob import glob
 import numpy as np
 import pandas as pd
 
-from deepsynth.config import Config, as_dict
+from deepsynth.config import Config
 from deepsynth.experiment import Experiment, run_from_command_line
 from deepsynth.preprocessing.build_dataset import _detect_encoding, _detect_separator, input_settings, read_input
 from deepsynth.preprocessing.data_types_file import VALID_TYPES
 from deepsynth.preprocessing.infer_data_types import MAX_CATEGORIES, MAX_ORD_LEVELS
-from deepsynth.preprocessing.missing_values import MissingCode, codes_for, missing_mask
+from deepsynth.preprocessing.missing_values import (MissingCode, MissingValues, codes_for, missing_mask,
+                                                    missing_values_from_config)
 
 LOG_NAME = "column_structure.log"
 MAX_SHAPES = 6                                         # shapes listed per column, the most frequent first
@@ -121,7 +122,7 @@ def describe_column(values: pd.Series, column_type: str, codes: tuple[MissingCod
     Args:
         values (pd.Series): The raw cells of the column.
         column_type (str): Its declared type.
-        codes (tuple[MissingCode, ...]): The missing codes of that type (input.missing_values).
+        codes (tuple[MissingCode, ...]): The missing codes of the column (input.missing_values).
 
     Returns:
         dict[str, object]: type, observed, missing, distinct, per_value, numbers, top, lowest, highest, check.
@@ -167,13 +168,13 @@ def cell_shape(cell: str) -> str:
 
 
 def text_cells_table(table: pd.DataFrame, types: dict[str, str],
-                     missing_values: dict[str, list[MissingCode]]) -> pd.DataFrame:
+                     missing_values: MissingValues) -> pd.DataFrame:
     """The continue and ord columns that hold both numbers and text cells.
 
     Args:
         table (pd.DataFrame): The merged input table, raw cells.
         types (dict[str, str]): column -> declared type.
-        missing_values (dict[str, list[MissingCode]]): input.missing_values.
+        missing_values (MissingValues): input.missing_values.
 
     Returns:
         pd.DataFrame: type, numbers, text (cells), share (text among the observed cells), different (distinct text
@@ -184,7 +185,7 @@ def text_cells_table(table: pd.DataFrame, types: dict[str, str],
         if column_type not in ("continue", "ord"):
             continue
         values = table[column]
-        present = values[~missing_mask(values, codes_for(missing_values, column_type))].astype(str).str.strip()
+        present = values[~missing_mask(values, codes_for(missing_values, column_type, column))].astype(str).str.strip()
         is_text = pd.to_numeric(present.str.replace("<", "", regex=False), errors="coerce").isna()
         text = present[is_text]
         if len(text) == 0 or len(text) == len(present):
@@ -197,14 +198,14 @@ def text_cells_table(table: pd.DataFrame, types: dict[str, str],
     return pd.DataFrame.from_dict(rows, orient="index")
 
 
-def structure_table(table: pd.DataFrame, types: dict[str, str], missing_values: dict[str, list[MissingCode]],
+def structure_table(table: pd.DataFrame, types: dict[str, str], missing_values: MissingValues,
                     trained: set[str]) -> pd.DataFrame:
     """The counts of every typed column.
 
     Args:
         table (pd.DataFrame): The merged input table, raw cells.
         types (dict[str, str]): column -> declared type.
-        missing_values (dict[str, list[MissingCode]]): input.missing_values.
+        missing_values (MissingValues): input.missing_values.
         trained (set[str]): The columns the experiment trained on.
 
     Returns:
@@ -212,7 +213,7 @@ def structure_table(table: pd.DataFrame, types: dict[str, str], missing_values: 
     """
     rows = {}
     for column in sorted(types, key=lambda c: VALID_TYPES.index(types[c])):
-        row = describe_column(table[column], types[column], codes_for(missing_values, types[column]))
+        row = describe_column(table[column], types[column], codes_for(missing_values, types[column], column))
         rows[column] = {"used": "yes" if column in trained else "no", **row}
     return pd.DataFrame.from_dict(rows, orient="index")
 
@@ -287,7 +288,7 @@ def column_structure(cfg: Config, experiment: Experiment) -> None:
     trained = {c for key in ("continuous_cols", "cat_cols", "ordinal_cols", "heure_cols") for c in meta[key]}
     table, metadata = read_input(**input_settings(cfg))
     types = {c: t for c, t in metadata.items() if t in VALID_TYPES}
-    missing_values = as_dict(cfg.input.missing_values)
+    missing_values = missing_values_from_config(cfg.input.missing_values)
     rows = structure_table(table, types, missing_values, trained)
     paths = [cfg.input.csv] if cfg.input.mode == "single" else sorted(glob(os.path.join(cfg.input.dir, "*.csv")))
     others = columns_not_read(paths, set(table.columns))

@@ -39,6 +39,16 @@ CONTINUOUS_DOMINANCE = ("keep", "drop")
 COLUMN_RULES = ("drop_dominant", "keep_dominant")
 # input.missing_values: the column types that get missing codes (deepsynth/preprocessing/missing_values.py)
 MISSING_VALUE_TYPES = ("cat", "ord", "continue", "heure")
+# input.missing_values.columns: the codes of single columns, added to the codes of their type
+MISSING_VALUE_COLUMNS = "columns"
+# Shown when a config written before input.missing_values.columns existed is loaded
+MISSING_VALUE_COLUMNS_ABSENT = (
+    "input.missing_values.columns: missing.\n"
+    "      This setting gives missing codes to single columns, added to the codes of their type.\n"
+    "      To keep this config working exactly as before, add this line under input.missing_values:\n"
+    "          columns: {}\n"
+    "      To give codes to single columns:\n"
+    "          columns: {<column>: 9999, <other column>: [0, 9]}")
 
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")    # run name (used in a folder name)
 IDENT_RE = re.compile(r"^[A-Za-z0-9_]+$")    # column-name prefixes, column names, phase names
@@ -443,10 +453,52 @@ def _is_missing_code(code: object) -> bool:
     return isinstance(code, (int, float)) or (isinstance(code, str) and bool(code.strip()))
 
 
-def _validate_missing_values(v: _Validator) -> None:
-    """input.missing_values: for each column type, one code or a list of codes ([]: none).
+def _codes_are_valid(codes: object) -> bool:
+    """Whether a value of input.missing_values is one code or a list of codes ([] included).
 
-    Every type must be written out (a config is a complete record of a run); an unknown type is refused.
+    Args:
+        codes (object): The value written for one column type or one column.
+
+    Returns:
+        bool: True if every code is valid (see _is_missing_code).
+    """
+    return all(_is_missing_code(c) for c in (codes if isinstance(codes, list) else [codes]))
+
+
+def _validate_column_codes(v: _Validator, path: str) -> None:
+    """input.missing_values.columns: column name -> one code or a list of codes ({}: no column has its own).
+
+    The names must be written as the input names are read: lower case, without spaces around. Whether each name is a
+    typed column of the input is checked when the input is read (preprocessing/missing_values.py, check_column_codes).
+
+    Args:
+        v (_Validator): The validator holding the raw config; it collects the problems.
+        path (str): "input.missing_values.columns".
+    """
+    columns, found = v.peek(path)
+    if not found:
+        v.problems.append(MISSING_VALUE_COLUMNS_ABSENT)
+        return
+    if not isinstance(columns, dict):
+        v.problems.append(f"{path}: expected column names with their codes, e.g. {{<column>: 9999}}, or {{}} for "
+                          f"none, got {columns!r}")
+        return
+    for name, codes in columns.items():
+        v.used.add(f"{path}.{name}")
+        if not isinstance(name, str) or not name.strip():
+            v.problems.append(f"{path}: the column name {name!r} must be text: write it in quotes, e.g. \"{name}\"")
+        elif name != name.strip().lower():
+            v.problems.append(f"{path}.{name}: write the column name in lower case without spaces around "
+                              f"({name.strip().lower()!r}), as the names of the input files are read")
+        if not _codes_are_valid(codes):
+            v.problems.append(f"{path}.{name}: expected a number or a text, or a list of them, got {codes!r}")
+
+
+def _validate_missing_values(v: _Validator) -> None:
+    """input.missing_values: for each column type, one code or a list of codes ([]: none), and the codes of single
+    columns (columns).
+
+    Every type and columns must be written out (a config is a complete record of a run); an unknown type is refused.
 
     Args:
         v (_Validator): The validator holding the raw config; it collects the problems.
@@ -459,7 +511,7 @@ def _validate_missing_values(v: _Validator) -> None:
                           f"column type ({example}; [] = only empty cells are missing), got {section!r}")
         return
     for column_type in section:
-        if column_type not in MISSING_VALUE_TYPES:
+        if column_type not in MISSING_VALUE_TYPES and column_type != MISSING_VALUE_COLUMNS:
             v.used.add(f"{path}.{column_type}")
             v.problems.append(f"{path}.{column_type}: unknown column type: expected one of "
                               f"{list(MISSING_VALUE_TYPES)}")
@@ -468,8 +520,9 @@ def _validate_missing_values(v: _Validator) -> None:
         codes, found = v.peek(key)
         if not found:
             v.problems.append(f"{key}: required: one code, a list of codes, or [] for none")
-        elif not all(_is_missing_code(c) for c in (codes if isinstance(codes, list) else [codes])):
+        elif not _codes_are_valid(codes):
             v.problems.append(f"{key}: expected a number or a text, or a list of them ([] for none), got {codes!r}")
+    _validate_column_codes(v, f"{path}.{MISSING_VALUE_COLUMNS}")
 
 
 def _check_continuous_tail_score(v: _Validator) -> None:
@@ -726,13 +779,26 @@ def _leaves(node: dict, prefix: str = "") -> set[str]:
     return out
 
 
+def _as_code_list(codes: object) -> list:
+    """Missing codes as a list: one code written alone becomes a list of one.
+
+    Args:
+        codes (object): One code or a list of codes, as validated.
+
+    Returns:
+        list: The codes.
+    """
+    return list(codes) if isinstance(codes, list) else [codes]
+
+
 def _typed(raw: dict, floats: set[str]) -> dict:
     """A copy of the validated config where every value has the Python type the steps expect.
 
     - A number() value is a float: YAML reads 3e-4 as the text "3e-4" and 2 as the int 2;
       the steps get 0.0003 and 2.0 (exactly what argparse type=float gave the original scripts).
     - clip_percentiles are floats, for the same reason.
-    - input.missing_values: each type gets a list of codes (one code written alone becomes a list of one).
+    - input.missing_values: each type, and each column of columns, gets a list of codes (one code written alone
+      becomes a list of one).
     - The VAE blocks (vae.*_training, *_score, *_fallback) keep int vs float as written,
       only numeric text becomes a float: that is what the original pipeline sent them.
     The raw dict is not changed: it is what gets saved next to the results.
@@ -758,8 +824,11 @@ def _typed(raw: dict, floats: set[str]) -> dict:
     pre = typed["preprocessing"]
     pre["clip_percentiles"] = [float(x) for x in pre["clip_percentiles"]]
     missing = typed["input"]["missing_values"]
-    for column_type, codes in missing.items():     # one code is a list of one
-        missing[column_type] = list(codes) if isinstance(codes, list) else [codes]
+    for key, codes in missing.items():             # one code is a list of one
+        if key == MISSING_VALUE_COLUMNS:
+            missing[key] = {name: _as_code_list(c) for name, c in codes.items()}
+        else:
+            missing[key] = _as_code_list(codes)
     return typed
 
 

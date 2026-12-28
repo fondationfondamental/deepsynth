@@ -17,9 +17,9 @@ import argparse
 
 import pandas as pd
 
-from deepsynth.config import Config, as_dict, load_config
+from deepsynth.config import Config, load_config
 from deepsynth.preprocessing.build_dataset import input_settings, read_input
-from deepsynth.preprocessing.missing_values import MissingCode, codes_for, missing_mask
+from deepsynth.preprocessing.missing_values import MissingCode, codes_for, missing_mask, missing_values_from_config
 
 NUMBER_TYPES = ("continue", "ord")          # the types whose text cells are listed when no column is named
 DECIMAL_COMMA = r"[+-]?\d+,\d+"
@@ -80,10 +80,10 @@ def list_text_answers(cfg: Config, columns: list[str]) -> None:
     unknown = [c for c in columns if c not in types.index]
     if unknown:
         raise ValueError(f"not typed columns of the input: {', '.join(unknown)}")
-    missing_values = as_dict(cfg.input.missing_values)
+    missing_values = missing_values_from_config(cfg.input.missing_values)
     print("\nText answers (number of patients, answer). Shown here only, no file is written.\n")
     for column in columns or [c for c, t in types.items() if t in NUMBER_TYPES]:
-        numbers, commas, texts = text_answers(table[column], codes_for(missing_values, types[column]))
+        numbers, commas, texts = text_answers(table[column], codes_for(missing_values, types[column], column))
         if columns or commas or len(texts):
             print(format_answers(column, types[column], numbers, commas, texts), end="\n\n")
 

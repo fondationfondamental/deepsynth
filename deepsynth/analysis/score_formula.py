@@ -30,11 +30,12 @@ import pandas as pd
 import yaml
 
 from deepsynth.analysis.column_structure import columns_not_read
-from deepsynth.config import Config, as_dict, load_config
+from deepsynth.config import Config, load_config
 from deepsynth.experiment import Experiment
 from deepsynth.preprocessing.build_dataset import input_settings, read_input
 from deepsynth.preprocessing.data_types_file import IGNORE, read_types_file
-from deepsynth.preprocessing.missing_values import blank_missing, codes_for
+from deepsynth.preprocessing.missing_values import (COLUMN_TYPES, MissingCode, MissingValues, blank_missing, codes_for,
+                                                    missing_values_from_config)
 
 LOG_NAME = "score_formula.log"
 TOLERANCE = 1e-6                       # two scores closer than this are equal (rounding of the file)
@@ -120,6 +121,19 @@ def parse_formula(text: str) -> tuple[str, list[str]]:
     return score.strip(), names
 
 
+def untyped_codes(missing_values: MissingValues, column: str) -> tuple[MissingCode, ...]:
+    """The missing codes of a column without a type: the codes of every type, and its own.
+
+    Args:
+        missing_values (MissingValues): input.missing_values.
+        column (str): The column (lower-cased).
+
+    Returns:
+        tuple[MissingCode, ...]: The codes, each once.
+    """
+    return tuple(dict.fromkeys(code for t in COLUMN_TYPES for code in codes_for(missing_values, t, column)))
+
+
 def number_columns(cfg: Config, columns: list[str]) -> pd.DataFrame:
     """The given input columns as numbers, one row per patient, whether they have a type or not.
 
@@ -137,7 +151,7 @@ def number_columns(cfg: Config, columns: list[str]) -> pd.DataFrame:
         ValueError: If a column is in no input file, or if the types are not in a types file.
     """
     settings = {**input_settings(cfg), "max_missing": None}            # keep a column even if it is nearly empty
-    missing_values = as_dict(cfg.input.missing_values)
+    missing_values = missing_values_from_config(cfg.input.missing_values)
     listed = read_types_file(cfg.input.types_file) if cfg.input.types_file else None
     typed = {c for entry in (listed or {}).values() for c, t in (entry or {}).items() if t != IGNORE}
     untyped = [c for c in columns if c not in typed]
@@ -161,9 +175,8 @@ def number_columns(cfg: Config, columns: list[str]) -> pd.DataFrame:
             with open(settings["types_file"], "w", encoding="utf-8") as f:
                 yaml.safe_dump({name: IGNORE if entry is None else entry for name, entry in listed.items()}, f)
             table, types = read_input(**settings)
-    all_codes = tuple(dict.fromkeys(code for codes in missing_values.values() for code in codes))
-    return pd.DataFrame({c: pd.to_numeric(blank_missing(table[c], all_codes if c in untyped else
-                                                        codes_for(missing_values, types[c])), errors="coerce")
+    return pd.DataFrame({c: pd.to_numeric(blank_missing(table[c], untyped_codes(missing_values, c) if c in untyped
+                                                        else codes_for(missing_values, types[c], c)), errors="coerce")
                          for c in columns})
 
 

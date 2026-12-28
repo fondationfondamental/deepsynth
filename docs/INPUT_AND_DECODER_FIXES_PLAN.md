@@ -37,7 +37,9 @@ used the way it was trained. Then **one** training, compared with the best run s
 
 ## Step 1. Missing codes per column
 
-**Where:** `deepsynth/preprocessing/missing_values.py` (`codes_for`), `deepsynth/config.py` (`_validate_missing_values`).
+**Where:** `deepsynth/preprocessing/missing_values.py` (`codes_for`, new `missing_values_from_config`),
+`deepsynth/config.py` (`_validate_missing_values`), `build_dataset.py` (`read_input` and the functions listed below),
+`column_rules.py`, `infer_data_types.py`, and the diagnostics `column_structure`, `text_answers` and `score_formula`.
 
 **Problem.** `input.missing_values` gives codes per type. In one column 0 can mean "not assessed", and in another
 column of the same type 0 is a normal answer. A code such as 9999 ("does not know") in one column is read as a real
@@ -56,13 +58,56 @@ missing_values:
     <column b>: [0, 9]
 ```
 
-`codes_for(missing_values, column_type, column)` returns both. Every caller passes the column: the missing-share
-filter, the column rules, the encoders, `infer_data_types`, `column_structure`, `score_formula`.
+`codes_for(missing_values, column_type, column)` returns the codes of the type, then the codes of the column, without
+duplicates. `column` is required, so no caller can forget it. A mapping without `columns` reads as `columns: {}`.
 
-**Default:** `columns: {}`.
+**What the code needs for this.** Found while reading the code, not visible in the config:
+
+1. **Reading the config.** `as_dict` reads one level only: `columns` would arrive as a `SimpleNamespace`, not a dict,
+   and the codes of a column would never be found. A new function, `missing_values_from_config(block)` in
+   `missing_values.py`, reads both levels and returns a plain dict. The six places that call
+   `as_dict(cfg.input.missing_values)` use it.
+2. **Functions that take the codes of a whole type.** `filter_dominant`, `encode_categorical`, `encode_ordinal` and
+   `continuous_to_numeric` receive one set of codes for all the columns of a type, so they cannot treat two columns of
+   the same type differently. They receive `missing_values` instead and look up the codes of each column. Six test
+   calls pass a set of codes today (4 in `test_missing_values.py`, 2 in `test_continuous_dominance.py`): only the way
+   they pass the codes changes, not what they check.
+3. **The other callers pass the column:** `drop_missing_columns`, `judge_column`, `add_observed_helpers`, the time
+   columns (`heure`) in `build_dataset`, `column_structure`, `text_answers` and `score_formula`. In `score_formula`, an
+   untyped column keeps the codes of every type, as today.
+4. **`infer_data_types` has no config:** it runs before the config is written, and its codes (`--missing-code`) apply
+   to every column. New option, repeatable: `--column-missing-code COLUMN=CODE`. The code is missing in that column only,
+   so a code such as 9999 no longer counts as a level when the type of that column is guessed. `--missing-code` does
+   not change.
+5. **A listed column that does not exist.** The config is checked before any input file is read, so the column names
+   are not known yet. The check is in `read_input`, against the typed columns of the input (names in lower case, as they
+   are read), **before** the columns with too many missing cells are dropped: a dropped column exists. `build_dataset`,
+   `load_raw_continuous` and the diagnostics all read through `read_input`, so they all check. The message gives the
+   names written in the config only, never a value of the data.
+6. **Validation in `config.py`.** `columns` maps a column name to one code or a list of codes. Names are in lower case
+   (the input names are read in lower case). The codes follow the rules of the codes of a type.
+
+**Configs.** `config.py` has no defaults: every key must be written in the config. `columns` is therefore required. It
+is added to `run.config.example.yaml` and `tests/fixtures/pipeline.config.yaml` only (the tests load the second). **No
+other config is changed**, the configs under `configs/` included. A config without `columns` stops with a message
+that says exactly what to do:
+
+```
+input.missing_values.columns: missing.
+  This setting gives missing codes to single columns, added to the codes of their type.
+  To keep this config working exactly as before, add this line under input.missing_values:
+      columns: {}
+  To give codes to single columns:
+      columns: {<column>: 9999, <other column>: [0, 9]}
+```
+
+**Value that keeps today's behaviour:** `columns: {}`.
 
 **Tests.** The same value is missing in the listed column and kept in another column of the same type; the codes of the
-type still apply to the listed column; a listed column that does not exist is refused; `{}` gives an identical dataset.
+type still apply to the listed column; a listed column that does not exist is refused, and a listed column that is
+dropped for missingness is accepted; a config without `columns` stops with the message above; a name not in lower case and an
+invalid code are refused; `columns: {}` gives an identical dataset (`dataset.csv` and `metadata.json`);
+`--column-missing-code` changes the guess of its column only.
 
 ## Step 2. Text answers that mean a number
 

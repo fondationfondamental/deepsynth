@@ -28,6 +28,8 @@ input:
     ord:
     continue:
     heure:
+    columns: {}               # codes of single columns, added to the codes of their type, e.g.
+                              #   {<column>: 9999, <other column>: [0, 9]}; {} = none (names in lower case)
   csv:                        # [single] path of the merged CSV (one row per patient)
   dir:                        # [tables] folder with the per-table CSVs
   visit:                      # [tables] keep one visit per patient (replace this section by

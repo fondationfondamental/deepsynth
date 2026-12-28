@@ -121,6 +121,7 @@ input:
     ord: [-1, -9]        # several codes
     continue: []         # none: only empty cells are missing
     heure: []
+    columns: {}          # codes of single columns, added to their type's, e.g. {<column>: 9999}; {} = none
 ```
 
 These are the codes **of your input files**; the processed dataset always writes missing as `-1` (cat/ord) or an empty cell (continuous, time). A code not listed is a real value: `-1` in a `continue` column with `continue: []` is the measurement -1. Details: [docs/modules/PREPROCESSING.md, Missing values](docs/modules/PREPROCESSING.md#missing-values-inputmissing_values).

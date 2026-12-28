@@ -117,7 +117,7 @@ distinct values" (no section for an experiment made before this check existed).
 
 Whoever built the input files chose how to write "not collected": an empty cell, or a code such as `-1`, `-9`,
 `9999` or `NR`. The pipeline cannot guess which numbers are codes (`99` can be a real age, `-1` a real
-temperature), so the config lists them, for each column type:
+temperature), so the config lists them, for each column type, and for single columns:
 
 ```yaml
 input:
@@ -126,6 +126,9 @@ input:
     ord: [-1, -9]        # several codes (e.g. "not collected" and "refused")
     continue: []         # none: only empty cells are missing
     heure: []
+    columns:             # codes of single columns, added to the codes of their type ({} = none)
+      <column a>: 9999
+      <column b>: [0, 9]
 ```
 
 - **Always missing**, whatever the list: an empty or blank cell and `#NOM?` (an Excel error). pandas already reads
@@ -133,6 +136,13 @@ input:
 - **Numbers are compared as numbers:** the code `-1` matches the cells `-1`, `-1.0` and ` -1 `. A text code matches
   that exact text, spaces around removed (`NR` matches `NR`, not `nr`).
 - **All four types must be written**; `[]` means no code. An unknown type, `true`/`false` or an empty code is refused.
+- **Codes of single columns** (`columns`). A code can mean "not collected" in one column and be a real answer in
+  another column of the same type: `0` can be "not assessed" in one item and the lowest level of another, `9999`
+  "does not know" in one measurement. List such a code under the column only. A column's codes are those of its
+  type **plus** its own. The names are written in lower case, as the input names are read; a name that is not a
+  typed column of the input stops the run (a column dropped by `max_missing` counts: it exists). `columns: {}` gives
+  the same dataset, byte for byte, as before the setting existed. `columns` must be written, like every key: a config
+  written before it existed stops with a message that gives the line to add, `columns: {}`.
 - **A code not listed is a value.** With `continue: []`, a `-1` in a continuous column is the measurement -1: it is
   clipped, turned into a normal score and generated like any other value. If it means "not collected" in your
   files, list it, or the model learns it as a real measurement.
@@ -143,7 +153,9 @@ input:
 
 `infer_data_types` runs before the types are known: give it the codes with `--missing-code` (repeatable,
 e.g. `--missing-code -1 --missing-code -9`), and they are not counted as values while guessing. Without the option
-only empty cells are missing, so a `-1` in a 0/1 column makes it a 3-level column.
+only empty cells are missing, so a `-1` in a 0/1 column makes it a 3-level column. A code of one column only goes
+in `--column-missing-code COLUMN=CODE` (repeatable, e.g. `--column-missing-code my_column=9999`): it is missing in
+that column only. A column found in no file read stops the tool before the types file is written.
 
 With `cat: -1, ord: -1, continue: [], heure: []` the processed dataset is the same, byte for byte, as before this
 setting existed, except for three corrections: a cell written `-1.0` or ` -1 ` in a cat/ord column is now missing (before,

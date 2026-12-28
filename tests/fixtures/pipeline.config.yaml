@@ -29,6 +29,7 @@ input:
     ord: -1
     continue: []
     heure: []
+    columns: {}               # codes of single columns, added to the codes of their type ({} = none)
   csv: data/fake/merged.csv   # [single] path of the merged CSV (one row per patient)
   dir: data/fake/tables   # [tables] folder with the per-table CSVs
   visit:                      # [tables] keep one visit per patient (replace this section by

@@ -21,3 +21,14 @@ SCORE_KEYS = (
     "dead_dim_threshold",           # a latent number with KL below this carries nothing
     "elbo_beta",                    # beta of the ELBO used in val_loss
 )
+
+# Settings only the continuous VAE score has (vae.continuous_score)
+CONTINUOUS_SCORE_KEYS = (
+    "decoded_values",               # values compared with the real ones: the mixture mean or one draw from it
+    "tail_weight",                  # weight of the tail mass error (deepsynth/evaluation/tails.py); 0 = off
+    "tail_levels",                  # tail levels of that error
+)
+
+# What the continuous score compares with the real values: "mean" = the mixture mean,
+# "draw" = one value drawn from the mixture, as the final decoding does
+DECODED_VALUES = ("mean", "draw")

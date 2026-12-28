@@ -28,7 +28,7 @@ from types import SimpleNamespace
 import yaml
 
 from deepsynth.utils.search_grid import SEARCH_KEYS
-from deepsynth.utils.score_config import SCORE_KEYS
+from deepsynth.utils.score_config import DECODED_VALUES, SCORE_KEYS
 from deepsynth.utils.training_config import BETA_ERROR_SIGNS, TRAINING_KEYS
 
 # preprocessing.normal_score: how continuous columns are mapped to N(0, 1) (deepsynth/preprocessing/normal_score.py)
@@ -472,6 +472,20 @@ def _validate_missing_values(v: _Validator) -> None:
             v.problems.append(f"{key}: expected a number or a text, or a list of them ([] for none), got {codes!r}")
 
 
+def _check_continuous_tail_score(v: _Validator) -> None:
+    """The settings only the continuous VAE score has: decoded_values, tail_weight and tail_levels.
+
+    Args:
+        v (_Validator): The validator holding the raw config; it collects the problems.
+    """
+    path = "vae.continuous_score"
+    v.choice(f"{path}.decoded_values", DECODED_VALUES)
+    v.number(f"{path}.tail_weight", minimum=0)
+    levels = v.numbers(f"{path}.tail_levels", minimum=0, min_open=True)
+    if levels is not None and (not levels or any(level >= 0.5 for level in levels)):
+        v.problems.append(f"{path}.tail_levels: expected a non-empty list of numbers > 0 and < 0.5, got {levels!r}")
+
+
 def _validate(v: _Validator) -> None:
     """Check every key of the config, section by section (problems are recorded in v).
 
@@ -567,6 +581,8 @@ def _validate(v: _Validator) -> None:
         for key in SCORE_KEYS:
             minimum, min_open = SCORE_SETTINGS[key]
             v.number(f"vae.{kind}_score.{key}", minimum, min_open=min_open)
+        if kind == "continuous":
+            _check_continuous_tail_score(v)
 
     # ---- fusion
     hidden_dim = v.integer("fusion.hidden_dim", minimum=1)

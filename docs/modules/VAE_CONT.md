@@ -158,9 +158,24 @@ score = marginal_distance_weight   * mean Wasserstein-1 distance between the rea
       + dead_dims_weight           * share of latent dimensions whose KL is below dead_dim_threshold
       + latent_variance_weight     * (1 - v / (v + 1)),   v = mean variance of mu per dimension
       + latent_independence_weight * (1 - independence),  independence = 1 - mean |Spearman| between dimensions
+      + tail_weight                * tail mass error of the reconstructed variables   (only when tail_weight > 0)
 ```
 
-Outputs: `vae_continue/phased_search_results.csv` (every candidate and its metrics),
+**What "reconstructed" means** (`vae.continuous_score.decoded_values`):
+- `mean`: the mixture mean of the decoder. It is pulled toward the middle by construction (an average of the
+  components), and the pipeline never outputs it: the final decoding draws from the mixture.
+- `draw`: one value drawn from the mixture, with the rule of the final decoding (a component from softmax(pi), then
+  a value from its Gaussian). The draws use their own generator seeded with the run's seed, so they are reproducible
+  and change no other random number. Use it when the score must see the tails, e.g. with the quantile loss.
+
+**The tail term** (`tail_weight`, `tail_levels`): the tail mass error of `deepsynth/evaluation/tails.py` (the one of
+the tail report and of the diffusion search) between the real and the reconstructed validation values, at the levels
+`tail_levels`, over the columns with an observed value. With about 20 % of the patients scored, keep the levels at
+0.05 or above on small data (a 1 % tail of 460 patients is about 5 values). With `tail_weight: 0` the term is not
+computed and the score is exactly the one above it.
+
+Outputs: `vae_continue/phased_search_results.csv` (every candidate and its metrics; `tail_mass_error_mean` and
+`_cv` when `tail_weight > 0`),
 `vae_continue/best_vae_config.json` (the best settings).
 
 ## The final training (`train.py`, step `train_continuous_vae`)

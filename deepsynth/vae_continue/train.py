@@ -218,6 +218,7 @@ def train_continuous_vae(cfg: Config, experiment: Experiment) -> None:
             device="cuda" if torch.cuda.is_available() else "cpu",
             training=training,
             score=score,
+            draw_seed=seed,
         )
 
         # ------------------------------------------------------------------

@@ -172,6 +172,9 @@ vae:
     latent_independence_weight: 0.15
     dead_dim_threshold: 0.05
     elbo_beta: 1.0
+    decoded_values: mean          # mean = mixture mean (as before); draw = one draw, as the final decoding does
+    tail_weight: 0.0              # weight of the tail mass error in the score (0 = off)
+    tail_levels: [0.05]           # tail levels of that error (each > 0 and < 0.5)
 
 fusion:                       # cross-attention that enriches each VAE's latents with the other's
   hidden_dim: 128             # width of the feed-forward layers

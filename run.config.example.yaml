@@ -21,13 +21,6 @@ input:
                               #   column may have it. The id must have NO type in the type row (it is not a variable)
   types_file:                 # types file written by deepsynth.preprocessing.infer_data_types and checked by you
                               #   (see START_HERE.md, Input data), or null: the types are row 2 of each CSV
-  missing_values:             # codes that mean "not collected" in YOUR input files, per column type: one code
-                              #   (e.g. -1), a list of codes (e.g. [-1, -9]), or [] if missing cells are just empty.
-                              #   Empty cells and #NOM? are always missing (docs/modules/PREPROCESSING.md, Missing values)
-    cat:
-    ord:
-    continue:
-    heure:
   csv:                        # [single] path of the merged CSV (one row per patient)
   dir:                        # [tables] folder with the per-table CSVs
   visit:                      # [tables] keep one visit per patient (replace this section by
@@ -43,17 +36,7 @@ preprocessing:
   max_missing: 0.95           # drop columns with more than this share of missing values
   max_dominance: 0.98         # drop cat/ord columns where one value exceeds this share
   clip_percentiles: [2, 98]   # continuous columns are clipped to these percentiles
-  normal_score: auto               # how continuous columns become bell-curve scores (docs/modules/PREPROCESSING.md):
-  continuous_dominance: keep   # continuous column where one value is more than max_dominance of the patients: keep (as before) or drop
-                                   #   sklearn_quantile  scikit-learn for every column (before this setting existed);
-                                   #                     can put patients on an isolated -5.2/+5.2 (e.g. a floor at 0)
-                                   #   mid_rank          middle-rank scores for every column (no isolated point)
-                                   #   auto              per column: sklearn_quantile, switched to mid_rank only for the
-                                   #                     columns where it puts patients on +-5.2 (listed in the report)
-  column_rules: drop_dominant   # which columns are trained: drop_dominant (the rules before this setting) |
-                                #   keep_dominant (constant columns written back, dominated ones kept; docs/modules/PREPROCESSING.md)
-  min_observed: null            # keep_dominant: a column with fewer observed patients is left out (null: no minimum)
-  quantile_transformer:       # scikit-learn's settings (sklearn_quantile, and the auto check)
+  quantile_transformer:
     n_quantiles: 1000
     seed: 42
 
@@ -105,7 +88,6 @@ vae:
     beta_init: 0.1              # KL weight at the start, adjusted each epoch toward target_kld
     beta_min: 0.01              # lowest KL weight
     beta_valid_min: 0.001       # a run counts as converged if its final beta is above this and below beta_max
-    beta_error_sign: target_minus_kld   # KL above target_kld lowers β: the behaviour before this setting (kld_minus_target: raises it)
     mask_weight: 0.5            # weight of the "is this value present" prediction in the loss
     ssim_mask_threshold: 0.3    # correlations weaker than this are ignored by the correlation loss
     ssim_alpha: 0.5             # correlation loss = alpha x (absolute difference) + (1 - alpha) x (structural difference)
@@ -204,15 +186,14 @@ diffusion:
     num_timesteps: [3000]       # phase 1
     lr: [5e-5, 1e-4]            # phase 3
     scheduler: [linear, cosine] # phase 3 (noise schedule)
-    hidden_layers: [[256, 256]]   # phase 1: candidate denoisers, each a list of layer widths
   fallback:
     steps: 5000
     num_timesteps: 1000
     lr: 2e-5
     scheduler: linear
-    hidden_layers: [256, 256]   # the denoiser's layer widths when phase 1 is skipped
   # Training and sampling of the diffusion model. The SAME values are used by the search and by the final run.
   num_samples: 1000           # synthetic patients to generate: a number, or "real" = as many as real patients
+  hidden_layers: [256, 256]   # widths of the hidden layers of the denoising network
   dropout: 0.0
   batch_size: 256             # latent vectors per training step
   weight_decay: 1e-4
@@ -230,13 +211,6 @@ diffusion:
   clip_low: -4.0              # generated latent values are cut to [clip_low, clip_high]
   clip_high: 4.0
   score_latent_weight: 0.2    # search score = fidelity of the decoded data + this x the latent statistics
-  score_tail_weight: 0.0      # search score + this x the tail mass error of the decoded data (0 = off)
-  score_tail_levels: [0.05]   # tail levels of that error (top and bottom 5 %)
-  tail_weighting:              # training batches draw extreme patients more often (deepsynth/diffusion/tail_weighting.py)
-    alpha: 0.0                 # weight = 1 + alpha x min(variables the patient is extreme on, cap); 0 = uniform batches
-    cap: 3
-    level: 0.05                # extreme = beyond the real p95 or p5 of a continuous variable
-    include_ordinal: false     # also count ordinal columns at their lowest or highest level
 
 decoding:
   sample_cats: true
@@ -244,10 +218,6 @@ decoding:
   cat_temp: 1.5
   ord_temp: 1.5
   seed: 42                    # random seed of every decoding (VAE checks, reconstructions, diffusion search, final table)
-  cont_std_max: 1.2           # continuous latents: if their global std is above this, all are divided by it
-                              # before decoding. 1.2 has no recorded justification; null = off (new runs)
-  block_std_max_ratio: 1.5    # each denormalised latent block (cat, cont): if its std is above this x its
-                              # training std, it is shrunk back. null = off (see docs/modules/JOINT_PIPELINE.md)
   checks_draw: false          # how the check steps (check_categorical_vae, check_baseline, check_fusion) pick the
                               # categorical and ordinal values. false: the most probable one (the joint checks take the
                               # rounded expected ordinal level); true: drawn like the final table, with the settings
@@ -275,16 +245,3 @@ privacy:                      # privacy of the synthetic data (step evaluate_pri
   k_density: 5                # nearest synthetic records used for the attacker's local-density feature
   decimals: 3                 # continuous values are rounded to this many decimals before looking for exact matches
   seed: 0                     # random seed of the held-out split and of the attack
-
-tails:                        # extreme values of the continuous variables (step evaluate_tails; see docs/TAIL_METRICS.html)
-  levels: [0.01, 0.05]        # tail mass ratios: share beyond the real p99 / p1 (0.01) and p95 / p5 (0.05)
-  quantiles: [0.01, 0.025, 0.05, 0.95, 0.975, 0.99]   # quantile errors; 0.01 to 0.99 only (privacy)
-  tail_wasserstein_cut: 0.05  # tail Wasserstein over the outer 5 % of each side
-  bootstrap: 200              # bootstrap samples of the real data: the noise floor of the ratios
-  worst_n: 15                 # worst variables shown in the tables and the QQ plots
-  seed: 0                     # random seed of the bootstrap
-  # thresholds of the sentences written above the tables (they change no score)
-  lost_ratio: 0.5             # smallest-level ratio below this at the first stage: "already lost at preprocessing"
-  stage_drop: 0.1             # largest-level ratio falling by at least this between two stages: "lost mostly at stage X"
-  heavy_ratio: 1.2            # largest-level ratio above this in the final data: "too many extreme patients"
-  large_shift: 5.0            # quantile shift above this many real middle-50% ranges: the variable is named

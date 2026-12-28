@@ -29,16 +29,7 @@ import yaml
 
 from deepsynth.utils.search_grid import SEARCH_KEYS
 from deepsynth.utils.score_config import SCORE_KEYS
-from deepsynth.utils.training_config import BETA_ERROR_SIGNS, TRAINING_KEYS
-
-# preprocessing.normal_score: how continuous columns are mapped to N(0, 1) (deepsynth/preprocessing/normal_score.py)
-NORMAL_SCORES = ("sklearn_quantile", "mid_rank", "auto")
-# preprocessing.continuous_dominance: what to do with a continuous column where one value dominates
-CONTINUOUS_DOMINANCE = ("keep", "drop")
-# preprocessing.column_rules: which columns are trained and what the output contains (preprocessing/column_rules.py)
-COLUMN_RULES = ("drop_dominant", "keep_dominant")
-# input.missing_values: the column types that get missing codes (deepsynth/preprocessing/missing_values.py)
-MISSING_VALUE_TYPES = ("cat", "ord", "continue", "heure")
+from deepsynth.utils.training_config import TRAINING_KEYS
 
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")    # run name (used in a folder name)
 IDENT_RE = re.compile(r"^[A-Za-z0-9_]+$")    # column-name prefixes, column names, phase names
@@ -107,19 +98,6 @@ Config = SimpleNamespace
 DIFFUSION_SCHEDULERS = ("linear", "cosine")
 
 _MISSING = object()   # marks a required value that is absent (None can be a legal value)
-
-
-def _is_layer_list(value: object) -> bool:
-    """Whether a value is the layer widths of one denoiser: a non-empty list of integers >= 1 (not booleans).
-
-    Args:
-        value (object): The value read from the config.
-
-    Returns:
-        bool: True for e.g. [1024, 1024, 1024].
-    """
-    return (isinstance(value, list) and len(value) > 0
-            and all(isinstance(w, int) and not isinstance(w, bool) and w >= 1 for w in value))
 
 
 class ConfigError(Exception):
@@ -287,27 +265,6 @@ class _Validator:
             return None
         return val
 
-    def number_or_null(self, path: str, minimum: float | None = None, min_open: bool = False) -> float | str | None:
-        """A number, or null (written out: the key must be present).
-
-        null stays None for the steps (it is not recorded in self.floats); a number is checked by number().
-
-        Args:
-            path (str): Dotted path of the key, e.g. "decoding.cont_std_max".
-            minimum (float | None): Lower bound of the number (None: none).
-            min_open (bool): Whether the lower bound itself is excluded.
-
-        Returns:
-            float | str | None: The raw value, or None (null, or after recording a problem).
-        """
-        val, found = self.peek(path)
-        if found and val is None:
-            return None
-        if not found:
-            self.problems.append(f"{path}: required (a number, or null)")
-            return None
-        return self.number(path, minimum=minimum, min_open=min_open)
-
     def boolean(self, path: str) -> bool | None:
         """true or false.
 
@@ -426,49 +383,6 @@ class _Validator:
         return val
 
 
-def _is_missing_code(code: object) -> bool:
-    """Whether a value can be a missing code: a number, or non-empty text (not true/false, not a list).
-
-    Args:
-        code (object): One value of input.missing_values.
-
-    Returns:
-        bool: True if it is a valid code.
-    """
-    if isinstance(code, bool):
-        return False
-    return isinstance(code, (int, float)) or (isinstance(code, str) and bool(code.strip()))
-
-
-def _validate_missing_values(v: _Validator) -> None:
-    """input.missing_values: for each column type, one code or a list of codes ([]: none).
-
-    Every type must be written out (a config is a complete record of a run); an unknown type is refused.
-
-    Args:
-        v (_Validator): The validator holding the raw config; it collects the problems.
-    """
-    path = "input.missing_values"
-    example = "e.g. {cat: -1, ord: -1, continue: [], heure: []}"
-    section, found = v.peek(path)
-    if not isinstance(section, dict):
-        v.problems.append(f"{path}: required: the codes that mean 'not collected' in the input files, for each "
-                          f"column type ({example}; [] = only empty cells are missing), got {section!r}")
-        return
-    for column_type in section:
-        if column_type not in MISSING_VALUE_TYPES:
-            v.used.add(f"{path}.{column_type}")
-            v.problems.append(f"{path}.{column_type}: unknown column type: expected one of "
-                              f"{list(MISSING_VALUE_TYPES)}")
-    for column_type in MISSING_VALUE_TYPES:
-        key = f"{path}.{column_type}"
-        codes, found = v.peek(key)
-        if not found:
-            v.problems.append(f"{key}: required: one code, a list of codes, or [] for none")
-        elif not all(_is_missing_code(c) for c in (codes if isinstance(codes, list) else [codes])):
-            v.problems.append(f"{key}: expected a number or a text, or a list of them ([] for none), got {codes!r}")
-
-
 def _validate(v: _Validator) -> None:
     """Check every key of the config, section by section (problems are recorded in v).
 
@@ -488,7 +402,6 @@ def _validate(v: _Validator) -> None:
                           "from row 2 of each CSV)")
     elif types_file is not None and (not isinstance(types_file, str) or not types_file.strip()):
         v.problems.append(f"input.types_file: expected the path of a types file, or null, got {types_file!r}")
-    _validate_missing_values(v)
     if mode == "single":
         v.text("input.csv")
         v.ignore("input.dir")
@@ -526,15 +439,6 @@ def _validate(v: _Validator) -> None:
     if not ok:
         v.problems.append("preprocessing.clip_percentiles: expected [lower, upper] "
                           f"with 0 <= lower < upper <= 100, got {clip!r}")
-    v.choice("preprocessing.normal_score", NORMAL_SCORES)
-    v.choice("preprocessing.continuous_dominance", CONTINUOUS_DOMINANCE)
-    v.choice("preprocessing.column_rules", COLUMN_RULES)
-    min_observed, found = v.peek("preprocessing.min_observed")
-    if not found:
-        v.problems.append("preprocessing.min_observed: required (a number of patients, or null for no minimum)")
-    elif min_observed is not None and (isinstance(min_observed, bool) or not isinstance(min_observed, int)
-                                       or min_observed < 1):
-        v.problems.append(f"preprocessing.min_observed: expected an integer >= 1, or null, got {min_observed!r}")
     v.integer("preprocessing.quantile_transformer.n_quantiles", minimum=2)
     v.integer("preprocessing.quantile_transformer.seed")
 
@@ -559,8 +463,6 @@ def _validate(v: _Validator) -> None:
                 v.integer(f"vae.{kind}_training.{key}", minimum)
             else:
                 v.number(f"vae.{kind}_training.{key}", minimum, maximum, min_open)
-        if kind == "categorical":
-            v.choice("vae.categorical_training.beta_error_sign", BETA_ERROR_SIGNS)
         for key in SCORE_KEYS:
             minimum, min_open = SCORE_SETTINGS[key]
             v.number(f"vae.{kind}_score.{key}", minimum, min_open=min_open)
@@ -591,19 +493,11 @@ def _validate(v: _Validator) -> None:
     v.numbers("diffusion.search.num_timesteps", integer=True, minimum=1)
     v.numbers("diffusion.search.lr", minimum=0, min_open=True)
     v.choices("diffusion.search.scheduler", DIFFUSION_SCHEDULERS)
-    hidden_layers, _ = v.peek("diffusion.search.hidden_layers")
-    if not (isinstance(hidden_layers, list) and hidden_layers and all(_is_layer_list(h) for h in hidden_layers)):
-        v.problems.append("diffusion.search.hidden_layers: expected a list of candidate denoisers, each a list of "
-                          f"layer widths (integers >= 1), e.g. [[512, 512], [1024, 1024, 1024]], got {hidden_layers!r}")
     # values used when a phase is skipped, and in phase 1 for the settings not searched yet
     v.integer("diffusion.fallback.steps", minimum=1)
     v.integer("diffusion.fallback.num_timesteps", minimum=1)
     v.number("diffusion.fallback.lr", minimum=0, min_open=True)
     v.choice("diffusion.fallback.scheduler", DIFFUSION_SCHEDULERS)
-    hidden_layers, _ = v.peek("diffusion.fallback.hidden_layers")
-    if not _is_layer_list(hidden_layers):
-        v.problems.append("diffusion.fallback.hidden_layers: expected a list of layer widths (integers >= 1), "
-                          f"e.g. [1024, 1024, 1024], got {hidden_layers!r}")
     # number of synthetic patients: a number, or "real" = as many as real patients
     num_samples, _ = v.peek("diffusion.num_samples")
     if not (num_samples == "real" or (isinstance(num_samples, int) and not isinstance(num_samples, bool) and num_samples >= 1)):
@@ -614,6 +508,7 @@ def _validate(v: _Validator) -> None:
     v.number("diffusion.cfg_scale", minimum=1)
     v.choice("diffusion.gaussian_parametrization", ("x0", "eps"))
     v.choice("diffusion.gaussian_loss_type", ("mse", "kl"))
+    v.numbers("diffusion.hidden_layers", integer=True, minimum=1)
     v.number("diffusion.dropout", minimum=0, maximum=0.999)
     v.integer("diffusion.batch_size", minimum=1)
     v.number("diffusion.weight_decay", minimum=0)
@@ -629,14 +524,6 @@ def _validate(v: _Validator) -> None:
     if val_fraction is not None and test_fraction is not None and float(val_fraction) + float(test_fraction) >= 1:
         v.problems.append("diffusion.val_fraction + diffusion.test_fraction must be below 1 (the rest trains the model)")
     v.number("diffusion.score_latent_weight", minimum=0)
-    v.number("diffusion.score_tail_weight", minimum=0)
-    v.number("diffusion.tail_weighting.alpha", minimum=0)
-    v.integer("diffusion.tail_weighting.cap", minimum=1)
-    v.number("diffusion.tail_weighting.level", minimum=0, maximum=0.499, min_open=True)
-    v.boolean("diffusion.tail_weighting.include_ordinal")
-    tail_levels = v.numbers("diffusion.score_tail_levels", minimum=0, min_open=True)
-    if tail_levels is not None and any(level >= 0.5 for level in tail_levels):
-        v.problems.append(f"diffusion.score_tail_levels: expected numbers > 0 and < 0.5, got {tail_levels!r}")
 
     # ---- decoding
     v.boolean("decoding.sample_cats")
@@ -645,8 +532,6 @@ def _validate(v: _Validator) -> None:
     v.number("decoding.ord_temp", minimum=0, min_open=True)
     v.integer("decoding.seed", minimum=0)
     v.boolean("decoding.checks_draw")
-    v.number_or_null("decoding.cont_std_max", minimum=0, min_open=True)
-    v.number_or_null("decoding.block_std_max_ratio", minimum=0, min_open=True)
 
     # ---- report (HTML report of the synthetic data, last stage)
     v.number("report.corr_threshold", minimum=0, maximum=2)
@@ -667,24 +552,6 @@ def _validate(v: _Validator) -> None:
     v.integer("privacy.k_density", minimum=2)
     v.integer("privacy.decimals", minimum=0)
     v.integer("privacy.seed", minimum=0)
-
-    # ---- tails (extreme values of the continuous variables, step evaluate_tails)
-    levels = v.numbers("tails.levels", minimum=0, min_open=True)
-    if levels is not None and not (levels and all(x < 0.5 for x in levels)):
-        v.problems.append(f"tails.levels: expected a non-empty list of numbers > 0 and < 0.5, got {levels!r}")
-    # real quantiles further out than p1 / p99 are close to single patients' values: not stored
-    quantiles = v.numbers("tails.quantiles", minimum=0.01)
-    if quantiles is not None and not (quantiles and all(x <= 0.99 for x in quantiles)):
-        v.problems.append(f"tails.quantiles: expected a non-empty list of numbers between 0.01 and 0.99, got {quantiles!r}")
-    v.number("tails.tail_wasserstein_cut", minimum=0, maximum=0.5, min_open=True)
-    v.integer("tails.bootstrap", minimum=1)
-    v.integer("tails.worst_n", minimum=1)
-    v.integer("tails.seed", minimum=0)
-    # thresholds of the sentences written above the tables
-    v.number("tails.lost_ratio", minimum=0, maximum=1, min_open=True)
-    v.number("tails.stage_drop", minimum=0, maximum=1, min_open=True)
-    v.number("tails.heavy_ratio", minimum=1, min_open=True)
-    v.number("tails.large_shift", minimum=0, min_open=True)
 
 
 def _leaves(node: dict, prefix: str = "") -> set[str]:
@@ -713,7 +580,6 @@ def _typed(raw: dict, floats: set[str]) -> dict:
     - A number() value is a float: YAML reads 3e-4 as the text "3e-4" and 2 as the int 2;
       the steps get 0.0003 and 2.0 (exactly what argparse type=float gave the original scripts).
     - clip_percentiles are floats, for the same reason.
-    - input.missing_values: each type gets a list of codes (one code written alone becomes a list of one).
     - The VAE blocks (vae.*_training, *_score, *_fallback) keep int vs float as written,
       only numeric text becomes a float: that is what the original pipeline sent them.
     The raw dict is not changed: it is what gets saved next to the results.
@@ -738,9 +604,6 @@ def _typed(raw: dict, floats: set[str]) -> dict:
             node[last] = float(value)
     pre = typed["preprocessing"]
     pre["clip_percentiles"] = [float(x) for x in pre["clip_percentiles"]]
-    missing = typed["input"]["missing_values"]
-    for column_type, codes in missing.items():     # one code is a list of one
-        missing[column_type] = list(codes) if isinstance(codes, list) else [codes]
     return typed
 
 
@@ -855,11 +718,7 @@ def load_config(path: str, overrides: tuple[str, ...] | list[str] = ()) -> Confi
     try:
         return _read_config(path, overrides)
     except ConfigError as error:
-        message = f"ERROR: invalid config ({len(error.problems)} problem(s)):\n  - " + "\n  - ".join(error.problems)
-        if any("required (missing or empty)" in p for p in error.problems):
-            message += ("\n\nPlease update your config: add the missing keys, with the values of "
-                        "run.config.example.yaml (they keep the behaviour of runs made before the key existed).")
-        sys.exit(message)
+        sys.exit(f"ERROR: invalid config ({len(error.problems)} problem(s)):\n  - " + "\n  - ".join(error.problems))
 
 
 def _git_commit(root: Path = Path(".")) -> str | None:

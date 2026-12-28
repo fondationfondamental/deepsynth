@@ -21,8 +21,6 @@ ROOT = Path(__file__).parent.parent
 SOURCES = sorted((ROOT / "deepsynth").rglob("*.py"))
 STEPS = {   # step module -> its step functions
     "deepsynth.preprocessing.build_dataset": ["build_dataset"],
-    "deepsynth.analysis.bound_counts": ["bound_counts"],
-    "deepsynth.analysis.latent_pca": ["latent_pca"],
     "deepsynth.vae_cat.search": ["search_categorical_vae"],
     "deepsynth.vae_cat.train": ["train_categorical_vae"],
     "deepsynth.vae_cat.reconstruct": ["check_categorical_vae"],
@@ -37,7 +35,6 @@ STEPS = {   # step module -> its step functions
     "deepsynth.diffusion.run": ["run_diffusion"],
     "deepsynth.evaluation.fidelity": ["evaluate_fidelity"],
     "deepsynth.evaluation.stages": ["evaluate_stages"],
-    "deepsynth.evaluation.tails": ["evaluate_tails"],
     "deepsynth.evaluation.latents": ["evaluate_latents"],
     "deepsynth.evaluation.privacy": ["evaluate_privacy"],
     "deepsynth.report.generate": ["write_report"],

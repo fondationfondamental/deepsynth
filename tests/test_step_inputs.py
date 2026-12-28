@@ -100,16 +100,6 @@ RENAMED = {   # original option name -> the name it has now
     "decode_joint_latents": {"cat_model_dir": "vae_cat_model_dir", "cont_model_dir": "vae_cont_model_dir"},
 }
 JSON_OPTIONS = ("search_grid", "search_fallback", "training", "score")
-# Settings added after the recording, with the value that gives the original behaviour: the step must receive
-# exactly that value (step -> option -> setting -> value).
-ADDED = {
-    "vae_cat_search": {"training": {"beta_error_sign": "target_minus_kld"}},
-    "vae_cat_train": {"training": {"beta_error_sign": "target_minus_kld"}},
-}
-# The denoiser width: a fixed option of the original search and run, now a search setting (diffusion.search and
-# diffusion.fallback). The search must get the original width as its only candidate and as its fallback; the run
-# reads the searched width from best_phase.json, so the config must give it there and only there.
-WIDTH_SEARCHED = ("diffusion_search", "diffusion_run")
 
 
 def typed(value: object) -> object:
@@ -215,17 +205,8 @@ def expected(name: str, parsed: dict, new: dict) -> dict:
     for option in JSON_OPTIONS:
         if option in old:
             old[option] = json.loads(old[option])                  # JSON text -> dict
-    for option, settings in ADDED.get(name, {}).items():
-        old[option] = {**old[option], **settings}
     for option, new_name in RENAMED.get(name, {}).items():
         old[new_name] = old.pop(option)
-    if name in WIDTH_SEARCHED:
-        width = old.pop("hidden_layers")
-        diffusion = new["cfg"].diffusion
-        assert list(diffusion.search.hidden_layers) == [width] and list(diffusion.fallback.hidden_layers) == width
-        if name == "diffusion_search":
-            old["grid"] = {**old["grid"], "hidden_layers": [width]}
-            old["fallback"] = {**old["fallback"], "hidden_layers": width}
     if isinstance(old.get("phases"), str):
         old["phases"] = old["phases"].split(",")                   # "phase1,phase3" -> ["phase1", "phase3"]
     if name in ("copy_latents", "encode_nocross", "encode_joint_latents"):
@@ -265,22 +246,6 @@ def test_step_reads_what_the_original_received(variant: str, name: str, monkeypa
     missing = sorted(set(want) - set(new))
     assert not missing, f"{fn.__name__} does not read {missing}"
     assert typed({k: new[k] for k in want}) == typed(want)
-
-
-@pytest.mark.parametrize("variant", list(GOLDEN))
-def test_input_settings_match_build_dataset(variant: str) -> None:
-    """input_settings (used by evaluate_tails) reads the input exactly as build_dataset does.
-
-    Args:
-        variant (str): Config variant (tables_visit, tables_no_visit, single_csv, num_samples_real).
-    """
-    from deepsynth.preprocessing.build_dataset import input_settings, read_input
-
-    cfg = load_config(str(FIXTURE), GOLDEN[variant]["overrides"])
-    new = read_inputs(build_dataset, cfg, Experiment(EXPERIMENT_DIR))
-    settings = input_settings(cfg)
-    assert set(settings) == set(inspect.signature(read_input).parameters)
-    assert typed(settings) == typed({k: new[k] for k in settings})
 
 
 def test_the_steps_follow_the_pipeline_order() -> None:

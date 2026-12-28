@@ -269,7 +269,7 @@ experiments/<date>_<run-name>/
 ├── config.yaml                  the settings used (after --set), with date, command, git commit
 ├── types.yaml                   a copy of the types file of the input (only if input.types_file is set)
 ├── logs/<step>.log              the full output of each step
-├── processed/                   dataset.csv, metadata.json, quantile_transformers.pkl, normal_scores.json
+├── processed/                   dataset.csv, metadata.json, quantile_transformers.pkl
 ├── vae_cat/                     phased_search_results.csv, best_vae_config.json, run_metrics.csv,
 │                                trained_model/, reconstructed_cat.csv
 ├── vae_continue/                same files for the continuous VAE (reconstructed_cont.csv)
@@ -278,8 +278,7 @@ experiments/<date>_<run-name>/
 ├── joint_latents_nocross/       the no-fusion baseline: latents_joint.npy, reconstructed_nocross.csv
 └── diffusion/                   cond.npy, cond_cardinalities.json, search/, run/,
                                  synthetic_data_full.csv, synthetic_data_decoded.csv, fidelity_scores.json,
-                                 stage_scores.json, tail_scores.json, tail_report.html, latent_scores.json,
-                                 privacy_scores.json, the correlation matrices, report.html
+                                 stage_scores.json, latent_scores.json, privacy_scores.json, the correlation matrices, report.html
 ```
 
 **Which VAE run is used.** Each VAE is trained several times with different seeds. Every later step
@@ -302,7 +301,7 @@ picks the same run itself, from the metrics file: the lowest score among the run
 
 | Step | Seeding |
 |---|---|
-| preprocessing | `QuantileTransformer(random_state=preprocessing.quantile_transformer.seed)` for the columns that use sklearn_quantile (`normal_score`: `sklearn_quantile`, or `auto`); mid-rank has no randomness |
+| preprocessing | `QuantileTransformer(random_state=preprocessing.quantile_transformer.seed)` |
 | VAE search | before every candidate run: Python `random`, NumPy, torch, CUDA ← `first_seed + run` |
 | VAE training | before every run: NumPy, torch, CUDA ← `first_seed + run` (not Python `random`) |
 | VAE checks, decoders | NumPy, torch ← `decoding.seed` |

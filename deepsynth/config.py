@@ -30,7 +30,7 @@ import yaml
 
 from deepsynth.utils.search_grid import SEARCH_KEYS
 from deepsynth.utils.score_config import DECODED_VALUES, SCORE_KEYS
-from deepsynth.utils.training_config import BETA_ERROR_SIGNS, TRAINING_KEYS
+from deepsynth.utils.training_config import BETA_ERROR_SIGNS, MISSING_HEAD_INPUTS, TRAINING_KEYS
 
 # preprocessing.normal_score: how continuous columns are mapped to N(0, 1) (deepsynth/preprocessing/normal_score.py)
 NORMAL_SCORES = ("sklearn_quantile", "mid_rank", "auto")
@@ -91,6 +91,15 @@ DERIVED_COLUMNS_ABSENT = (
     "      To compute a total:\n"
     "          derived_columns: {<total>: {constant: 0, items: {<item 1>: 1, <item 2>: {weight: 1, values: "
     "{\"yes\": 1, \"no\": 0}}}}}")
+
+# Shown when a config written before vae.continuous_training.missing_head_input existed is loaded
+MISSING_HEAD_INPUT_ABSENT = (
+    "vae.continuous_training.missing_head_input: missing.\n"
+    "      What the part of the continuous VAE that predicts the missing cells reads: latent_and_pattern (the\n"
+    "      latent and the real pattern of missing cells, as before) or latent (the latent only; the missing cells are\n"
+    "      then drawn first, and the values decoded with them).\n"
+    "      To keep this config working exactly as before, add this line under vae.continuous_training:\n"
+    "          missing_head_input: latent_and_pattern")
 
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")    # run name (used in a folder name)
 IDENT_RE = re.compile(r"^[A-Za-z0-9_]+$")    # column-name prefixes, column names, phase names
@@ -929,6 +938,10 @@ def _validate(v: _Validator) -> None:
                 v.number(f"vae.{kind}_training.{key}", minimum, maximum, min_open)
         if kind == "categorical":
             v.choice("vae.categorical_training.beta_error_sign", BETA_ERROR_SIGNS)
+        elif v.peek("vae.continuous_training.missing_head_input")[1]:
+            v.choice("vae.continuous_training.missing_head_input", MISSING_HEAD_INPUTS)
+        else:
+            v.problems.append(MISSING_HEAD_INPUT_ABSENT)
         for key in SCORE_KEYS:
             minimum, min_open = SCORE_SETTINGS[key]
             v.number(f"vae.{kind}_score.{key}", minimum, min_open=min_open)

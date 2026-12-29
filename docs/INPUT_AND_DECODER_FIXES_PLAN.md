@@ -257,7 +257,9 @@ A second problem: the part that predicts the missing cells also receives the pat
 
 With `latent`, one shared function decodes in this order, and `decode.py` and `reconstruct.py` both call it:
 1. predict the probability of each cell being observed, from the latent;
-2. choose the observed cells, with the calibration used today;
+2. choose the observed cells: in each column, the round(real share x patients) most probable ones. Today's
+   calibration (a quantile threshold with ">") leaves one cell missing in a column that has none in the real data;
+   this choice does not. The old path is not changed, so `latent_and_pattern` stays byte for byte as before;
 3. run the decoder with the latent and **this** pattern;
 4. draw the values; the cells not chosen are missing.
 

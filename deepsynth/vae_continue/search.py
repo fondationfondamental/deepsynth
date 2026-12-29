@@ -506,6 +506,7 @@ def train_and_eval(
         quantile_loss_weight=training["quantile_loss_weight"],
         quantile_tail_share=training["quantile_tail_share"],
         quantile_tail_boost=training["quantile_tail_boost"],
+        missing_head_input=training["missing_head_input"],
     )
     beta_final = recorded_beta(beta)
 

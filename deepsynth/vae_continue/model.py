@@ -32,6 +32,7 @@ from torch.utils.data import Dataset, DataLoader, random_split
 from torch.distributions import Normal, MultivariateNormal
 
 from deepsynth.utils import output
+from deepsynth.utils.training_config import MISSING_HEAD_INPUTS
 
 # ---------------------------------------------------------------------------
 # 1. Transformer encoder
@@ -181,10 +182,14 @@ class TabVAE(nn.Module):
         hidden_dim,
         z_dim,
         n_gmm_components,
+        missing_head_input="latent_and_pattern",
     ):
         super().__init__()
+        if missing_head_input not in MISSING_HEAD_INPUTS:
+            raise ValueError(f"missing_head_input: expected one of {MISSING_HEAD_INPUTS}, got {missing_head_input!r}")
         self.n_num = n_num
         self.K = n_gmm_components
+        self.missing_head_input = missing_head_input   # vae.continuous_training.missing_head_input
 
         # Per-feature token projections (→ hidden_dim)
         self.num_token = nn.Linear(2, hidden_dim)
@@ -238,8 +243,13 @@ class TabVAE(nn.Module):
         else:
             self.corr_mix = None
 
-        # Missing-value mask prediction heads (one logit per feature)
-        self.dec_mask_num = nn.Sequential(nn.ReLU(), nn.Linear(hidden_dim, n_num))
+        # Missing-value mask prediction heads (one logit per feature). latent_and_pattern: from the decoder state,
+        # which holds the pattern given to the decoder, so the head can copy it. latent: from the latent only.
+        # The layer names differ, so the saved weights tell which one a model has (utils/vae_rebuild.read_sizes).
+        if missing_head_input == "latent":
+            self.dec_mask_latent = nn.Sequential(nn.Linear(z_dim, hidden_dim), nn.ReLU(), nn.Linear(hidden_dim, n_num))
+        else:
+            self.dec_mask_num = nn.Sequential(nn.ReLU(), nn.Linear(hidden_dim, n_num))
 
     # Encoder
     def encode(self, x_num, x_cat=None, x_ord=None, mask_num=None, mask_cat=None, mask_ord=None):
@@ -368,7 +378,7 @@ class TabVAE(nn.Module):
             gmm_log_sigmas = torch.empty(B, 0, self.K, device=h.device)
             num_mu         = torch.empty(B, 0, device=h.device)
 
-        num_mask_logits = self.dec_mask_num(h)
+        num_mask_logits = self.dec_mask_latent(z) if self.missing_head_input == "latent" else self.dec_mask_num(h)
 
         return (
             num_mu,
@@ -425,6 +435,89 @@ class TabVAE(nn.Module):
             mu,
             logvar,
         )
+
+
+# ---------------------------------------------------------------------------
+# 3b. Decoding in the order of training (missing_head_input: latent)
+# ---------------------------------------------------------------------------
+
+
+def real_presence(processed_csv: str, continuous_cols: list[str]) -> np.ndarray:
+    """The real pattern of the continuous columns: 1 where a patient has a value, 0 where it is missing.
+
+    Read as the training reads the processed dataset: row 0 (the types) is skipped, the rows keep their order,
+    so row i is the patient of latent i.
+
+    Args:
+        processed_csv (str): The processed dataset (row 0 = types).
+        continuous_cols (list[str]): The columns of the continuous VAE, in its order.
+
+    Returns:
+        np.ndarray: float32, shape (patients, columns).
+
+    Raises:
+        ValueError: If a column is not in the processed dataset.
+    """
+    data = pd.read_csv(processed_csv, low_memory=False).iloc[1:]
+    absent = [c for c in continuous_cols if c not in data.columns]
+    if absent:
+        raise ValueError(f"{processed_csv}: continuous columns of the VAE not in the dataset: {absent}")
+    values = data[continuous_cols].apply(pd.to_numeric, errors="coerce")
+    return values.notna().to_numpy(dtype=np.float32)
+
+
+def observed_cells(presence_probs: torch.Tensor, presence_rates: np.ndarray) -> torch.Tensor:
+    """Choose the observed cells: in each column, the round(rate x patients) cells with the highest probability.
+
+    Each column gets exactly its real share of observed cells (a column without missing cell gets none missing).
+    Ties keep the row order.
+
+    Args:
+        presence_probs (torch.Tensor): Probability that each cell has a value, shape (patients, columns).
+        presence_rates (np.ndarray): The real share of observed cells of each column, shape (columns,).
+
+    Returns:
+        torch.Tensor: The pattern, 1 = observed, 0 = missing, same shape and device as presence_probs.
+
+    Raises:
+        ValueError: If there is not one rate per column, or a rate is outside [0, 1].
+    """
+    n_rows, n_cols = presence_probs.shape
+    if len(presence_rates) != n_cols:
+        raise ValueError(f"{len(presence_rates)} presence rates for {n_cols} columns")
+    if np.any((presence_rates < 0) | (presence_rates > 1)):
+        raise ValueError("a presence rate is outside [0, 1]")
+    pattern = torch.zeros_like(presence_probs)
+    for j, rate in enumerate(presence_rates):
+        n_observed = int(round(float(rate) * n_rows))
+        order = torch.argsort(presence_probs[:, j], descending=True, stable=True)
+        pattern[order[:n_observed], j] = 1.0
+    return pattern
+
+
+def decode_with_predicted_pattern(model: TabVAE, z: torch.Tensor, presence_rates: np.ndarray) -> tuple[tuple, torch.Tensor]:
+    """Decode in the order of training: the missing cells from the latent first, then the values with that pattern.
+
+    1. the probability that each cell has a value, from the latent only (missing_head_input: latent);
+    2. the observed cells, each column with its real share (observed_cells);
+    3. the decoder with the latent and this pattern, the situation it was trained in.
+    The caller draws the values and leaves the cells of pattern 0 missing.
+
+    Args:
+        model (TabVAE): A continuous VAE with missing_head_input "latent".
+        z (torch.Tensor): Latent vectors, shape (patients, z_dim).
+        presence_rates (np.ndarray): The real share of observed cells of each column (real_presence(...).mean(0)).
+
+    Returns:
+        tuple[tuple, torch.Tensor]: The outputs of decode_from_latent with that pattern, and the pattern.
+
+    Raises:
+        ValueError: If the model predicts the missing cells from the decoder state (latent_and_pattern).
+    """
+    if model.missing_head_input != "latent":
+        raise ValueError("decode_with_predicted_pattern needs a continuous VAE trained with missing_head_input: latent")
+    pattern = observed_cells(torch.sigmoid(model.dec_mask_latent(z)), presence_rates)
+    return model.decode_from_latent(z, pattern), pattern
 
 
 # ---------------------------------------------------------------------------
@@ -872,6 +965,7 @@ def train_vae(
     quantile_loss_weight,
     quantile_tail_share,
     quantile_tail_boost,
+    missing_head_input="latent_and_pattern",
     device="cuda" if torch.cuda.is_available() else "cpu",
     questionnaire_groups=None,
 ):
@@ -911,6 +1005,8 @@ def train_vae(
             this setting); its value per epoch is printed in the log.
         quantile_tail_share (float): Share of the ranks counted as tails by the quantile-matching loss.
         quantile_tail_boost (float): Weight of the tail ranks in the quantile-matching loss.
+        missing_head_input (str): vae.continuous_training.missing_head_input: what the head predicting the missing
+            cells reads, "latent_and_pattern" (as before) or "latent".
         device (str): Torch device string ("cuda" or "cpu").
 
     Returns:
@@ -933,6 +1029,7 @@ def train_vae(
         z_dim=z_dim,
         hidden_dim=hidden_dim,
         n_gmm_components=n_gmm_components,
+        missing_head_input=missing_head_input,
     ).to(device)
 
     opt = torch.optim.Adam(model.parameters(), lr=learning_rate, weight_decay=weight_decay)

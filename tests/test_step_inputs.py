@@ -106,10 +106,10 @@ ADDED = {
     "vae_cat_search": {"training": {"beta_error_sign": "target_minus_kld"}},
     "vae_cat_train": {"training": {"beta_error_sign": "target_minus_kld"}},
     "vae_continue_search": {"training": {"quantile_loss_weight": 0.0, "quantile_tail_share": 0.1,
-                                         "quantile_tail_boost": 3.0},
+                                         "quantile_tail_boost": 3.0, "missing_head_input": "latent_and_pattern"},
                             "score": {"decoded_values": "mean", "tail_weight": 0.0, "tail_levels": [0.05]}},
     "vae_continue_train": {"training": {"quantile_loss_weight": 0.0, "quantile_tail_share": 0.1,
-                                        "quantile_tail_boost": 3.0},
+                                        "quantile_tail_boost": 3.0, "missing_head_input": "latent_and_pattern"},
                            "score": {"decoded_values": "mean", "tail_weight": 0.0, "tail_levels": [0.05]}},
 }
 # The denoiser width: a fixed option of the original search and run, now a search setting (diffusion.search and

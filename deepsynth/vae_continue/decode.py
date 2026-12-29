@@ -36,7 +36,7 @@ import numpy as np
 import pandas as pd
 import torch
 
-from deepsynth.vae_continue.model import TabVAE
+from deepsynth.vae_continue.model import TabVAE, decode_with_predicted_pattern, real_presence
 from deepsynth.utils.seeding import set_seed
 from deepsynth.utils.vae_rebuild import check_latent_width, load_state_dict_checked, read_sizes
 
@@ -208,6 +208,11 @@ def decode_latents(
     real data. Categorical and ordinal columns (if present in the model) are
     decoded by argmax or temperature-scaled sampling.
 
+    A model trained with vae.continuous_training.missing_head_input: latent is decoded in the order of its training
+    (vae_continue/model.py, decode_with_predicted_pattern): the missing cells are chosen first, from the latent, each
+    column with its real share, then the values are decoded with that pattern. Any other model is decoded as before:
+    with "nothing is missing" given to the decoder, then the calibrated mask.
+
     Args:
         latents (np.ndarray)       : Latent vectors of shape (N, z_dim).
         model (TabVAE)             : Trained continuous TabVAE decoder.
@@ -218,7 +223,8 @@ def decode_latents(
         sample_ords (bool)         : If True, sample ordinals; else expected value.
         cat_temp (float)           : Temperature for categorical sampling.
         ord_temp (float)           : Temperature for ordinal sampling.
-        processed_csv (str | None) : Path to real CSV for presence-rate calibration.
+        processed_csv (str | None) : Path to real CSV for presence-rate calibration (required with
+                                     missing_head_input: latent).
         continuous_cols (list)     : Names of continuous columns.
         cat_cols (list)            : Names of categorical columns.
         ord_cols (list)            : Names of ordinal columns.
@@ -228,7 +234,14 @@ def decode_latents(
             num_np (np.ndarray) : Continuous values, shape (N, n_num); NaN for missing.
             cat_np (np.ndarray) : Integer category indices, shape (N, n_cat); -1 for missing.
             ord_np (np.ndarray) : Integer ordinal indices, shape (N, n_ord); -1 for missing.
+
+    Raises:
+        ValueError: If the model has missing_head_input "latent" and processed_csv or continuous_cols is not given.
     """
+    predicted_pattern = getattr(model, "missing_head_input", "latent_and_pattern") == "latent"
+    if predicted_pattern and (processed_csv is None or continuous_cols is None):
+        raise ValueError("A continuous VAE with missing_head_input: latent needs processed_csv and continuous_cols: "
+                         "each column keeps its real share of missing cells")
 
     # Evaluation mode disables dropout / training behaviour
     model.eval()
@@ -240,10 +253,17 @@ def decode_latents(
         z = torch.from_numpy(latents.astype(np.float32)).to(device)
         N = z.size(0)
 
-        # Numerical mask placeholder (all observed — decoder uses it as context)
-        mask_num = None
-        if getattr(model, "n_num", 0) > 0:
-            mask_num = torch.ones((N, model.n_num), device=device)
+        pattern = None
+        if predicted_pattern:
+            # missing_head_input: latent: the missing cells first, then the decoder with that pattern
+            presence_rates = real_presence(processed_csv, continuous_cols).mean(axis=0)
+            outputs, pattern = decode_with_predicted_pattern(model, z, presence_rates)
+        else:
+            # Numerical mask placeholder (all observed — decoder uses it as context)
+            mask_num = None
+            if getattr(model, "n_num", 0) > 0:
+                mask_num = torch.ones((N, model.n_num), device=device)
+            outputs = model.decode_from_latent(z, mask_num)
 
         # ── MDN-VAE decode ────────────────────────────────────────────────
         # Returns: num_mu (expected value), gmm_pi_logits, gmm_mus,
@@ -259,7 +279,7 @@ def decode_latents(
             num_mask_logits,
             cat_mask_logits,
             ord_mask_logits,
-        ) = model.decode_from_latent(z, mask_num)
+        ) = outputs
 
         # ── MDN sampling (Bishop 1994) ────────────────────────────────────
         # For each patient i and feature j:
@@ -285,9 +305,14 @@ def decode_latents(
         else:
             num_np = np.empty((N, 0), dtype=np.float32)
 
+        # The pattern decoded with (missing_head_input: latent): its missing cells become NaN
+        if pattern is not None:
+            num_np = num_np.copy()
+            num_np[pattern.cpu().numpy() == 0] = np.nan
+
         # Calibrated numerical masking
 
-        if (
+        elif (
             num_mask_logits is not None
             and processed_csv is not None
             and continuous_cols is not None

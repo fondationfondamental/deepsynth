@@ -168,6 +168,9 @@ vae:
     quantile_loss_weight: 0.0   # loss on the drawn distribution, tails weighted more (0 = off)
     quantile_tail_share: 0.1    # share of the ranks counted as tails: the outer 5 % on each side
     quantile_tail_boost: 3.0    # weight of the tail ranks (1 = no extra weight)
+    missing_head_input: latent_and_pattern   # what predicts the missing cells reads: latent_and_pattern (the latent
+                                # and the real pattern, so it can copy it; as before) | latent (the latent only: the
+                                # missing cells are drawn first, then the values are decoded with them, as in training)
   continuous_score:             # same settings as categorical_score
     marginal_distance_weight: 1.0
     association_weight: 1.0

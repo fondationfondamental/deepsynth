@@ -28,3 +28,9 @@ TRAINING_KEYS = {
 # (deepsynth/vae_cat/model.py, update_beta). kld_minus_target raises β when the KL is above its target, as the
 # continuous VAE does; target_minus_kld is the opposite sign, the categorical VAE's behaviour before this setting.
 BETA_ERROR_SIGNS = ("target_minus_kld", "kld_minus_target")
+
+# vae.continuous_training.missing_head_input: what the head that predicts the missing cells of the continuous VAE
+# reads (deepsynth/vae_continue/model.py). latent_and_pattern: the decoder state, built from the latent and the real
+# pattern of missing cells, so the head can copy the pattern (the behaviour before this setting). latent: the latent
+# only; the decoding then draws the missing cells first and decodes the values with that pattern.
+MISSING_HEAD_INPUTS = ("latent_and_pattern", "latent")

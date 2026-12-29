@@ -53,11 +53,36 @@ Decoder
             pi logits         (B, n_num, K)
             means mu_k        (B, n_num, K)
             log sigma_k       (B, n_num, K), clamped to [-5, 5]
-      ->  mask head: ReLU -> Linear(hidden_dim -> n_num)   (is the value observed?)
+      ->  mask head (is the value observed?), by vae.continuous_training.missing_head_input:
+            latent_and_pattern: ReLU -> Linear(hidden_dim -> n_num), on the decoder state (z and the masks)
+            latent:             Linear(z_dim -> hidden_dim) -> ReLU -> Linear(hidden_dim -> n_num), on z only
 ```
 
-When latents are decoded to new data, the presence masks given to the decoder are all 1 (every value observed);
-the mask head then decides which values are missing.
+### What the mask head reads: `vae.continuous_training.missing_head_input`
+
+In training, the decoder always gets the real presence masks of the patient. Two consequences with
+`latent_and_pattern` (every run before this setting):
+- the mask head reads the decoder state, which holds the masks it must predict: it can copy them instead of learning
+  which patients have missing values;
+- when latents are decoded to new data, the decoder gets masks it never had in training: all 1 ("every value
+  observed") in `decode.py` and `reconstruct.py`, nothing (read as all 0, "every value missing") in the fusion. Its
+  values are shifted, and the mask head, given all 1, says "observed" almost everywhere; the calibration then picks
+  the missing cells from small differences of these probabilities.
+
+With `latent`, the mask head reads z only, so it cannot copy the masks. New data is decoded in the order of the
+training (`model.py`, `decode_with_predicted_pattern`, used by `decode.py` and `reconstruct.py`):
+1. the probability that each value is observed, from z;
+2. in each column, the round(share x patients) most probable values are observed, the share being the real share of
+   observed values of the column (`observed_cells`). A column without missing value gets none;
+3. the decoder runs with z and these masks, the situation it was trained in;
+4. one value is drawn per cell (as before); the cells not chosen stay missing.
+
+The fusion decodes the latents of the real patients: with `latent` it gives the decoder their real masks (`fusion/train.py`).
+
+The two heads have different layer names, so the saved weights tell which one a model has
+(`deepsynth/utils/vae_rebuild.py`, `read_sizes`): a model saved before the setting is decoded exactly as before.
+The setting changes the network: the continuous VAE must be trained again. `latent_and_pattern` keeps the results
+of a config, byte for byte.
 
 The model also has a layer `corr_mix` (n_num x n_num, initialised to the identity) applied to the mixture mean
 `sum_k pi_k * mu_k`. The loss never uses that output, so `corr_mix` is not trained and stays the identity: it has
@@ -102,7 +127,7 @@ L = rec_num + mean_anchor_weight * rec_num_mean + beta * KLD + mask_weight * mas
   the training and validation losses (early stopping), not of the ELBO that scores the search candidates.
 
 `mean_anchor_weight`, `gumbel_tau`, `gmm_components`, `mask_weight`, `ssim_mask_threshold`, `ssim_alpha`,
-`ssim_min_batch`, `quantile_loss_weight`, `quantile_tail_share` and `quantile_tail_boost` are in
+`ssim_min_batch`, `quantile_loss_weight`, `quantile_tail_share`, `quantile_tail_boost` and `missing_head_input` are in
 `vae.continuous_training`; `corr_ssim_weight` comes from the search.
 
 ## The β controller (`model.py`, `train_vae`)
@@ -201,6 +226,7 @@ Decodes the latents of the chosen run with its checkpoint and writes `vae_contin
 columns and type row as the processed dataset). For each patient and variable, one mixture component is drawn from
 `pi`, then a value from its Gaussian. Missing values are calibrated: in each column, the values with the lowest
 mask-head probabilities are set to missing, so that the share of missing values equals the share in the real data.
+With `missing_head_input: latent`, the missing values are chosen first and the decoder runs with them (see above).
 Seed: `decoding.seed`. The sizes of the network (`hidden_dim`, `z_dim`, number of mixture components) are read
 from the shapes of the saved weights (`deepsynth/utils/vae_rebuild.py`), and loading is strict: a mismatch stops
 the step.

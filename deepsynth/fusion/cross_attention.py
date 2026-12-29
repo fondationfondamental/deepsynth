@@ -71,13 +71,33 @@ def decode_cat_features(cat_model, z):
     return torch.cat(parts, dim=1)
 
 
-def decode_cont_features(cont_model, z):
+def decode_cont_features(cont_model, z, pattern=None):
     """Decode continuous latents into the weighted mean of each continuous column (num_mu).
 
+    The decoder is given `pattern`, the real missing cells of the patients of z, if it is given. Without it, the
+    decoder is given nothing (read as "every cell missing"), as before vae.continuous_training.missing_head_input
+    existed; a model trained with missing_head_input: latent needs the pattern.
+
+    Args:
+        cont_model: Frozen continuous TabVAE.
+        z (Tensor): Continuous latents (B, z_dim).
+        pattern (Tensor | None): The real pattern of the same patients (B, n_num), 1 = observed.
+
+    Returns:
+        Tensor: num_mu (B, n_num).
+
     Raises:
-        ValueError: if the number of decoded columns is not n_num of the model.
+        ValueError: if the number of decoded columns is not n_num of the model, if the pattern does not have one row
+            per latent and one column per continuous column, or if a model with missing_head_input latent gets no
+            pattern.
     """
-    num_mu = cont_model.decode_from_latent(z)[0]
+    if pattern is not None and tuple(pattern.shape) != (z.shape[0], cont_model.n_num):
+        raise ValueError(f"The pattern of missing cells is {tuple(pattern.shape)}, the latents need "
+                         f"{(z.shape[0], cont_model.n_num)}: one row per patient of the latents.")
+    if pattern is None and getattr(cont_model, "missing_head_input", "latent_and_pattern") == "latent":
+        raise ValueError("A continuous VAE with missing_head_input: latent is decoded with the real pattern of the "
+                         "patients: none was given.")
+    num_mu = cont_model.decode_from_latent(z, pattern)[0]
     if num_mu.shape[1] != cont_model.n_num or cont_model.n_num == 0:
         raise ValueError(
             f"The continuous VAE decoded {num_mu.shape[1]} columns but has n_num = {cont_model.n_num}."
@@ -230,6 +250,7 @@ class LatentFusion(nn.Module):
         cont_denorm,
         C_real,
         recon_weight,
+        cont_pattern=None,
     ):
         """Compute the fusion training loss.
 
@@ -252,6 +273,8 @@ class LatentFusion(nn.Module):
             cont_denorm (tuple) : (mean, std) tensors to denormalise cont latents before decoding.
             C_real (Tensor)     : Real cross-correlation matrix (n_cat + n_ord, n_cont).
             recon_weight (float): Weight of the reconstruction regulariser (config fusion.loss_recon_weight).
+            cont_pattern (Tensor | None): The real pattern of missing cells of the batch's patients, given to the
+                continuous decoder (missing_head_input: latent); None as before.
 
         Returns:
             Tensor: Scalar loss value.
@@ -263,7 +286,7 @@ class LatentFusion(nn.Module):
         z_cat_dec = z_cat_e * cat_denorm[1] + cat_denorm[0]
         z_cont_dec = z_cont_e * cont_denorm[1] + cont_denorm[0]
 
-        x_cont = decode_cont_features(cont_model, z_cont_dec)
+        x_cont = decode_cont_features(cont_model, z_cont_dec, cont_pattern)
         x_cat = decode_cat_features(cat_model, z_cat_dec)
 
         x_cat_n  = (x_cat  - x_cat.mean(0))  / (x_cat.std(0)  + 1e-8)

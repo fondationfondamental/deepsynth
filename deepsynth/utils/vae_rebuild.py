@@ -42,7 +42,9 @@ def read_sizes(state, n_num=None):
             hidden_dim, z_dim                from `fc_mu.weight` (shape z_dim x hidden_dim);
             emb_dim                          if the VAE has an embedding table
                                              (categorical and/or ordinal columns);
-            n_gmm_components                 if the VAE has a mixture head (continuous VAE).
+            n_gmm_components                 if the VAE has a mixture head (continuous VAE);
+            missing_head_input               "latent" if its missing-cell head reads the latent only
+                                             (continuous VAE; absent otherwise, the model's default).
 
     Raises:
         ValueError: if a size cannot be read from the weights.
@@ -63,6 +65,11 @@ def read_sizes(state, n_num=None):
             raise ValueError("Cannot read the number of mixture components: the checkpoint has a "
                              "mixture head but the number of continuous columns is unknown (0).")
         sizes["n_gmm_components"] = int(state["dec_gmm_pi.2.weight"].shape[0]) // n_num
+
+    # missing-cell head of the continuous VAE that reads the latent only (vae.continuous_training.missing_head_input);
+    # a model saved before this setting has the head on the decoder state: the default, so nothing is added
+    if "dec_mask_latent.0.weight" in state:
+        sizes["missing_head_input"] = "latent"
     return sizes
 
 

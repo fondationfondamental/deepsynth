@@ -9,6 +9,10 @@ means. For every continue and ord column that holds text, the script prints its 
 first, with the number of patients. The numbers themselves are only counted. Numbers written with a decimal comma are
 counted on a line of their own.
 
+The cells are first read as build_dataset reads them: a text listed in input.text_to_number is counted with the
+numbers, and so are the numbers with a decimal comma when input.decimal_comma is true. What is listed is therefore what
+is left to clean (both settings are TEMPORARY: the data should be cleaned upstream).
+
     python -m deepsynth.analysis.text_answers --config <run config>
     python -m deepsynth.analysis.text_answers --config <run config> --columns a b     only these columns, of any type
 """
@@ -20,6 +24,7 @@ import pandas as pd
 from deepsynth.config import Config, load_config
 from deepsynth.preprocessing.build_dataset import input_settings, read_input
 from deepsynth.preprocessing.missing_values import MissingCode, codes_for, missing_mask, missing_values_from_config
+from deepsynth.preprocessing.text_to_number import read_number_answers, text_to_number_from_config
 
 NUMBER_TYPES = ("continue", "ord")          # the types whose text cells are listed when no column is named
 DECIMAL_COMMA = r"[+-]?\d+,\d+"
@@ -81,6 +86,8 @@ def list_text_answers(cfg: Config, columns: list[str]) -> None:
     if unknown:
         raise ValueError(f"not typed columns of the input: {', '.join(unknown)}")
     missing_values = missing_values_from_config(cfg.input.missing_values)
+    read_number_answers(table, types.to_dict(), text_to_number_from_config(cfg.input.text_to_number),
+                        cfg.input.decimal_comma, missing_values)
     print("\nText answers (number of patients, answer). Shown here only, no file is written.\n")
     for column in columns or [c for c, t in types.items() if t in NUMBER_TYPES]:
         numbers, commas, texts = text_answers(table[column], codes_for(missing_values, types[column], column))

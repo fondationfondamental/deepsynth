@@ -63,6 +63,9 @@ from deepsynth.preprocessing.infer_data_types import MAX_ORD_LEVELS
 from deepsynth.preprocessing.missing_values import (MissingValues, blank_missing, check_column_codes, codes_for,
                                                     missing_mask, missing_values_from_config)
 from deepsynth.preprocessing.normal_score import choose_normal_score, describe_choices
+from deepsynth.preprocessing.text_to_number import (TextMap, check_text_columns, check_unread_text, describe_reading,
+                                                    read_number_answers, text_to_number_from_config,
+                                                    written_as_text_record)
 
 VALID_TYPES = {"cat", "ord", "continue", "heure"}   # the type labels of the input format
 
@@ -505,7 +508,7 @@ def _build_categorical_struct(legends):
 InputValue = str | int | float | bool | None   # one setting of read_input
 
 
-def input_settings(cfg: Config) -> dict[str, InputValue | MissingValues]:
+def input_settings(cfg: Config) -> dict[str, InputValue | MissingValues | TextMap]:
     """The settings of read_input, read from the config exactly as build_dataset reads them.
 
     Args:
@@ -532,6 +535,7 @@ def input_settings(cfg: Config) -> dict[str, InputValue | MissingValues]:
         no_visit_filter=mode == "tables" and visit is None,
         max_missing=cfg.preprocessing.max_missing if cfg.preprocessing.column_rules == "drop_dominant" else None,
         missing_values=missing_values_from_config(inp.missing_values),
+        text_to_number=text_to_number_from_config(inp.text_to_number),
     )
 
 
@@ -539,7 +543,7 @@ def read_input(*, mode: str, input_csv: str | None, types_file: str | None, data
                patient_id_prefix: str, patient_id_name: str, visit_table: str | None, visit_column: str | None,
                visit_value: str | int | float | None, visit_key_prefix: str | None, visit_key_name: str | None,
                no_visit_filter: bool, max_missing: float | None,
-               missing_values: MissingValues) -> tuple[pd.DataFrame, pd.Series]:
+               missing_values: MissingValues, text_to_number: TextMap) -> tuple[pd.DataFrame, pd.Series]:
     """Read the input files into one table, one row per patient, sorted by patient id.
 
     Reads the single CSV or every table of the folder, keeps the selected visit, joins the tables
@@ -562,6 +566,8 @@ def read_input(*, mode: str, input_csv: str | None, types_file: str | None, data
         max_missing (float | None): Drop the columns with a missing share above this, table by table (None:
             keep them; preprocessing.column_rules keep_dominant judges them on the final table).
         missing_values (MissingValues): input.missing_values: the missing codes of each column type and column.
+        text_to_number (TextMap): input.text_to_number (TEMPORARY): only checked here, applied by
+            text_to_number.read_number_answers.
 
     Returns:
         tuple[pd.DataFrame, pd.Series]: The merged table (patient id column + typed columns) and the
@@ -569,7 +575,8 @@ def read_input(*, mode: str, input_csv: str | None, types_file: str | None, data
 
     Raises:
         ValueError: If the input files do not match the format (see the module docstring), or if
-            input.missing_values.columns names a column that is not a typed column of the input.
+            input.missing_values.columns names a column that is not a typed column of the input, or if
+            input.text_to_number cannot be applied (see text_to_number.check_text_columns).
     """
     use_visit_filter = mode == "tables" and not no_visit_filter
     keys = _Keys(
@@ -657,7 +664,9 @@ def read_input(*, mode: str, input_csv: str | None, types_file: str | None, data
         metadata = metadata.reindex(df_merged.columns)
 
     # A column dropped for missingness exists: it counts, so its codes are not refused
-    check_column_codes(missing_values, [c for c, t in metadata.items() if t in VALID_TYPES] + dropped)
+    typed = {c: t for c, t in metadata.items() if t in VALID_TYPES}
+    check_column_codes(missing_values, list(typed) + dropped)
+    check_text_columns(text_to_number, typed, dropped, missing_values)
     return df_merged, metadata
 
 
@@ -666,7 +675,7 @@ def continuous_to_numeric(df: pd.DataFrame, cols: list[str], missing_values: Mis
 
     The missing cells (empty, "#NOM?" or a missing code of the column, see missing_values.py) become NaN first. Then a
     leading "<" is removed ("<5" becomes 5). Any other text that is not a number, including ">300",
-    becomes missing.
+    becomes missing; input.unread_text warns about it or stops the run first (text_to_number.py).
 
     Args:
         df (pd.DataFrame): The merged table (see read_input).
@@ -863,6 +872,8 @@ def load_raw_continuous(cfg: Config) -> pd.DataFrame:
     """
     settings = input_settings(cfg)
     df_merged, metadata = read_input(**settings)
+    read_number_answers(df_merged, metadata.to_dict(), settings["text_to_number"], cfg.input.decimal_comma,
+                        settings["missing_values"])
     continuous_cols = metadata[metadata == "continue"].index.tolist()
     continuous_to_numeric(df_merged, continuous_cols, settings["missing_values"])
     continuous_cols = kept_continuous(df_merged, metadata, continuous_cols, cfg)
@@ -896,6 +907,7 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
     no_visit_filter = mode == "tables" and visit is None
     max_missing = pre.max_missing
     missing_values = missing_values_from_config(inp.missing_values)
+    text_to_number = text_to_number_from_config(inp.text_to_number)      # TEMPORARY, see text_to_number.py
     max_dominance = pre.max_dominance
     clip_lower, clip_upper = pre.clip_percentiles
     normal_score = pre.normal_score
@@ -913,6 +925,7 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
         visit_column=visit_column, visit_value=visit_value, visit_key_prefix=visit_key_prefix,
         visit_key_name=visit_key_name, no_visit_filter=no_visit_filter,
         max_missing=None if keep_dominant else max_missing, missing_values=missing_values,
+        text_to_number=text_to_number,
     )
 
     continuous_cols = metadata[metadata == "continue"].index.tolist()
@@ -926,6 +939,12 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
     # ------------------------------------------------------------------
     # Continuous: clip + normal score (preprocessing.normal_score)
     # ------------------------------------------------------------------
+    # Text answers of the number columns (TEMPORARY settings), then the text left: an alert, or stop
+    reading = read_number_answers(df_merged, metadata.to_dict(), text_to_number, inp.decimal_comma, missing_values)
+    if describe_reading(reading):
+        print(describe_reading(reading))
+    check_unread_text(reading.unread, inp.unread_text)
+
     continuous_to_numeric(df_merged, continuous_cols, missing_values)
     decisions, helpers = [], []
     if keep_dominant:
@@ -1042,6 +1061,9 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
         "categorical": categorical_struct,
         "few_level_continuous": few_levels_record(few_levels),   # names and counts, no value (report)
     }
+    written_as_text = written_as_text_record(reading, continuous_cols + ord_cols_f)
+    if written_as_text:                # only with input.text_to_number: the other metadata files stay as before
+        meta["written_as_text"] = written_as_text                # number -> text, written back by decode_dataset
     if keep_dominant:
         meta["column_rules"] = "keep_dominant"
         meta["not_learned"] = not_learned_record(decisions)     # names, rules and counts, no value

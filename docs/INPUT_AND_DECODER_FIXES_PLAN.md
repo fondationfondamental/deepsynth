@@ -8,6 +8,11 @@ used the way it was trained. Then **one** training, compared with the best run s
 
 **Base.** The tail-weighting config, with the quantile-matching loss off.
 
+**Scope: DeepSynth does not clean data.** It reads data that has already been through quality control. When the input
+breaks a rule (a text in a number column, for example), DeepSynth stops and says where, without printing any value,
+and the data owner fixes the data upstream. A setting that changes the values of the input is a temporary exception,
+marked as such: `text_to_number` and `decimal_comma` (step 2).
+
 ## Rules for the coding agent
 
 1. Read `rules.md` and `CLAUDE.md`. Never open a data file or a log in `experiments/` without Engin's yes. Explain each
@@ -26,7 +31,7 @@ used the way it was trained. Then **one** training, compared with the best run s
 | Step | What is wrong | Fix | Training needed |
 |---|---|---|---|
 | 1 | A missing code applies to a whole type | Codes per column | yes |
-| 2 | Text answers are lost, or sorted in the wrong order | The user gives the number of each text answer | yes |
+| 2 | Text answers are lost, or sorted in the wrong order | The user gives the number of each text answer (temporary) | yes |
 | 3 | A score is generated although it is a formula of its items | Compute it after the generation | yes |
 | 4 | The continuous decoder is used differently from its training | Draw the missing cells first, then the values | yes |
 | 5 | The continuous VAE copies a few columns and neglects the others | Minimum width, equal weight per column, more epochs | yes |
@@ -111,7 +116,20 @@ invalid code are refused; `columns: {}` gives an identical dataset (`dataset.csv
 
 ## Step 2. Text answers that mean a number
 
-**Where:** `continuous_to_numeric`, `encode_ordinal` (`build_dataset.py`), `decode_dataset.py`, `config.py`.
+> **Temporary, for this comparison only.** The run of this plan reads the same uncleaned input as the earlier runs, so
+> that its results can be compared with theirs. Cleaning the data (text answers, decimal commas) is the job of the
+> quality control of the data, **before** DeepSynth, not DeepSynth's. Once the comparison is done, the input will be
+> the cleaned data, and `text_to_number` and `decimal_comma` will be removed.
+>
+> What DeepSynth keeps for good is generic and only **alerts**: `unread_text: stop` stops and names the columns that
+> still hold text, with their number of cells, and never changes a value.
+>
+> Until they are removed, the code, the config comments and the docs of `text_to_number` and `decimal_comma` say that
+> they are temporary and that the data should be cleaned upstream.
+
+**Where:** new module `deepsynth/preprocessing/text_to_number.py` (one shared reader), called by `build_dataset`,
+`load_raw_continuous`, `score_formula` and `text_answers`; `read_input` checks the map; `decode_dataset.py`;
+`config.py`.
 
 **Problem.** Three cases, all silent today:
 
@@ -141,15 +159,20 @@ text_to_number:
 **Fix 2: `input.decimal_comma`** (`false` by default). `true`: in `continue` and `ord` columns, a cell with digits, one
 comma and digits is a decimal number (`0,85` is 0.85). A cell with a comma **and** a point is never converted.
 
-**Fix 3: `input.unread_text`**, what to do with a text cell that is still not a number in a `continue` column, or in an `ord`
-column that also holds numbers:
-- `legacy` (default): as today;
+**Fix 3: `input.unread_text`**, what to do with a text cell that is still not a number in a `continue` or an `ord`
+column. An `ord` column written in words only, without a full map, counts too: its levels would be sorted as text.
+- `legacy` (default): the data as today; the columns and their counts are printed as a warning;
 - `stop`: `build_dataset` stops and names the columns with the number of such cells. **It never prints the texts.**
 
 New runs use `stop`, so that nothing can be lost silently again.
 
 **Helper for Engin only.** `python -m deepsynth.analysis.text_answers --config <config>` already exists. It prints the
-distinct texts of these columns with their counts in the terminal, and writes no file. **Agents never run it.**
+distinct texts of these columns with their counts in the terminal, and writes no file. It reads the cells as
+`build_dataset` does, so it lists only the texts not yet in `text_to_number`. **Agents never run it.**
+
+**Also refused:** a text that is already a number, a column that is not a typed `continue` or `ord` column, and a text
+or a number that is a missing code of the column. Each setting is required in the config; a config without it stops
+with a message that gives the line to add (`text_to_number: {}`, `decimal_comma: false`, `unread_text: legacy`).
 
 **Tests.** `>60` is kept, trained as the highest value and written back as `>60`; the order of column c; `0,85` with both
 settings; `stop` names the column and the count but not the text; `legacy` gives an identical dataset.
@@ -329,6 +352,9 @@ are **not** comparable when a column changes type.
 adds to the final score. A shorter table of single changes can follow if a result is surprising.
 
 ## Next training, not in this plan
+
+- **The cleaned input.** The same run on the data after quality control, without `text_to_number` and `decimal_comma`.
+  Then these two settings are removed from DeepSynth (step 2); `unread_text: stop` stays.
 
 - **Replace the scores by their items**, where the items exist in the input files. It adds many columns, so it needs its own
   comparison. `score_formula` checks each formula first.

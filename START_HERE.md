@@ -126,6 +126,8 @@ input:
 
 These are the codes **of your input files**; the processed dataset always writes missing as `-1` (cat/ord) or an empty cell (continuous, time). A code not listed is a real value: `-1` in a `continue` column with `continue: []` is the measurement -1. Details: [docs/modules/PREPROCESSING.md, Missing values](docs/modules/PREPROCESSING.md#missing-values-inputmissing_values).
 
+**Text in number columns.** DeepSynth does not clean data: clean it before. A text cell left in a `continue` or `ord` column (`>60`, `0 = never`, `0,85`) is read as missing or sorted as text; `input.unread_text: stop` makes `build_dataset` stop and name these columns (without showing any text). `input.text_to_number` and `input.decimal_comma` read such cells as numbers, but they are **temporary**, kept only to compare with runs made on uncleaned data. Details: [docs/modules/PREPROCESSING.md, Text in number columns](docs/modules/PREPROCESSING.md#text-in-number-columns-inputtext_to_number-inputdecimal_comma-inputunread_text-deepsynthpreprocessingtext_to_numberpy).
+
 The patient id: a column whose name starts with `input.patient_id_prefix`. It must have **no** type (an empty cell in row 2, or `ignore` in the types file), because it is not a variable (a typed id stops the run, and the dry run reports it). It can be a number or text (`1001` and `1001.0` are the same patient; `P0001` is fine too). It is renamed `input.patient_id_name` in `processed/dataset.csv`, so no input column may already have that name.
 
 ### The types file

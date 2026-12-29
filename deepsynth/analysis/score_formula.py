@@ -36,6 +36,7 @@ from deepsynth.preprocessing.build_dataset import input_settings, read_input
 from deepsynth.preprocessing.data_types_file import IGNORE, read_types_file
 from deepsynth.preprocessing.missing_values import (COLUMN_TYPES, MissingCode, MissingValues, blank_missing, codes_for,
                                                     missing_values_from_config)
+from deepsynth.preprocessing.text_to_number import read_number_answers
 
 LOG_NAME = "score_formula.log"
 TOLERANCE = 1e-6                       # two scores closer than this are equal (rounding of the file)
@@ -175,6 +176,8 @@ def number_columns(cfg: Config, columns: list[str]) -> pd.DataFrame:
             with open(settings["types_file"], "w", encoding="utf-8") as f:
                 yaml.safe_dump({name: IGNORE if entry is None else entry for name, entry in listed.items()}, f)
             table, types = read_input(**settings)
+    # Text answers read as numbers as build_dataset reads them (input.text_to_number, input.decimal_comma)
+    read_number_answers(table, types.to_dict(), settings["text_to_number"], cfg.input.decimal_comma, missing_values)
     return pd.DataFrame({c: pd.to_numeric(blank_missing(table[c], untyped_codes(missing_values, c) if c in untyped
                                                         else codes_for(missing_values, types[c], c)), errors="coerce")
                          for c in columns})

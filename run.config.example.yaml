@@ -30,6 +30,11 @@ input:
     heure:
     columns: {}               # codes of single columns, added to the codes of their type, e.g.
                               #   {<column>: 9999, <other column>: [0, 9]}; {} = none (names in lower case)
+  text_to_number: {}          # TEMPORARY (clean the data upstream instead): what each text answer of a continue or
+                              #   ord column is worth, e.g. {<column>: {">60": 61}}; {} = none
+  decimal_comma: false        # TEMPORARY (clean the data upstream instead): true = "0,85" in continue/ord columns is 0.85
+  unread_text: legacy         # text left in a continue/ord column: legacy (as before: read as missing, or the levels
+                              #   sorted as text) | stop (build_dataset stops and names the columns; recommended)
   csv:                        # [single] path of the merged CSV (one row per patient)
   dir:                        # [tables] folder with the per-table CSVs
   visit:                      # [tables] keep one visit per patient (replace this section by

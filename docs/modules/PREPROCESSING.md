@@ -162,6 +162,54 @@ setting existed, except for three corrections: a cell written `-1.0` or ` -1 ` i
 only the exact text `-1` was), a blank cell (spaces only) is missing instead of a category, and a `-1` in a continuous column now counts as an observed value for `max_missing`
 and the continuous dominance check, as it already did for the training.
 
+## Text in number columns: `input.text_to_number`, `input.decimal_comma`, `input.unread_text` (`deepsynth/preprocessing/text_to_number.py`)
+
+**DeepSynth does not clean data.** It reads data that has already been through quality control. `text_to_number`
+and `decimal_comma` are **temporary**: they exist only so that a run can read the same uncleaned input as earlier runs
+and be compared with them, and they will be removed. Clean the data upstream instead. What stays is the alert,
+`unread_text`.
+
+A `continue` or `ord` column can hold text beside its numbers. Read as numbers, these cells are lost or misplaced:
+
+| Cell | Type | Without the settings | Damage |
+|---|---|---|---|
+| `>60` | continue | read as missing | the most extreme patients disappear |
+| `0 = never`, `1`, ..., `10` | ord | levels sorted as text: 0, 1, 10, 2 | wrong order |
+| `0,85` | continue | read as missing | a valid value is lost |
+
+```yaml
+input:
+  text_to_number:          # TEMPORARY: what each text answer is worth ({} = none)
+    <column a>: {">60": 61}
+    <column b>: {"0 = never": 0, "10 = always": 10}
+    <column c>: {"last week": 1, "last year": 2, "more than a year ago": 3}
+  decimal_comma: false     # TEMPORARY: true = "0,85" is 0.85
+  unread_text: legacy      # legacy (as before) | stop
+```
+
+- **`text_to_number`** is applied first, before the column rules and the encoding, in `continue` and `ord` columns
+  only. Texts are compared without the spaces around them. The cell becomes the number, so `>60` is trained as the
+  highest value. Column c shows that this also gives the order of an ordinal column written in words.
+- **Refused:** two texts of one column with the same number, a text that is already a number, a column that is not
+  a typed `continue` or `ord` column, and a text or a number that is a missing code of the column. A text that means
+  "unknown" is a missing code (`input.missing_values.columns`), not a number.
+- **Written back.** `metadata.json` keeps, per column, the numbers to write back as their text (`written_as_text`).
+  `decode_dataset` writes the text in place of the number in `synthetic_data_decoded.csv`, unless the real data also
+  held that number written as a number: then the number is written. A continuous value is written back only when it
+  is the number exactly (61, not 60.7). Every score reads the encoded table, which holds numbers only.
+- **`decimal_comma: true`**: in `continue` and `ord` columns, a cell made of digits, one comma and digits is a decimal
+  number (`0,85` is 0.85). A cell with a comma and a point (`1.000,5`) is never converted. `1,500` becomes 1.5: turn
+  the setting on only if your files use the decimal comma.
+- **`unread_text`**: a text cell still not a number after these two (a leading `<` is removed in `continue` columns,
+  as before: `<5` is 5). `legacy` reads it as before (missing in a `continue` column; in an `ord` column every level
+  is sorted as text) and prints the columns with their number of such cells. `stop` makes `build_dataset` stop with
+  that list. Neither ever shows the texts. Your own terminal can show them:
+  `python -m deepsynth.analysis.text_answers --config <config>` lists the texts not yet in `text_to_number`.
+- **Clipping.** With `preprocessing.clip_percentiles` above 0 and below 100, a value given by `text_to_number` (61 for
+  `>60`) is clipped like any other when it is beyond the upper percentile.
+- With `text_to_number: {}`, `decimal_comma: false` and `unread_text: legacy`, the processed dataset is the same, byte
+  for byte, as before these settings existed; only the warning on the text left is new.
+
 ## Normal scores: `preprocessing.normal_score` (`deepsynth/preprocessing/normal_score.py`)
 
 The models learn bell-curve scores, not original units. Each column gets its own mapping, fitted on its own

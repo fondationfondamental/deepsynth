@@ -16,6 +16,7 @@ deepsynth/preprocessing/check_input.py.
 
 import copy
 import datetime
+import math
 import os
 import platform
 import re
@@ -49,6 +50,36 @@ MISSING_VALUE_COLUMNS_ABSENT = (
     "          columns: {}\n"
     "      To give codes to single columns:\n"
     "          columns: {<column>: 9999, <other column>: [0, 9]}")
+# input.unread_text: what to do with a text cell left in a continue or ord column (preprocessing/text_to_number.py)
+UNREAD_TEXT = ("legacy", "stop")
+
+
+def _absent_input_key(key: str, meaning: str, line: str) -> str:
+    """The message shown when a config written before an input key existed is loaded.
+
+    Args:
+        key (str): The key, under input (e.g. "decimal_comma").
+        meaning (str): What the key does, one sentence.
+        line (str): The line that keeps the config's behaviour exactly as before (e.g. "decimal_comma: false").
+
+    Returns:
+        str: The problem, on several lines.
+    """
+    return (f"input.{key}: missing.\n"
+            f"      {meaning}\n"
+            "      To keep this config working exactly as before, add this line under input:\n"
+            f"          {line}")
+
+
+TEXT_TO_NUMBER_ABSENT = _absent_input_key(
+    "text_to_number", "TEMPORARY setting (clean the data upstream instead): the number each text answer of a continue "
+    "or ord column is worth, e.g. {<column>: {\">60\": 61}}.", "text_to_number: {}")
+DECIMAL_COMMA_ABSENT = _absent_input_key(
+    "decimal_comma", "TEMPORARY setting (clean the data upstream instead): true reads \"0,85\" in a continue or ord "
+    "column as 0.85.", "decimal_comma: false")
+UNREAD_TEXT_ABSENT = _absent_input_key(
+    "unread_text", "What to do with a text cell that is still not a number in a continue or ord column: legacy (as "
+    "before) or stop (build_dataset stops and names the columns).", "unread_text: legacy")
 
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")    # run name (used in a folder name)
 IDENT_RE = re.compile(r"^[A-Za-z0-9_]+$")    # column-name prefixes, column names, phase names
@@ -485,11 +516,9 @@ def _validate_column_codes(v: _Validator, path: str) -> None:
         return
     for name, codes in columns.items():
         v.used.add(f"{path}.{name}")
-        if not isinstance(name, str) or not name.strip():
-            v.problems.append(f"{path}: the column name {name!r} must be text: write it in quotes, e.g. \"{name}\"")
-        elif name != name.strip().lower():
-            v.problems.append(f"{path}.{name}: write the column name in lower case without spaces around "
-                              f"({name.strip().lower()!r}), as the names of the input files are read")
+        problem = _column_name_problem(path, name)
+        if problem:
+            v.problems.append(problem)
         if not _codes_are_valid(codes):
             v.problems.append(f"{path}.{name}: expected a number or a text, or a list of them, got {codes!r}")
 
@@ -523,6 +552,126 @@ def _validate_missing_values(v: _Validator) -> None:
         elif not _codes_are_valid(codes):
             v.problems.append(f"{key}: expected a number or a text, or a list of them ([] for none), got {codes!r}")
     _validate_column_codes(v, f"{path}.{MISSING_VALUE_COLUMNS}")
+
+
+def _column_name_problem(path: str, name: object) -> str | None:
+    """Why a column name written in the config cannot match an input column, or None if it can.
+
+    The names of the input files are read in lower case, without spaces around.
+
+    Args:
+        path (str): The dotted path of the block holding the name.
+        name (object): The name, as read from the YAML file.
+
+    Returns:
+        str | None: The problem, or None.
+    """
+    if not isinstance(name, str) or not name.strip():
+        return f"{path}: the column name {name!r} must be text: write it in quotes, e.g. \"{name}\""
+    if name != name.strip().lower():
+        return (f"{path}.{name}: write the column name in lower case without spaces around "
+                f"({name.strip().lower()!r}), as the names of the input files are read")
+    return None
+
+
+def _is_text_answer(text: object) -> bool:
+    """Whether a key of input.text_to_number can be a text answer: non-empty text that is not a number.
+
+    Args:
+        text (object): The key, as read from the YAML file.
+
+    Returns:
+        bool: True if it is valid.
+    """
+    if not isinstance(text, str) or not text.strip():
+        return False
+    try:
+        float(text)
+    except ValueError:
+        return True
+    return False
+
+
+def _is_finite_number(value: object) -> bool:
+    """Whether a value is a finite number (not true/false, not .nan or .inf).
+
+    Args:
+        value (object): The value, as read from the YAML file.
+
+    Returns:
+        bool: True if it is.
+    """
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _validate_text_answers(v: _Validator, path: str, column: str, texts: object) -> None:
+    """One column of input.text_to_number: text -> number, two texts never with the same number.
+
+    Args:
+        v (_Validator): The validator holding the raw config; it collects the problems.
+        path (str): "input.text_to_number".
+        column (str): The column name.
+        texts (object): Its texts and numbers, as read from the YAML file.
+    """
+    key = f"{path}.{column}"
+    if not isinstance(texts, dict) or not texts:
+        v.used.add(key)
+        v.problems.append(f"{key}: expected the texts of the column with their numbers, e.g. {{\">60\": 61}}, "
+                          f"got {texts!r}")
+        return
+    seen_texts, seen_numbers = {}, {}
+    for text, number in texts.items():
+        v.used.add(f"{key}.{text}")
+        if not _is_text_answer(text):
+            v.problems.append(f"{key}: {text!r} is not a text answer: expected non-empty text that is not already a "
+                              "number")
+            continue
+        if not _is_finite_number(number):
+            v.problems.append(f"{key}.{text}: expected a number, got {number!r}")
+            continue
+        stripped = text.strip()
+        if stripped in seen_texts:
+            v.problems.append(f"{key}: {seen_texts[stripped]!r} and {text!r} are the same text (spaces around are "
+                              "removed)")
+        seen_texts[stripped] = text
+        if float(number) in seen_numbers:
+            v.problems.append(f"{key}: {seen_numbers[float(number)]!r} and {text!r} have the same number {number}: "
+                              "two texts of one column cannot have the same number")
+        seen_numbers[float(number)] = text
+
+
+def _validate_text_cells(v: _Validator) -> None:
+    """input.text_to_number, input.decimal_comma and input.unread_text (preprocessing/text_to_number.py).
+
+    text_to_number and decimal_comma are TEMPORARY: the data should be cleaned upstream.
+
+    Args:
+        v (_Validator): The validator holding the raw config; it collects the problems.
+    """
+    path = "input.text_to_number"
+    columns, found = v.peek(path)
+    if not found:
+        v.problems.append(TEXT_TO_NUMBER_ABSENT)
+    elif not isinstance(columns, dict):
+        v.problems.append(f"{path}: expected column names with their texts and numbers, e.g. "
+                          f"{{<column>: {{\">60\": 61}}}}, or {{}} for none, got {columns!r}")
+    else:
+        for column, texts in columns.items():
+            problem = _column_name_problem(path, column)
+            if problem:
+                v.used.add(f"{path}.{column}")
+                v.ignore(f"{path}.{column}")
+                v.problems.append(problem)
+            else:
+                _validate_text_answers(v, path, column, texts)
+    for key, absent in (("decimal_comma", DECIMAL_COMMA_ABSENT), ("unread_text", UNREAD_TEXT_ABSENT)):
+        _, found = v.peek(f"input.{key}")
+        if not found:
+            v.problems.append(absent)
+        elif key == "decimal_comma":
+            v.boolean(f"input.{key}")
+        else:
+            v.choice(f"input.{key}", UNREAD_TEXT)
 
 
 def _check_continuous_tail_score(v: _Validator) -> None:
@@ -559,6 +708,7 @@ def _validate(v: _Validator) -> None:
     elif types_file is not None and (not isinstance(types_file, str) or not types_file.strip()):
         v.problems.append(f"input.types_file: expected the path of a types file, or null, got {types_file!r}")
     _validate_missing_values(v)
+    _validate_text_cells(v)
     if mode == "single":
         v.text("input.csv")
         v.ignore("input.dir")

@@ -32,6 +32,7 @@ import numpy as np
 import pandas as pd
 
 from deepsynth.preprocessing.column_rules import OBSERVED_SUFFIX, OBSERVED_YES
+from deepsynth.preprocessing.text_to_number import write_texts_back
 
 def load_encoded(path, meta):
     """Read an encoded CSV, dropping the metadata/type row if present.
@@ -171,5 +172,9 @@ def decode_dataset(*, input_csv: str, output_csv: str, metadata_json: str, quant
         {name: pd.Series(values, index=df.index) for name, values in columns.items()},
         axis=1,
     )
+    # input.text_to_number (TEMPORARY): each number read from a text is written back as that text
+    for col, numbers_to_text in meta.get("written_as_text", {}).items():
+        if col in decoded.columns:
+            decoded[col] = write_texts_back(decoded[col], numbers_to_text)
     decoded.to_csv(output_csv, index=False)
     print(f"Decoded {len(decoded)} rows -> {output_csv}")

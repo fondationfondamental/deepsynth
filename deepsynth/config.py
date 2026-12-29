@@ -81,6 +81,17 @@ UNREAD_TEXT_ABSENT = _absent_input_key(
     "unread_text", "What to do with a text cell that is still not a number in a continue or ord column: legacy (as "
     "before) or stop (build_dataset stops and names the columns).", "unread_text: legacy")
 
+# Shown when a config written before decoding.derived_columns existed is loaded
+DERIVED_COLUMNS_ABSENT = (
+    "decoding.derived_columns: missing.\n"
+    "      TEMPORARY setting: totals computed after the generation from their decoded items (constant + sum of\n"
+    "      weight x item); a total is not trained.\n"
+    "      To keep this config working exactly as before, add this line under decoding:\n"
+    "          derived_columns: {}\n"
+    "      To compute a total:\n"
+    "          derived_columns: {<total>: {constant: 0, items: {<item 1>: 1, <item 2>: {weight: 1, values: "
+    "{\"yes\": 1, \"no\": 0}}}}}")
+
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")    # run name (used in a folder name)
 IDENT_RE = re.compile(r"^[A-Za-z0-9_]+$")    # column-name prefixes, column names, phase names
 LOWER_IDENT_RE = re.compile(r"^[a-z0-9_]+$")  # names given to columns (the input column names are read in lower case)
@@ -674,6 +685,143 @@ def _validate_text_cells(v: _Validator) -> None:
             v.choice(f"input.{key}", UNREAD_TEXT)
 
 
+def _use_all(v: _Validator, path: str, node: object) -> None:
+    """Mark a key and every key below it as used (a column name may hold a point, so peek cannot walk it).
+
+    Args:
+        v (_Validator): The validator holding the raw config.
+        path (str): The dotted path of node.
+        node (object): The value at path.
+    """
+    v.used.add(path)
+    if isinstance(node, dict):
+        for key, value in node.items():
+            _use_all(v, f"{path}.{key}", value)
+
+
+def _validate_item_values(v: _Validator, key: str, values: object) -> None:
+    """The values of a text item of decoding.derived_columns: text answer -> the number it is worth.
+
+    Args:
+        v (_Validator): The validator holding the raw config; it collects the problems.
+        key (str): The dotted path of the values.
+        values (object): As read from the YAML file.
+    """
+    v.used.add(key)
+    if not isinstance(values, dict) or not values:
+        v.problems.append(f"{key}: expected the text answers of the item with their numbers, e.g. "
+                          f"{{\"yes\": 1, \"no\": 0}}, got {values!r}")
+        return
+    seen: dict[str, str] = {}
+    for text, number in values.items():
+        v.used.add(f"{key}.{text}")
+        if not _is_text_answer(text):
+            v.problems.append(f"{key}: {text!r} is not a text answer: expected non-empty text that is not already a "
+                              "number (a number is read as itself)")
+        elif not _is_finite_number(number):
+            v.problems.append(f"{key}.{text}: expected a number, got {number!r}")
+        elif text.strip() in seen:
+            v.problems.append(f"{key}: {seen[text.strip()]!r} and {text!r} are the same text (spaces around are "
+                              "removed)")
+        else:
+            seen[text.strip()] = text
+
+
+def _validate_item(v: _Validator, key: str, spec: object) -> None:
+    """One item of a total: a weight, or {weight: <number>, values: {<text>: <number>}} for a text item.
+
+    Args:
+        v (_Validator): The validator holding the raw config; it collects the problems.
+        key (str): The dotted path of the item.
+        spec (object): As read from the YAML file.
+    """
+    v.used.add(key)
+    if _is_finite_number(spec):
+        return
+    if not isinstance(spec, dict):
+        v.problems.append(f"{key}: expected a weight (a number), or {{weight: <number>, values: {{<text>: "
+                          f"<number>}}}} for a text item, got {spec!r}")
+        return
+    v.used.add(f"{key}.weight")
+    if not _is_finite_number(spec.get("weight")):
+        v.problems.append(f"{key}.weight: expected a number, got {spec.get('weight')!r}")
+    if "values" not in spec:
+        v.problems.append(f"{key}.values: required with weight (for a number item, write its weight alone)")
+    else:
+        _validate_item_values(v, f"{key}.values", spec["values"])
+
+
+def _validate_total_formula(v: _Validator, key: str, formula: object) -> None:
+    """One total of decoding.derived_columns: {constant: <number>, items: {<item>: <weight or text item>}}.
+
+    Args:
+        v (_Validator): The validator holding the raw config; it collects the problems.
+        key (str): The dotted path of the total.
+        formula (object): As read from the YAML file.
+    """
+    v.used.add(key)
+    if not isinstance(formula, dict):
+        v.problems.append(f"{key}: expected {{constant: <number>, items: {{<item>: <weight>, ...}}}}, got {formula!r}")
+        return
+    v.used.add(f"{key}.constant")
+    if not _is_finite_number(formula.get("constant")):
+        v.problems.append(f"{key}.constant: expected a number (0 for a plain weighted sum), got "
+                          f"{formula.get('constant')!r}")
+    items = formula.get("items")
+    v.used.add(f"{key}.items")
+    if not isinstance(items, dict) or not items:
+        v.problems.append(f"{key}.items: expected the items with their weights, e.g. {{<item 1>: 1, <item 2>: 1}}, "
+                          f"got {items!r}")
+        return
+    for item, spec in items.items():
+        problem = _column_name_problem(f"{key}.items", item)
+        if problem:
+            _use_all(v, f"{key}.items.{item}", spec)
+            v.problems.append(problem)
+        else:
+            _validate_item(v, f"{key}.items.{item}", spec)
+
+
+def _validate_derived_columns(v: _Validator) -> None:
+    """decoding.derived_columns (TEMPORARY, preprocessing/derived_columns.py): totals computed after the generation.
+
+    Also refused: a total among its own items, a total that is an item of another total, a total that is a
+    conditioning column (a total is not trained).
+
+    Args:
+        v (_Validator): The validator holding the raw config; it collects the problems.
+    """
+    path = "decoding.derived_columns"
+    totals, found = v.peek(path)
+    if not found:
+        v.problems.append(DERIVED_COLUMNS_ABSENT)
+        return
+    if not isinstance(totals, dict):
+        v.problems.append(f"{path}: expected the totals with their formulas, e.g. {{<total>: {{constant: 0, items: "
+                          f"{{<item 1>: 1, <item 2>: 1}}}}}}, or {{}} for none, got {totals!r}")
+        return
+    for total, formula in totals.items():
+        problem = _column_name_problem(path, total)
+        if problem:
+            _use_all(v, f"{path}.{total}", formula)
+            v.problems.append(problem)
+        else:
+            _validate_total_formula(v, f"{path}.{total}", formula)
+    items_of = {total: set(formula["items"]) for total, formula in totals.items()
+                if isinstance(formula, dict) and isinstance(formula.get("items"), dict)}
+    conditioning, _ = v.peek("conditioning.columns")
+    for total in totals:
+        if total in items_of.get(total, set()):
+            v.problems.append(f"{path}.{total}: a total cannot be one of its own items")
+        users = [other for other, items in items_of.items() if other != total and total in items]
+        if users:
+            v.problems.append(f"{path}.{total}: a total cannot be an item of another total ({', '.join(users)}): "
+                              "it is not generated")
+        if isinstance(conditioning, list) and total in conditioning:
+            v.problems.append(f"{path}.{total}: a total cannot be a conditioning column (conditioning.columns): it "
+                              "is not trained")
+
+
 def _check_continuous_tail_score(v: _Validator) -> None:
     """The settings only the continuous VAE score has: decoded_values, tail_weight and tail_levels.
 
@@ -869,6 +1017,7 @@ def _validate(v: _Validator) -> None:
     v.boolean("decoding.checks_draw")
     v.number_or_null("decoding.cont_std_max", minimum=0, min_open=True)
     v.number_or_null("decoding.block_std_max_ratio", minimum=0, min_open=True)
+    _validate_derived_columns(v)
 
     # ---- report (HTML report of the synthetic data, last stage)
     v.number("report.corr_threshold", minimum=0, maximum=2)

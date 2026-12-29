@@ -13,6 +13,11 @@ breaks a rule (a text in a number column, for example), DeepSynth stops and says
 and the data owner fixes the data upstream. A setting that changes the values of the input is a temporary exception,
 marked as such: `text_to_number` and `decimal_comma` (step 2).
 
+**Scope: DeepSynth is generic.** Some settings of this plan answer the needs of the data of the current comparison
+(questionnaires whose totals are sums of items) more than the needs of any dataset. They are temporary too:
+`derived_columns` (step 3). Whether they stay will be decided later; until then their code, config comments and docs
+say that they are temporary.
+
 ## Rules for the coding agent
 
 1. Read `rules.md` and `CLAUDE.md`. Never open a data file or a log in `experiments/` without Engin's yes. Explain each
@@ -32,7 +37,7 @@ marked as such: `text_to_number` and `decimal_comma` (step 2).
 |---|---|---|---|
 | 1 | A missing code applies to a whole type | Codes per column | yes |
 | 2 | Text answers are lost, or sorted in the wrong order | The user gives the number of each text answer (temporary) | yes |
-| 3 | A score is generated although it is a formula of its items | Compute it after the generation | yes |
+| 3 | A score is generated although it is a formula of its items | Compute it after the generation (temporary) | yes |
 | 4 | The continuous decoder is used differently from its training | Draw the missing cells first, then the values | yes |
 | 5 | The continuous VAE copies a few columns and neglects the others | Minimum width, equal weight per column, more epochs | yes |
 | 6 | The fusion cannot see the level of an ordinal column | The right expected level | yes |
@@ -179,31 +184,60 @@ settings; `stop` names the column and the count but not the text; `legacy` gives
 
 ## Step 3. Scores computed after the generation
 
-**Where:** `build_dataset.py`, `decode_dataset.py`, `config.py`.
+> **Temporary.** Totals that are sums of items are typical of the questionnaires of the data of the current
+> comparison. DeepSynth is meant to be generic, so `derived_columns` is kept only for now: whether it stays will be
+> decided later. Until then, its code, config comments and docs say that it is temporary.
+
+**Where:** new module `deepsynth/preprocessing/derived_columns.py`, `build_dataset.py`, `decode_dataset.py`,
+`fusion/decode.py` (`decode_synthetic`), `report/generate.py`, `config.py`.
 
 **Problem.** A total score generated next to its items does not match them.
 
-**Fix.** The user gives the formula:
+**Fix.** The total is not generated: it is an end step, computed from the decoded items, only for the result. The
+user gives the formula, in `decoding.derived_columns`:
 
 ```yaml
-derived_columns:
-  <total>: {constant: 0, items: {<item 1>: 1, <item 2>: 1}}
+decoding:
+  derived_columns:
+    <total>:
+      constant: 0
+      items:
+        <item 1>: 1                                           # a number item: its weight
+        <item 2>: {weight: 1, values: {"yes": 1, "no": 0}}    # a text item: its weight and what each answer is worth
 ```
 
-- The items must be typed columns. The total keeps its type in the types file, because the real one is needed for the check
-  and the reports, but `derived_columns` takes it out of the training.
-- `build_dataset` computes the formula for every real patient who has the total and all the items. If one does not match
-  (tolerance 0.000001), it stops and gives the share of patients that match. `score_formula` finds the weights beforehand.
-- After decoding, the total is computed from the synthetic items. If an item is missing, the total is missing.
-- The total stays in the fidelity, distribution and tail reports, real against synthetic.
+- **Training.** The total keeps its type in the types file, but it is taken out of the training. The items are trained
+  as usual (a text item stays a text column for the model: its `values` are used only to compute the total).
+- **Check at the start of `build_dataset`**, on the values as read (before any clipping). It stops, naming the total or
+  the item and never a value of the data, if:
+  - the total or an item is not a typed column of the input;
+  - an item is dropped before training (too many missing cells, one dominant value, column rules): the synthetic data
+    would have no value for it;
+  - a cell of an item is a text without a number in its `values`, or a cell of the total is not a number;
+  - no real patient has the total and all its items, or one of them does not match the formula (tolerance 0.000001):
+    then it gives the share of the patients that match. `score_formula` finds the weights beforehand.
+- **Refused in the config:** a total among its own items, a total used as an item of another total, a total that is a
+  conditioning column.
+- **At the end.** The total is computed from the decoded items and written in `synthetic_data_decoded.csv` only. If an
+  item is missing, the total is missing.
+- **Reports.** Every existing score and section is unchanged: the total is in none of them. A separate section of the
+  report, "Totals computed after generation", compares the real and the synthetic totals with its own metrics, which
+  enter no other score. It reads two files, each total and its items as numbers in original units:
+  `processed/derived_totals_real.csv`, written by `build_dataset`, and `diffusion/derived_totals_synthetic.csv`,
+  written by `decode_synthetic`. Per total:
+  - the distributions, real against synthetic (plot, mean, standard deviation, quantiles, missing share);
+  - the extremes: the share of synthetic patients beyond the real 1st, 5th, 95th and 99th percentiles;
+  - the correlation of the total with each of its items, real against synthetic. An extreme total needs several high
+    items in the same patient, so this shows whether the correlations between the items were kept.
+- An item written back by the column rules (one single value) is in the output, so it is accepted.
+- Without `derived_columns`, no file is added and the report has no such section.
 
-**Why it stays in the reports.** An extreme total needs several high items in the same patient. If the correlations between
-the items are lost, the extreme totals disappear. The total is therefore a good test of these correlations.
+**Value that keeps today's behaviour:** `derived_columns: {}` (required in the config, like every key; a config without it
+stops with a message that gives the line to add).
 
-**Default:** `derived_columns: {}`.
-
-**Tests.** Every synthetic total equals its formula; a wrong formula stops with a share and no value; a missing item; an
-unknown item is refused.
+**Tests.** Every synthetic total equals its formula; a text item is converted by its `values`; a missing item gives a
+missing total; a wrong formula stops with a share and no value; each refusal above; the total is not trained;
+`derived_columns: {}` gives identical outputs; the report section exists only with `derived_columns`.
 
 ## Step 4. The missing cells first, then the values
 

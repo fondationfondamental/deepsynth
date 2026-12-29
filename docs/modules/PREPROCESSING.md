@@ -210,6 +210,47 @@ input:
 - With `text_to_number: {}`, `decimal_comma: false` and `unread_text: legacy`, the processed dataset is the same, byte
   for byte, as before these settings existed; only the warning on the text left is new.
 
+## Totals computed after the generation: `decoding.derived_columns` (`deepsynth/preprocessing/derived_columns.py`)
+
+**Temporary.** Totals that are sums of items are typical of questionnaires, the data of the current comparison.
+DeepSynth is meant to be generic, so this setting is kept for now only; whether it stays will be decided later.
+
+A total generated next to its items does not match them. With this setting it is not generated: it is computed at the
+end from the decoded items.
+
+```yaml
+decoding:
+  derived_columns:           # TEMPORARY ({} = none)
+    <total>:
+      constant: 0
+      items:
+        <item 1>: 1                                           # a number item: its weight
+        <item 2>: {weight: 1, values: {"yes": 1, "no": 0}}    # a text item: its weight and what each answer is worth
+```
+
+total = constant + sum of weight x item. If an item is missing, the total is missing.
+
+- **Training.** The total keeps its type in the types file but is taken out of the training (it is not in
+  `dataset.csv`, in any score, or in `evaluate_tails`). The items are trained as usual: a text item stays a text column
+  for the model, its `values` are used only to compute the total.
+- **Checks in `build_dataset`**, on the cells as read (after `input.text_to_number`, before any clipping). It stops,
+  naming the columns and never a value, if a total or an item is not a typed `cat`, `ord` or `continue` column of the
+  input; if a cell of a total is not a number, or a cell of an item is neither a number nor a text of its `values`
+  (missing codes are missing); if no patient has a total and all its items, or one of them does not match the formula
+  (tolerance 0.000001: it gives the share that match; `deepsynth.analysis.score_formula` finds the weights); and if an
+  item is left out by the column rules, since the synthetic data would have no value for it.
+- **Refused in the config:** a total among its own items, a total that is an item of another total, a total that is
+  a conditioning column. A text of `values` cannot be a number (a number is read as itself).
+- **At the end.** `decode_dataset` computes each total from the decoded items and adds it to
+  `synthetic_data_decoded.csv` only. It also writes the totals and their items, as numbers, in
+  `diffusion/derived_totals_synthetic.csv`; `build_dataset` writes the real ones in `processed/derived_totals_real.csv`.
+- **Report.** Every existing section and score is unchanged. A section of its own, **Totals computed after
+  generation**, compares the two files: the distributions (plot, mean, standard deviation, quantiles, missing share),
+  the share of patients beyond the real 1st, 5th, 95th and 99th percentiles, and the Spearman correlation of each total
+  with each of its items, real against synthetic. An extreme total needs several high items in the same patient, so
+  this shows whether the links between the items were kept.
+- With `derived_columns: {}`, nothing changes: no file, no metadata entry, no report section.
+
 ## Normal scores: `preprocessing.normal_score` (`deepsynth/preprocessing/normal_score.py`)
 
 The models learn bell-curve scores, not original units. Each column gets its own mapping, fitted on its own
@@ -269,6 +310,8 @@ To measure the problem on an existing experiment without rerunning it: `deepsynt
 - `quantile_transformers.pkl`: the fitted normal-score transformer of each continuous and time column (scikit-learn
   or mid-rank, as `normal_scores.json` says).
 - `normal_scores.json`: the normal score of each continuous and time column, and why (see above).
+- `derived_totals_real.csv`: with `decoding.derived_columns` only (temporary), the real totals and their items as
+  numbers (see above); `metadata.json` then also holds the formulas (`derived_columns`).
 
 `decode_dataset` uses `metadata.json` and `quantile_transformers.pkl` to turn the synthetic table back into the
 original units and labels (`diffusion/synthetic_data_decoded.csv`).

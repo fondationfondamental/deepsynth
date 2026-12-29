@@ -260,6 +260,11 @@ decoding:
                               # categorical and ordinal values. false: the most probable one (the joint checks take the
                               # rounded expected ordinal level); true: drawn like the final table, with the settings
                               # above (see docs/modules/DIAGNOSTIC.md, SCIENCE_NOTES.md §25)
+  derived_columns: {}         # TEMPORARY (DeepSynth is meant to be generic): totals computed after the generation,
+                              # constant + sum of weight x item, from the decoded items; a total is not trained and is
+                              # added to synthetic_data_decoded.csv only. {} = none. A total:
+                              #   <total>: {constant: 0, items: {<item 1>: 1, <item 2>: {weight: 1, values: {"yes": 1, "no": 0}}}}
+                              # (see docs/PREPROCESSING.md)
 
 # ---- Report -----------------------------------------------------------------
 # Last stage: diffusion/report.html, the distribution of every variable (real vs synthetic) and the

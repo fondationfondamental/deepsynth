@@ -32,6 +32,7 @@ import numpy as np
 import pandas as pd
 
 from deepsynth.preprocessing.column_rules import OBSERVED_SUFFIX, OBSERVED_YES
+from deepsynth.preprocessing.derived_columns import derived_numbers
 from deepsynth.preprocessing.text_to_number import write_texts_back
 
 def load_encoded(path, meta):
@@ -119,14 +120,23 @@ def write_back(columns: dict[str, object], meta: dict, n_rows: int) -> dict[str,
     return out
 
 
-def decode_dataset(*, input_csv: str, output_csv: str, metadata_json: str, quantile_transformers_pkl: str) -> None:
+def decode_dataset(*, input_csv: str, output_csv: str, metadata_json: str, quantile_transformers_pkl: str,
+                   derived_totals_csv: str | None = None) -> None:
     """Turn an encoded table back into the original units and labels.
+
+    With decoding.derived_columns (TEMPORARY, metadata "derived_columns"), each total is computed from its decoded
+    items and added to the decoded table (see deepsynth/preprocessing/derived_columns.py).
 
     Args:
         input_csv (str): Encoded CSV (same column layout as the processed dataset).
         output_csv (str): Decoded CSV to write.
         metadata_json (str): Metadata JSON written by build_dataset (types and code -> label legends).
         quantile_transformers_pkl (str): Quantile transformers pickle written by build_dataset.
+        derived_totals_csv (str | None): If set and the metadata has totals, also write the totals and their items,
+            as numbers, to this CSV (read by the report).
+
+    Raises:
+        ValueError: If a decoded item of a total cannot be read as a number (see derived_columns.derived_numbers).
     """
 
     with open(metadata_json) as f:
@@ -172,6 +182,15 @@ def decode_dataset(*, input_csv: str, output_csv: str, metadata_json: str, quant
         {name: pd.Series(values, index=df.index) for name, values in columns.items()},
         axis=1,
     )
+    # decoding.derived_columns (TEMPORARY): the totals, from the decoded items, before any text is written back
+    derived = meta.get("derived_columns", {})
+    if derived:
+        numbers = derived_numbers(decoded, derived)
+        for total in derived:
+            decoded[total] = numbers[total]
+        if derived_totals_csv:
+            numbers.to_csv(derived_totals_csv, index=False)
+            print(f"Totals and items -> {derived_totals_csv}")
     # input.text_to_number (TEMPORARY): each number read from a text is written back as that text
     for col, numbers_to_text in meta.get("written_as_text", {}).items():
         if col in decoded.columns:

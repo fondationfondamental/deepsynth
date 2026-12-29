@@ -41,6 +41,8 @@ Output
   <output_qt>   : pickled dict of fitted normal-score transformers (continuous cols;
                   preprocessing.normal_score, see normal_score.py)
   normal_scores.json : the normal score chosen for each column, and why (shown in the report)
+  derived_totals_real.csv : with decoding.derived_columns only (TEMPORARY), the real totals and their items as
+                  numbers; the totals are not trained (see derived_columns.py)
 """
 
 import csv
@@ -59,6 +61,8 @@ from deepsynth.preprocessing.column_rules import (TRAINED, ColumnDecision, add_o
                                                   describe_decisions, judge_columns, not_learned_record,
                                                   written_back_record)
 from deepsynth.preprocessing.data_types_file import check_csv_against_types, read_types_file
+from deepsynth.preprocessing.derived_columns import (DerivedColumns, check_formula_columns, check_formulas,
+                                                     check_items_in_output, derived_columns_from_config, real_numbers)
 from deepsynth.preprocessing.infer_data_types import MAX_ORD_LEVELS
 from deepsynth.preprocessing.missing_values import (MissingValues, blank_missing, check_column_codes, codes_for,
                                                     missing_mask, missing_values_from_config)
@@ -854,6 +858,36 @@ def kept_continuous(df: pd.DataFrame, metadata: pd.Series, cols: list[str], cfg:
     return [c for c in cols if c in trained]
 
 
+def take_out_totals(df: pd.DataFrame, metadata: pd.Series, derived: DerivedColumns,
+                    missing_values: MissingValues) -> tuple[pd.DataFrame, pd.Series, pd.DataFrame]:
+    """Check the totals of decoding.derived_columns (TEMPORARY) on the real data, and take them out of the training.
+
+    The checks use the cells as read (after input.text_to_number, before any clipping), see derived_columns.py.
+
+    Args:
+        df (pd.DataFrame): The merged table (see read_input).
+        metadata (pd.Series): The type of each column.
+        derived (DerivedColumns): decoding.derived_columns (not empty).
+        missing_values (MissingValues): input.missing_values.
+
+    Returns:
+        tuple[pd.DataFrame, pd.Series, pd.DataFrame]: The table and the types without the totals, and the real
+            totals and items as numbers (same rows as the table).
+
+    Raises:
+        ValueError: If a total or an item is not a usable column, holds a cell that cannot be read as a number, or
+            if a real total does not match its formula (names and shares only, never a value).
+    """
+    types = metadata.to_dict()
+    check_formula_columns(derived, types)
+    numbers = real_numbers(df, types, derived, missing_values)
+    check_formulas(numbers, derived)
+    print("Totals computed after the generation, not trained (decoding.derived_columns): "
+          + ", ".join(f"{total} ({len(formula['items'])} items)" for total, formula in derived.items()))
+    totals = list(derived)
+    return df.drop(columns=totals), metadata.drop(totals), numbers
+
+
 def load_raw_continuous(cfg: Config) -> pd.DataFrame:
     """The real continuous values in original units, before any clipping (used by evaluate_tails).
 
@@ -874,6 +908,7 @@ def load_raw_continuous(cfg: Config) -> pd.DataFrame:
     df_merged, metadata = read_input(**settings)
     read_number_answers(df_merged, metadata.to_dict(), settings["text_to_number"], cfg.input.decimal_comma,
                         settings["missing_values"])
+    metadata = metadata.drop(list(derived_columns_from_config(cfg.decoding.derived_columns)))   # not trained
     continuous_cols = metadata[metadata == "continue"].index.tolist()
     continuous_to_numeric(df_merged, continuous_cols, settings["missing_values"])
     continuous_cols = kept_continuous(df_merged, metadata, continuous_cols, cfg)
@@ -886,10 +921,11 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
     Args:
         cfg (Config): The run config (input, preprocessing).
         experiment (Experiment): The experiment folder (writes processed/dataset.csv, metadata.json and
-            quantile_transformers.pkl).
+            quantile_transformers.pkl; derived_totals_real.csv with decoding.derived_columns).
 
     Raises:
-        ValueError: If the input files do not match the format (see the module docstring).
+        ValueError: If the input files do not match the format (see the module docstring), or if the totals of
+            decoding.derived_columns do not hold on the real data (see derived_columns.py).
     """
     inp, pre = cfg.input, cfg.preprocessing
     mode = inp.mode
@@ -908,6 +944,7 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
     max_missing = pre.max_missing
     missing_values = missing_values_from_config(inp.missing_values)
     text_to_number = text_to_number_from_config(inp.text_to_number)      # TEMPORARY, see text_to_number.py
+    derived = derived_columns_from_config(cfg.decoding.derived_columns)   # TEMPORARY, see derived_columns.py
     max_dominance = pre.max_dominance
     clip_lower, clip_upper = pre.clip_percentiles
     normal_score = pre.normal_score
@@ -944,6 +981,13 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
     if describe_reading(reading):
         print(describe_reading(reading))
     check_unread_text(reading.unread, inp.unread_text)
+
+    # Totals of decoding.derived_columns (TEMPORARY): checked on the real data, not trained, computed after decoding
+    real_totals = None
+    if derived:
+        df_merged, metadata, real_totals = take_out_totals(df_merged, metadata, derived, missing_values)
+        continuous_cols, cat_cols, ord_cols = ([c for c in cols if c not in derived]
+                                               for cols in (continuous_cols, cat_cols, ord_cols))
 
     continuous_to_numeric(df_merged, continuous_cols, missing_values)
     decisions, helpers = [], []
@@ -1019,6 +1063,8 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
     removed = (set(cat_cols) - set(cat_cols_f)) | (set(ord_cols) - set(ord_cols_f))
     if removed:
         metadata = metadata.drop(list(removed), errors="ignore")
+    if derived:                        # every item must be in the output: trained, or written back
+        check_items_in_output(derived, continuous_cols + cat_cols_f + ord_cols_f + list(written_back_record(decisions)))
 
     X_cat, cat_cards, cat_legends = encode_categorical(df_merged, cat_cols_f, missing_values)
     X_ord, ord_cards, ord_legends = encode_ordinal(df_merged, ord_cols_f, missing_values)
@@ -1064,6 +1110,11 @@ def build_dataset(cfg: Config, experiment: Experiment) -> None:
     written_as_text = written_as_text_record(reading, continuous_cols + ord_cols_f)
     if written_as_text:                # only with input.text_to_number: the other metadata files stay as before
         meta["written_as_text"] = written_as_text                # number -> text, written back by decode_dataset
+    if derived:                        # only with decoding.derived_columns: the other metadata files stay as before
+        meta["derived_columns"] = derived                        # computed by decode_dataset from the decoded items
+        real_totals.insert(0, patient_id_name, df_merged[patient_id_name])
+        real_totals.to_csv(experiment.derived_totals_real_csv, index=False)
+        print(f"Real totals and items saved to {experiment.derived_totals_real_csv}")
     if keep_dominant:
         meta["column_rules"] = "keep_dominant"
         meta["not_learned"] = not_learned_record(decisions)     # names, rules and counts, no value

@@ -481,11 +481,13 @@ def test_a_missing_tail_weighting_block_is_rejected(tmp_path: Path) -> None:
     assert "diffusion.tail_weighting" in _load_with(tmp_path, change)
 
 
-def test_every_config_of_the_project_keeps_uniform_batches() -> None:
-    """The block added to the configs keeps today's training: alpha 0 (configs/tails/ holds the tail experiments)."""
+def test_the_configs_of_the_repository_keep_uniform_batches() -> None:
+    """The example config and the test config keep today's training: alpha 0.
+
+    Only the configs tracked in the repository are checked. The user's own configs (configs/, not tracked by git)
+    are experiments: a run may use the tail weighting on purpose.
+    """
     root = Path(__file__).resolve().parents[1]
-    for path in [*root.glob("configs/**/*.config.yaml"), root / "tests/fixtures/pipeline.config.yaml"]:
-        if path.parent.parent.name == "tails":
-            continue
+    for path in (root / "run.config.example.yaml", root / "tests/fixtures/pipeline.config.yaml"):
         cfg = yaml.safe_load(path.read_text(encoding="utf-8"))
         assert cfg["diffusion"]["tail_weighting"]["alpha"] == 0.0, path

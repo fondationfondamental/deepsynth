@@ -16,7 +16,7 @@ from deepsynth.preprocessing.build_dataset import (_Keys, build_dataset, continu
                                                    load_raw_continuous)
 from deepsynth.preprocessing.infer_data_types import infer_file, main, parse_args
 from deepsynth.preprocessing.missing_values import (blank_missing, check_column_codes, codes_for, missing_mask,
-                                                    missing_values_from_config)
+                                                    missing_values_from_config, read_as_number)
 from test_pipeline_smoke import FIXTURE, N_PATIENTS, _fake_columns, _tiny_config, _write_csv
 
 NO_CODES = {"cat": [], "ord": [], "continue": [], "heure": [], "columns": {}}
@@ -48,6 +48,27 @@ def test_a_number_code_matches_every_way_of_writing_it() -> None:
 def test_a_code_written_as_text_in_the_config_is_still_a_number() -> None:
     """The code "-1" (text in the YAML) matches the cell "-1.0", as the number -1 does."""
     assert missing_mask(_cells(["-1.0", "2"]), ("-1",)).tolist() == [True, False]
+
+
+@pytest.mark.parametrize("value, expected", [
+    (-1, -1.0), (2.5, 2.5), (np.int64(3), 3.0), ("-1", -1.0), (" -1.0 ", -1.0), ("1e3", 1000.0), (".5", 0.5),
+    ("90_81", None), ("1_000", None), ("NR", None), ("0,85", None), ("", None), ("  ", None),
+    (None, None), (True, None), (float("nan"), None), ("nan", None),
+])
+def test_a_value_is_a_number_as_the_cells_are_read(value: object, expected: float | None) -> None:
+    """Numbers and number texts are numbers; a digit group with an underscore (a number for Python's float(), not
+    for the cells), a word, a decimal comma, an empty text, None, true and not-a-number are not.
+
+    Args:
+        value (object): A code, a text of the config or a cell.
+        expected (float | None): Its number, or None.
+    """
+    assert read_as_number(value) == expected
+
+
+def test_a_text_code_with_an_underscore_matches_that_text() -> None:
+    """The code "90_81" is text, as the cell is: it matches "90_81", not the cell 9081."""
+    assert missing_mask(_cells(["90_81", " 90_81 ", "9081", "90"]), ("90_81",)).tolist() == [True, True, False, False]
 
 
 def test_a_text_code_matches_that_text_only() -> None:

@@ -21,11 +21,13 @@ Always missing, whatever the config: an empty or blank cell, and "#NOM?" (an Exc
 reads NA, N/A, NaN, null, None and #N/A as missing.
 
 A code and a cell are compared as numbers when both are numbers (-1, "-1", "-1.0" and " -1 " are the same),
-otherwise as text, without the surrounding spaces ("NR" matches "NR" only).
+otherwise as text, without the surrounding spaces ("NR" matches "NR" only). A number is what pandas reads as one
+(read_as_number): "90_81" is text, although Python's float() reads it as 9081.
 
 This is about the input only. The processed dataset always writes missing as -1 (cat/ord codes) or as an
 empty cell (continuous and time columns), whatever the codes of the input.
 
+    read_as_number(value)                           a code, a text of the config or a cell as a number, as cells are read
     missing_mask(values, codes)                     True where a cell is missing
     blank_missing(values, codes)                    the values, missing cells set to NaN
     codes_for(missing_values, column_type, column)  the codes of one column: its type's, then its own
@@ -33,6 +35,7 @@ empty cell (continuous and time columns), whatever the codes of the input.
     check_column_codes(missing_values, columns)     refuse codes given to a column that is not a typed input column
 """
 
+import math
 from collections.abc import Iterable, Mapping, Sequence
 from types import SimpleNamespace
 
@@ -49,19 +52,25 @@ ColumnCodes = Mapping[str, Sequence[MissingCode]]     # column name -> its own c
 MissingValues = Mapping[str, Sequence[MissingCode] | ColumnCodes]
 
 
-def _as_number(code: MissingCode) -> float | None:
-    """The code as a number, or None if it is text that is not a number.
+def read_as_number(value: object) -> float | None:
+    """The value as a number, as the cells of the input are read (pandas.to_numeric), or None if it is text.
+
+    The config and the cells must agree on what is a number. Python's float() also reads "90_81" as 9081 (digits
+    grouped by an underscore), which the cells never do: such a text could then be neither a missing code nor a text
+    answer.
 
     Args:
-        code (MissingCode): One missing code.
+        value (object): A code or a text of the config, or one cell.
 
     Returns:
-        float | None: The number, or None.
+        float | None: The number, or None if it is not one (text, empty, true/false, None, or a not-a-number).
     """
-    try:
-        return float(code)
-    except (TypeError, ValueError):
+    if value is None or isinstance(value, bool):
         return None
+    if isinstance(value, (int, float, np.integer, np.floating)):
+        return None if math.isnan(value) else float(value)
+    number = pd.to_numeric(pd.Series([str(value).strip()]), errors="coerce").iloc[0]
+    return None if pd.isna(number) else float(number)
 
 
 def missing_mask(values: pd.Series, codes: Sequence[MissingCode]) -> pd.Series:
@@ -77,8 +86,8 @@ def missing_mask(values: pd.Series, codes: Sequence[MissingCode]) -> pd.Series:
     absent = values.isna()
     text = values.astype(str).str.strip()
     missing = absent | text.isin(ALWAYS_MISSING_TEXT)
-    numbers = [n for n in (_as_number(c) for c in codes) if n is not None]
-    words = [str(c).strip() for c in codes if _as_number(c) is None]
+    numbers = [n for n in (read_as_number(c) for c in codes) if n is not None]
+    words = [str(c).strip() for c in codes if read_as_number(c) is None]
     if numbers:
         missing |= pd.to_numeric(text.where(~absent), errors="coerce").isin(numbers)
     if words:

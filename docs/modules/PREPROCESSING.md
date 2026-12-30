@@ -190,9 +190,12 @@ input:
 - **`text_to_number`** is applied first, before the column rules and the encoding, in `continue` and `ord` columns
   only. Texts are compared without the spaces around them. The cell becomes the number, so `>60` is trained as the
   highest value. Column c shows that this also gives the order of an ordinal column written in words.
-- **Refused:** two texts of one column with the same number, a text that is already a number, a column that is not
-  a typed `continue` or `ord` column, and a text or a number that is a missing code of the column. A text that means
-  "unknown" is a missing code (`input.missing_values.columns`), not a number.
+- **Refused:** a text that is already a number, a column that is not a typed `continue` or `ord` column, and a text
+  or a number that is a missing code of the column. A text that means "unknown" is a missing code
+  (`input.missing_values.columns`), not a number. A number is what the cells are read as (pandas): `90_81` is a text,
+  although Python reads it as 9081. The same holds for the missing codes.
+- **Several spellings, one number:** `{"71-80": 75.5, "71 - 80": 75.5}` is accepted. The first spelling listed that
+  the data holds is the one written back.
 - **Written back.** `metadata.json` keeps, per column, the numbers to write back as their text (`written_as_text`).
   `decode_dataset` writes the text in place of the number in `synthetic_data_decoded.csv`, unless the real data also
   held that number written as a number: then the number is written. A continuous value is written back only when it

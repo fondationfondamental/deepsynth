@@ -18,7 +18,7 @@ from deepsynth.preprocessing.build_dataset import build_dataset, encode_ordinal,
 from deepsynth.preprocessing.decode_dataset import decode_dataset
 from deepsynth.preprocessing.text_to_number import (check_text_columns, check_unread_text, number_as_cell,
                                                     read_number_answers, text_to_number_from_config,
-                                                    write_texts_back)
+                                                    write_texts_back, written_back_texts)
 from test_pipeline_smoke import FIXTURE, N_PATIENTS, _fake_columns, _tiny_config, _write_csv
 
 NO_CODES = {"cat": [], "ord": [], "continue": [], "heure": [], "columns": {}}
@@ -110,6 +110,35 @@ def test_only_numbers_not_written_as_numbers_are_written_back_as_text() -> None:
     texts = {"x": {"0 = never": 0.0, "10 = always": 10.0, "unused": 7.0}}
     reading = read_number_answers(table, {"x": "ord"}, texts, False, NO_CODES)
     assert reading.written_as_text == {"x": {"0": "0 = never"}}
+
+
+def test_the_first_spelling_listed_that_the_data_holds_is_written_back() -> None:
+    """Three spellings of 75.5; the first one listed is in no cell: the second one is written back. Every spelling
+    the data holds becomes 75.5."""
+    table = _table(score=["71 - 80", "71-80", "55"])
+    texts = {"score": {"80-71": 75.5, "71-80": 75.5, "71 - 80": 75.5}}
+    reading = read_number_answers(table, {"score": "continue"}, texts, False, NO_CODES)
+    assert table["score"].tolist() == ["75.5", "75.5", "55"]
+    assert reading.written_as_text == {"score": {"75.5": "71-80"}}
+
+
+@pytest.mark.parametrize("found, written, expected", [
+    ({"a", "b"}, [], {"1": "a"}),
+    ({"b"}, [], {"1": "b"}),
+    ({"a", "b"}, [1.0], {}),
+    (set(), [], {}),
+])
+def test_written_back_texts(found: set, written: list, expected: dict) -> None:
+    """"a" and "b" are both 1, "c" is 2 and in no cell: the first text the data holds is written back; none when the
+    data also holds 1 as a number, or holds none of the texts.
+
+    Args:
+        found (set): The texts the cells hold.
+        written (list): The other cells, as numbers.
+        expected (dict): Number -> text written back.
+    """
+    texts = {"a": 1.0, "b": 1.0, "c": 2.0}
+    assert written_back_texts(texts, found, pd.Series(written, dtype=float)) == expected
 
 
 def test_a_number_is_written_as_a_cell_of_the_input() -> None:
@@ -241,8 +270,6 @@ def test_a_config_without_the_key_says_how_to_keep_its_behaviour(key: str, line:
     ({"text_to_number": {"lab": {">60": True}}}, "input.text_to_number.lab.>60: expected a number"),
     ({"text_to_number": {"lab": {">60": "61"}}}, "input.text_to_number.lab.>60: expected a number"),
     ({"text_to_number": {"lab": {">60": float("nan")}}}, "input.text_to_number.lab.>60: expected a number"),
-    ({"text_to_number": {"lab": {">60": 61, "more than 60": 61}}},
-     "input.text_to_number.lab: '>60' and 'more than 60' have the same number 61"),
     ({"text_to_number": {"lab": {">60": 61, " >60": 62}}},
      "input.text_to_number.lab: '>60' and ' >60' are the same text"),
     ({"decimal_comma": "yes"}, "input.decimal_comma: expected true or false"),
@@ -250,8 +277,8 @@ def test_a_config_without_the_key_says_how_to_keep_its_behaviour(key: str, line:
 ])
 def test_invalid_settings_are_refused(keys: dict, message: str, tmp_path: Path) -> None:
     """Not a mapping, a name not in lower case, a column without texts, a text that is a number or empty, a number
-    that is not a finite number, two texts with one number, two texts equal without their spaces, and invalid values
-    of decimal_comma and unread_text.
+    that is not a finite number, two texts equal without their spaces, and invalid values of decimal_comma and
+    unread_text.
 
     Args:
         keys (dict): The input keys to set.
@@ -271,6 +298,38 @@ def test_the_map_is_read_as_plain_dicts(tmp_path: Path) -> None:
     """
     cfg = _load_with(tmp_path, text_to_number={"lab": {">60": 61, "0.5 = half": 0.5}})
     assert text_to_number_from_config(cfg.input.text_to_number) == {"lab": {">60": 61.0, "0.5 = half": 0.5}}
+
+
+def test_several_spellings_of_one_answer_can_have_the_same_number(tmp_path: Path) -> None:
+    """"71-80" and "71 - 80" mean the same range: both are accepted with the number 75.5.
+
+    Args:
+        tmp_path (Path): Temporary folder (pytest fixture).
+    """
+    cfg = _load_with(tmp_path, text_to_number={"score": {"71-80": 75.5, "71 - 80": 75.5, "80-71": 75.5}})
+    assert text_to_number_from_config(cfg.input.text_to_number) == {
+        "score": {"71-80": 75.5, "71 - 80": 75.5, "80-71": 75.5}}
+
+
+@pytest.mark.parametrize("text", ["90_81", "1_000"])
+def test_a_text_with_an_underscore_is_a_text_answer(text: str, tmp_path: Path) -> None:
+    """Python's float() reads "90_81" as 9081, the cells are not: the config accepts it as a text answer.
+
+    Args:
+        text (str): A text that Python's float() reads as a number.
+        tmp_path (Path): Temporary folder (pytest fixture).
+    """
+    cfg = _load_with(tmp_path, text_to_number={"score": {text: 85.5}})
+    assert text_to_number_from_config(cfg.input.text_to_number) == {"score": {text: 85.5}}
+
+
+def test_a_text_with_an_underscore_is_read_as_its_number() -> None:
+    """The cell "90_81" is read through the map, and is not text left."""
+    table = _table(score=["90_81", "55", np.nan])
+    reading = read_number_answers(table, {"score": "continue"}, {"score": {"90_81": 85.5}}, False, NO_CODES)
+    assert table["score"].tolist()[:2] == ["85.5", "55"]
+    assert reading.mapped == {"score": 1}
+    assert reading.unread == {}
 
 
 # ---------------------------------------------------------------------------

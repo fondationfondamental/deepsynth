@@ -159,7 +159,8 @@ text_to_number:
 - A text that means "unknown" goes in the missing codes of the column (step 1), not here.
 - The map is saved in `metadata.json`. `decode_dataset` writes the text back, unless the real data also held that number
   written as a number: then the number is written.
-- Two texts of one column cannot have the same number: refused.
+- Several spellings of one answer can have the same number (`"71-80"` and `"71 - 80"`): the first one listed that the
+  data holds is written back. (At first two texts with one number were refused; real data had such spellings.)
 
 **Fix 2: `input.decimal_comma`** (`false` by default). `true`: in `continue` and `ord` columns, a cell with digits, one
 comma and digits is a decimal number (`0,85` is 0.85). A cell with a comma **and** a point is never converted.

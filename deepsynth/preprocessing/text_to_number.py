@@ -28,11 +28,13 @@ printing any value.
   before: "<5" is read as 5), in an ord column every level is sorted as text. legacy prints the columns and their
   counts; stop raises an error with them. Neither ever shows the text.
 - decode_dataset writes the text back in place of its number, unless the real data also held that number written as a
-  number (then the number is written).
+  number (then the number is written). Several spellings of one answer can have the same number ("71-80" and
+  "71 - 80"): the first one listed that the data holds is written back.
 
     text_to_number_from_config(block)                                    input.text_to_number as plain dicts
     check_text_columns(text_to_number, types, dropped, missing_values)   refuse a map that cannot be applied
     read_number_answers(table, types, text_to_number, decimal_comma, missing_values)   apply it, in place
+    written_back_texts(texts, found, written)                            number -> the text decode_dataset writes back
     check_unread_text(unread, setting)                                   alert, or stop, on the text left
     written_as_text_record(reading, columns)                             what decode_dataset writes back
 """
@@ -76,21 +78,6 @@ def number_as_cell(number: float) -> str:
         str: Its text.
     """
     return str(int(number)) if float(number).is_integer() else repr(float(number))
-
-
-def _as_number(cell: str) -> float | None:
-    """The cell as a number, or None if it is text.
-
-    Args:
-        cell (str): One cell, without spaces around.
-
-    Returns:
-        float | None: The number, or None.
-    """
-    try:
-        return float(cell)
-    except ValueError:
-        return None
 
 
 def text_to_number_from_config(block: SimpleNamespace) -> dict[str, dict[str, float]]:
@@ -142,6 +129,26 @@ def check_text_columns(text_to_number: TextMap, types: Mapping[str, str], droppe
         raise ValueError("input.text_to_number:\n  " + "\n  ".join(problems))
 
 
+def written_back_texts(texts: Mapping[str, float], found: set[str], written: pd.Series) -> dict[str, str]:
+    """The text to write back in place of each number of one column: the first text listed that the data holds.
+
+    A number that the data also holds written as a number is not written back (the number stays).
+
+    Args:
+        texts (Mapping[str, float]): The column's texts (spaces around removed) and their numbers, in config order.
+        found (set[str]): The texts that the column's cells hold.
+        written (pd.Series): The column's other observed cells, as numbers (NaN where not a number).
+
+    Returns:
+        dict[str, str]: Number (as a cell, see number_as_cell) -> its text.
+    """
+    numbers_to_text: dict[str, str] = {}
+    for text, number in texts.items():
+        if text in found and not written.eq(float(number)).any():
+            numbers_to_text.setdefault(number_as_cell(number), text)
+    return numbers_to_text
+
+
 def read_number_answers(table: pd.DataFrame, types: Mapping[str, str], text_to_number: TextMap,
                         decimal_comma: bool, missing_values: MissingValues) -> NumberReading:
     """Read the text answers of the continue and ord columns as numbers, in place, and count the text left.
@@ -173,8 +180,7 @@ def read_number_answers(table: pd.DataFrame, types: Mapping[str, str], text_to_n
         plain = cells[~is_mapped].where(~is_comma[~is_mapped], cells[~is_mapped].str.replace(",", ".", regex=False))
         written = pd.to_numeric(plain, errors="coerce")
         found = set(cells[is_mapped])
-        reading.written_as_text[column] = {number_as_cell(n): text for text, n in texts.items()
-                                           if text in found and not written.eq(float(n)).any()}
+        reading.written_as_text[column] = written_back_texts(texts, found, written)
         if is_mapped.any():
             table.loc[cells.index[is_mapped], column] = cells[is_mapped].map(lambda t: number_as_cell(texts[t]))
             reading.mapped[column] = int(is_mapped.sum())

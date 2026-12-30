@@ -28,6 +28,7 @@ from types import SimpleNamespace
 
 import yaml
 
+from deepsynth.preprocessing.missing_values import read_as_number
 from deepsynth.utils.search_grid import SEARCH_KEYS
 from deepsynth.utils.score_config import DECODED_VALUES, SCORE_KEYS
 from deepsynth.utils.training_config import (BETA_ERROR_SIGNS, MISSING_HEAD_INPUTS, ORDINAL_EXPECTED_LEVELS,
@@ -625,19 +626,15 @@ def _column_name_problem(path: str, name: object) -> str | None:
 def _is_text_answer(text: object) -> bool:
     """Whether a key of input.text_to_number can be a text answer: non-empty text that is not a number.
 
+    A number is what the cells of the input are read as (read_as_number): "90_81" is a text answer.
+
     Args:
         text (object): The key, as read from the YAML file.
 
     Returns:
         bool: True if it is valid.
     """
-    if not isinstance(text, str) or not text.strip():
-        return False
-    try:
-        float(text)
-    except ValueError:
-        return True
-    return False
+    return isinstance(text, str) and bool(text.strip()) and read_as_number(text) is None
 
 
 def _is_finite_number(value: object) -> bool:
@@ -653,7 +650,7 @@ def _is_finite_number(value: object) -> bool:
 
 
 def _validate_text_answers(v: _Validator, path: str, column: str, texts: object) -> None:
-    """One column of input.text_to_number: text -> number, two texts never with the same number.
+    """One column of input.text_to_number: text -> number. Several spellings can have the same number.
 
     Args:
         v (_Validator): The validator holding the raw config; it collects the problems.
@@ -667,7 +664,7 @@ def _validate_text_answers(v: _Validator, path: str, column: str, texts: object)
         v.problems.append(f"{key}: expected the texts of the column with their numbers, e.g. {{\">60\": 61}}, "
                           f"got {texts!r}")
         return
-    seen_texts, seen_numbers = {}, {}
+    seen_texts = {}
     for text, number in texts.items():
         v.used.add(f"{key}.{text}")
         if not _is_text_answer(text):
@@ -682,10 +679,6 @@ def _validate_text_answers(v: _Validator, path: str, column: str, texts: object)
             v.problems.append(f"{key}: {seen_texts[stripped]!r} and {text!r} are the same text (spaces around are "
                               "removed)")
         seen_texts[stripped] = text
-        if float(number) in seen_numbers:
-            v.problems.append(f"{key}: {seen_numbers[float(number)]!r} and {text!r} have the same number {number}: "
-                              "two texts of one column cannot have the same number")
-        seen_numbers[float(number)] = text
 
 
 def _validate_text_cells(v: _Validator) -> None:

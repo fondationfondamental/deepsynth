@@ -25,7 +25,7 @@ from test_diffusion_search_tails import _load_with
 N_COLS = 3
 K = 2
 TRAINING = dict(val_ratio=0.2, mask_weight=0.1, ssim_mask_threshold=0.5, ssim_alpha=0.5, ssim_min_batch=8,
-                mean_anchor_weight=0.05, gumbel_tau=0.5)
+                mean_anchor_weight=0.05, gumbel_tau=0.5, reconstruction_average="cells")
 SCORE = dict(marginal_distance_weight=1.0, association_weight=1.0, val_loss_weight=0.3, kld_gap_weight=0.3,
              dead_dims_weight=0.3, latent_variance_weight=0.15, latent_independence_weight=0.15,
              dead_dim_threshold=0.05, elbo_beta=1.0, decoded_values="mean", tail_weight=0.0, tail_levels=[0.05])

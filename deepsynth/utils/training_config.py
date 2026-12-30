@@ -34,3 +34,9 @@ BETA_ERROR_SIGNS = ("target_minus_kld", "kld_minus_target")
 # pattern of missing cells, so the head can copy the pattern (the behaviour before this setting). latent: the latent
 # only; the decoding then draws the missing cells first and decodes the values with that pattern.
 MISSING_HEAD_INPUTS = ("latent_and_pattern", "latent")
+
+# vae.continuous_training.reconstruction_average: how the likelihood term of the continuous VAE averages its cells
+# (deepsynth/vae_continue/model.py, vae_loss). cells: one average over all observed cells, so a column with few
+# observed cells weighs little (the behaviour before this setting). columns: each column averaged over its own
+# observed cells, then the columns averaged, so every column weighs the same.
+RECONSTRUCTION_AVERAGES = ("cells", "columns")

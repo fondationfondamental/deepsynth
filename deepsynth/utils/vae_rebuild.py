@@ -44,7 +44,9 @@ def read_sizes(state, n_num=None):
                                              (categorical and/or ordinal columns);
             n_gmm_components                 if the VAE has a mixture head (continuous VAE);
             missing_head_input               "latent" if its missing-cell head reads the latent only
-                                             (continuous VAE; absent otherwise, the model's default).
+                                             (continuous VAE; absent otherwise, the model's default);
+            min_component_std                the smallest width of a mixture component, if it was saved
+                                             (continuous VAE trained with a minimum above 0).
 
     Raises:
         ValueError: if a size cannot be read from the weights.
@@ -70,6 +72,11 @@ def read_sizes(state, n_num=None):
     # a model saved before this setting has the head on the decoder state: the default, so nothing is added
     if "dec_mask_latent.0.weight" in state:
         sizes["missing_head_input"] = "latent"
+
+    # smallest width of a mixture component of the continuous VAE (vae.continuous_training.min_component_std):
+    # saved only when above 0, so a model saved without it (before the setting, or with 0) gets nothing added
+    if "saved_min_component_std" in state:
+        sizes["min_component_std"] = float(state["saved_min_component_std"])
     return sizes
 
 

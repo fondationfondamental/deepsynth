@@ -292,7 +292,11 @@ changes with the random seed.
   column over its observed cells, then the average over the columns that have an observed cell in the batch. It applies to
   the likelihood term, in training, in validation and in the score of the search. The other terms do not change.
 
-Both are saved with the checkpoint. The number of epochs is already a setting.
+The minimum is saved with the checkpoint when it is above 0 (`saved_min_component_std`) and read back when the model
+is rebuilt, so every later step decodes with the width the model was trained with. The average only acts in training;
+it is recorded in the experiment's copy of the config. The number of epochs is already a setting. At `0` and `cells`
+every output of a run is byte-identical to before (checked on the fake pipeline: 126 of 133 files identical, the
+others are the config copy, the logs and the two new columns of `run_metrics.csv`).
 
 **Test on made-up data:** about 2,300 patients, 19 columns, 0 to 94 % missing, the network of the base config and
 close to its training settings (patience 8 with 60 epochs, 20 with 150). The results are for **new** patients, not used for the training:
@@ -326,11 +330,15 @@ long enough.
 **Measure it in every run.** Add to `check_continuous_vae`: per column, the Spearman correlation between the real value and
 (a) the mean, (b) one draw, decoded from the same patient's latent. `own_correlation` in
 `analysis/decoder_mask_check.py` already computes it. Print names and correlations only, and add the lowest one to the
-metrics of the training runs. It does not change the selection yet.
+metrics of the training runs. It does not change the selection yet. Done in `vae_continue/own_correlation.py`
+(`own_correlation` moved there): `check_continuous_vae` prints one line per column, `run_metrics.csv` gets
+`own_correlation_lowest_mean` and `own_correlation_lowest_draw`.
 
-**Tests.** The defaults give identical outputs; every width is at least the minimum; with `columns`, repeating the
-observed cells of one column does not change its weight; a column with no observed cell in a batch does not give NaN; the
-settings are read back from the checkpoint.
+**Tests** (`tests/test_component_width_and_column_average.py`). The defaults give identical outputs; every width is at
+least the minimum; with `columns`, repeating the observed cells of one column does not change its weight; a column with no
+observed cell in a batch does not give NaN; the minimum is read back from the checkpoint; the search score uses the
+average of the training; the measure leaves the global random state unchanged; a config without the keys gives the
+lines to add.
 
 ## Step 6. The expected level of an ordinal column
 

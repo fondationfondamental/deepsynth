@@ -13,6 +13,7 @@ deepsynth/vae_continue/
 ├── search.py        the step search_continuous_vae: phased search of the settings, and the score
 ├── train.py         the step train_continuous_vae: final training, several runs (one seed each)
 ├── reconstruct.py   the step check_continuous_vae: decodes the latents of the chosen run back to a table
+├── own_correlation.py  how well each column of each real patient is rebuilt from the patient's own latent
 └── decode.py        decode_continuous_latents: decodes latents to a table (used by deepsynth/fusion/decode.py)
 ```
 
@@ -52,7 +53,8 @@ Decoder
       ->  mixture heads, each Linear -> ReLU -> Linear, K components per variable (K = gmm_components):
             pi logits         (B, n_num, K)
             means mu_k        (B, n_num, K)
-            log sigma_k       (B, n_num, K), clamped to [-5, 5]
+            log sigma_k       (B, n_num, K), clamped to [-5, 5]; with min_component_std > 0 the width
+                              becomes exp(log sigma_k) + min_component_std
       ->  mask head (is the value observed?), by vae.continuous_training.missing_head_input:
             latent_and_pattern: ReLU -> Linear(hidden_dim -> n_num), on the decoder state (z and the masks)
             latent:             Linear(z_dim -> hidden_dim) -> ReLU -> Linear(hidden_dim -> n_num), on z only
@@ -84,6 +86,27 @@ The two heads have different layer names, so the saved weights tell which one a 
 The setting changes the network: the continuous VAE must be trained again. `latent_and_pattern` keeps the results
 of a config, byte for byte.
 
+### The smallest width of a component: `vae.continuous_training.min_component_std`
+
+Each value is given by a mixture of bell curves; `log sigma_k` sets their widths. In the loss, a narrower curve on
+the right value always scores better, without limit (a known property of models with free widths: Mattei &
+Frellsen 2018, arXiv:1802.04826). The model then gains more by copying a few columns almost exactly than by learning
+the others, and which columns it neglects changes with the seed. With `min_component_std` above 0:
+
+```
+width = exp(log sigma_k) + min_component_std        (in normal scores; log sigma_k still clamped to [-5, 5])
+```
+
+Example with 0.2: a curve the network wants at width 0.01 gets 0.21, so copying one column very precisely no longer
+outweighs the others. It is done in `decode_from_latent`, the one function that training, the checks, the search,
+the fusion and the generation all call, so they all use the same widths. Too large a minimum blurs the values
+(see the test in `docs/INPUT_AND_DECODER_FIXES_PLAN.md`).
+
+`0` (the value of every config written before the setting): nothing is added, the network and its saved weights are
+those of before, byte for byte. Above 0 the minimum is saved with the weights (`saved_min_component_std`) and read
+back when the model is rebuilt (`deepsynth/utils/vae_rebuild.py`), so a model is always decoded with the minimum it
+was trained with. The setting changes the training: the continuous VAE must be trained again.
+
 The model also has a layer `corr_mix` (n_num x n_num, initialised to the identity) applied to the mixture mean
 `sum_k pi_k * mu_k`. The loss never uses that output, so `corr_mix` is not trained and stays the identity: it has
 no effect.
@@ -96,7 +119,16 @@ L = rec_num + mean_anchor_weight * rec_num_mean + beta * KLD + mask_weight * mas
 ```
 
 - `rec_num`: negative log-likelihood of each observed value under its Gaussian mixture,
-  `-log sum_k pi_k * N(x | mu_k, sigma_k)`.
+  `-log sum_k pi_k * N(x | mu_k, sigma_k)`, averaged as `vae.continuous_training.reconstruction_average` says
+  (`observed_average`):
+  - `cells` (every config written before the setting): one average over all observed cells of the batch. A column
+    with 10 % of its cells observed weighs ten times less than a full column.
+  - `columns`: each column is averaged over its own observed cells, then the columns are averaged; a column with no
+    observed cell in the batch is left out. Every column weighs the same, whatever its share of missing values.
+
+  Example, a batch with column A observed in 2 rows (errors 1 and 3) and column B in 6 rows (error 5 each): `cells`
+  gives (1 + 3 + 6 x 5) / 8 = 4.25, `columns` gives (2 + 5) / 2 = 3.5. It applies to `rec_num` only, in training,
+  in validation and in the score of the search; the other terms do not change.
 - `rec_num_mean` ("mean anchor"): squared error between the mixture mean `sum_k pi_k * mu_k` and the observed value.
 - `KLD`: `-1/2 * mean(1 + logvar - mu^2 - exp(logvar))`, the mean over the batch and the latent dimensions.
 - `mask_loss`: BCE of the mask head against the presence masks.
@@ -127,8 +159,9 @@ L = rec_num + mean_anchor_weight * rec_num_mean + beta * KLD + mask_weight * mas
   the training and validation losses (early stopping), not of the ELBO that scores the search candidates.
 
 `mean_anchor_weight`, `gumbel_tau`, `gmm_components`, `mask_weight`, `ssim_mask_threshold`, `ssim_alpha`,
-`ssim_min_batch`, `quantile_loss_weight`, `quantile_tail_share`, `quantile_tail_boost` and `missing_head_input` are in
-`vae.continuous_training`; `corr_ssim_weight` comes from the search.
+`ssim_min_batch`, `quantile_loss_weight`, `quantile_tail_share`, `quantile_tail_boost`, `missing_head_input`,
+`min_component_std` and `reconstruction_average` are in `vae.continuous_training`; `corr_ssim_weight` comes from the
+search.
 
 ## The β controller (`model.py`, `train_vae`)
 
@@ -178,7 +211,8 @@ is not trained again (its result is kept in memory during the step).
 ```
 score = marginal_distance_weight   * mean Wasserstein-1 distance between the real and the reconstructed variables
       + association_weight         * normalised Frobenius norm of the difference of their correlation matrices
-      + val_loss_weight            * validation loss (the VAE loss with beta = elbo_beta)
+      + val_loss_weight            * validation loss (the VAE loss with beta = elbo_beta, rec_num averaged as
+                                     in training: reconstruction_average)
       + kld_gap_weight             * |KLD - target_kld| / target_kld
       + dead_dims_weight           * share of latent dimensions whose KL is below dead_dim_threshold
       + latent_variance_weight     * (1 - v / (v + 1)),   v = mean variance of mu per dimension
@@ -214,7 +248,10 @@ Outputs, in `vae_continue/`:
 - `trained_model/latents/latents_run<k>.npy`: the latents of every patient for run k, a sample
   `z = mu + eps * sigma` (not `mu`, unlike the categorical VAE);
 - `trained_model/train_config.json`: the column lists, used to decode;
-- `run_metrics.csv`: one row per run (score, metrics, `beta_ok`).
+- `run_metrics.csv`: one row per run (score, metrics, `beta_ok`), with `own_correlation_lowest_mean` and
+  `own_correlation_lowest_draw`: the lowest own correlation of the run's columns (see the reconstruction check). They
+  are recorded only; they do not change which run is used. The log gives, for each run, these two values and their
+  columns.
 
 **Which run is used later:** every later step takes the run with the lowest score among the valid ones
 (`deepsynth/utils/vae_runs.py`). Each run is a different network, so its latents are always decoded with its own
@@ -230,6 +267,17 @@ With `missing_head_input: latent`, the missing values are chosen first and the d
 Seed: `decoding.seed`. The sizes of the network (`hidden_dim`, `z_dim`, number of mixture components) are read
 from the shapes of the saved weights (`deepsynth/utils/vae_rebuild.py`), and loading is strict: a mismatch stops
 the step.
+
+Then it prints the **own correlation** of every column (`own_correlation.py`): the Spearman correlation between each
+real patient's value and the value decoded from the same patient's latent, with the real missing cells,
+- `mean`: from the mixture mean (does the latent know the value?);
+- `draw`: from one value drawn from the mixture, as the generated table has (the mean plus the spread).
+
+One line per column, the lowest first, then the lowest of each kind. Column names and correlations only. A column
+the model neglects has a low `mean`: its decoded values do not follow the patients' real values, and no later step
+can bring back its correlations with the other columns. If `mean` is high and `draw` low, the latent knows the value
+and the width of the curves adds the noise (compare with `min_component_std`). The draws use their own generator and
+the model is rebuilt without touching the global random state: the files of the run do not change.
 
 ## Design choices
 

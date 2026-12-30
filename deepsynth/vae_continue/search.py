@@ -312,7 +312,8 @@ def evaluate_model(
                 synthetic_num_vals.append(decoded.cpu().numpy())
                 mask_num_vals.append(mask_num.cpu().numpy())
 
-            # β=1 gives the standard ELBO for a fair cross-config comparison (no SSIM or quantile term)
+            # β=1 gives the standard ELBO for a fair cross-config comparison (no SSIM or quantile term); its
+            # likelihood term averages the cells as the training does (vae.continuous_training.reconstruction_average)
             loss, _, _, _, _, _, _, _ = vae_loss(
                 num_mu,
                 gmm_pi_logits,
@@ -338,6 +339,7 @@ def evaluate_model(
                 ssim_min_batch=training["ssim_min_batch"],
                 mean_anchor_weight=training["mean_anchor_weight"],
                 gumbel_tau=training["gumbel_tau"],
+                reconstruction_average=training["reconstruction_average"],
             )
             val_loss += loss.item() * bs
             val_samples += bs
@@ -507,6 +509,8 @@ def train_and_eval(
         quantile_tail_share=training["quantile_tail_share"],
         quantile_tail_boost=training["quantile_tail_boost"],
         missing_head_input=training["missing_head_input"],
+        min_component_std=training["min_component_std"],
+        reconstruction_average=training["reconstruction_average"],
     )
     beta_final = recorded_beta(beta)
 

@@ -30,7 +30,8 @@ import yaml
 
 from deepsynth.utils.search_grid import SEARCH_KEYS
 from deepsynth.utils.score_config import DECODED_VALUES, SCORE_KEYS
-from deepsynth.utils.training_config import BETA_ERROR_SIGNS, MISSING_HEAD_INPUTS, TRAINING_KEYS
+from deepsynth.utils.training_config import (BETA_ERROR_SIGNS, MISSING_HEAD_INPUTS, RECONSTRUCTION_AVERAGES,
+                                             TRAINING_KEYS)
 
 # preprocessing.normal_score: how continuous columns are mapped to N(0, 1) (deepsynth/preprocessing/normal_score.py)
 NORMAL_SCORES = ("sklearn_quantile", "mid_rank", "auto")
@@ -100,6 +101,24 @@ MISSING_HEAD_INPUT_ABSENT = (
     "      then drawn first, and the values decoded with them).\n"
     "      To keep this config working exactly as before, add this line under vae.continuous_training:\n"
     "          missing_head_input: latent_and_pattern")
+
+# Shown when a config written before vae.continuous_training.min_component_std existed is loaded
+MIN_COMPONENT_STD_ABSENT = (
+    "vae.continuous_training.min_component_std: missing.\n"
+    "      The smallest width of each bell curve the continuous VAE mixes to give a value, in normal scores\n"
+    "      (0 = no minimum, as before). Without a minimum, the model can copy a few columns very precisely and\n"
+    "      neglect the others.\n"
+    "      To keep this config working exactly as before, add this line under vae.continuous_training:\n"
+    "          min_component_std: 0")
+
+# Shown when a config written before vae.continuous_training.reconstruction_average existed is loaded
+RECONSTRUCTION_AVERAGE_ABSENT = (
+    "vae.continuous_training.reconstruction_average: missing.\n"
+    "      How the continuous VAE averages its reconstruction error: cells (over all observed cells, so a column\n"
+    "      with few observed cells weighs little; as before) or columns (each column over its own observed cells,\n"
+    "      then the columns: every column weighs the same).\n"
+    "      To keep this config working exactly as before, add this line under vae.continuous_training:\n"
+    "          reconstruction_average: cells")
 
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")    # run name (used in a folder name)
 IDENT_RE = re.compile(r"^[A-Za-z0-9_]+$")    # column-name prefixes, column names, phase names
@@ -845,6 +864,25 @@ def _check_continuous_tail_score(v: _Validator) -> None:
         v.problems.append(f"{path}.tail_levels: expected a non-empty list of numbers > 0 and < 0.5, got {levels!r}")
 
 
+def _check_continuous_reconstruction(v: _Validator) -> None:
+    """The settings of how the continuous VAE rebuilds its columns: min_component_std and reconstruction_average.
+
+    A config written before them stops with a message giving the line that keeps its behaviour.
+
+    Args:
+        v (_Validator): The validator holding the raw config; it collects the problems.
+    """
+    path = "vae.continuous_training"
+    if v.peek(f"{path}.min_component_std")[1]:
+        v.number(f"{path}.min_component_std", minimum=0)
+    else:
+        v.problems.append(MIN_COMPONENT_STD_ABSENT)
+    if v.peek(f"{path}.reconstruction_average")[1]:
+        v.choice(f"{path}.reconstruction_average", RECONSTRUCTION_AVERAGES)
+    else:
+        v.problems.append(RECONSTRUCTION_AVERAGE_ABSENT)
+
+
 def _validate(v: _Validator) -> None:
     """Check every key of the config, section by section (problems are recorded in v).
 
@@ -946,6 +984,7 @@ def _validate(v: _Validator) -> None:
             minimum, min_open = SCORE_SETTINGS[key]
             v.number(f"vae.{kind}_score.{key}", minimum, min_open=min_open)
         if kind == "continuous":
+            _check_continuous_reconstruction(v)
             _check_continuous_tail_score(v)
 
     # ---- fusion

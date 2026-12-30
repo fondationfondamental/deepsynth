@@ -56,6 +56,7 @@ from deepsynth.utils.seeding import set_seed
 from deepsynth.utils.vae_rebuild import check_latent_width, load_state_dict_checked, read_sizes
 from deepsynth.utils.vae_runs import checkpoint_of, select_best_run
 from deepsynth.vae_continue.model import TabVAE
+from deepsynth.vae_continue.own_correlation import mixture_means, own_correlation
 
 LOG_NAME = "decoder_mask_check.log"
 N_DRAWS = 5                       # decodings averaged per way (the decoder draws at random)
@@ -218,37 +219,6 @@ def spearman_pairs(continuous: pd.DataFrame, ordinal: pd.DataFrame) -> pd.Series
     names = list(matrix.columns)
     return pd.Series({(a, b): matrix.iat[i, j] for i, a in enumerate(continuous.columns)
                       for j, b in enumerate(names) if j > i}, dtype=float)
-
-
-def own_correlation(real: pd.DataFrame, decoded: pd.DataFrame) -> pd.Series:
-    """The Spearman correlation of each column with the same patients' real values.
-
-    Args:
-        real (pd.DataFrame): The real scores (NaN = missing).
-        decoded (pd.DataFrame): The decoded scores of the same patients, same columns.
-
-    Returns:
-        pd.Series: One correlation per column (NaN if undefined).
-    """
-    return pd.Series({c: real[c].corr(decoded[c], method="spearman") for c in real.columns}, dtype=float)
-
-
-def mixture_means(model: TabVAE, z: torch.Tensor, real: pd.DataFrame) -> pd.DataFrame:
-    """The mean of the decoded mixture of every cell, with the real missing-value pattern.
-
-    Args:
-        model (TabVAE): The trained continuous VAE.
-        z (torch.Tensor): The latents, row i = real patient i.
-        real (pd.DataFrame): The real scores (NaN = missing).
-
-    Returns:
-        pd.DataFrame: The means, same shape as real (no missing cell).
-    """
-    pattern = torch.from_numpy(real.notna().to_numpy(np.float32))
-    with torch.no_grad():
-        _, pi_logits, mus, *_ = model.decode_from_latent(z, pattern)
-        means = (torch.softmax(pi_logits, dim=-1) * mus).sum(-1)
-    return pd.DataFrame(means.cpu().numpy(), columns=real.columns)
 
 
 def load_continuous_vae(experiment: Experiment, n_columns: int) -> tuple[TabVAE, torch.Tensor, int]:

@@ -32,7 +32,7 @@ from torch.utils.data import Dataset, DataLoader, random_split
 from torch.distributions import Normal, MultivariateNormal
 
 from deepsynth.utils import output
-from deepsynth.utils.training_config import MISSING_HEAD_INPUTS
+from deepsynth.utils.training_config import MISSING_HEAD_INPUTS, RECONSTRUCTION_AVERAGES
 
 # ---------------------------------------------------------------------------
 # 1. Transformer encoder
@@ -171,6 +171,12 @@ class TabVAE(nn.Module):
         hidden_dim (int): Width of FC layers and ResidualMLP dimension.
         z_dim (int): Dimensionality of the latent space.
         n_gmm_components (int): Number of GMM components per numeric feature.
+        missing_head_input (str): vae.continuous_training.missing_head_input.
+        min_component_std (float): vae.continuous_training.min_component_std: the smallest width of a mixture
+            component, in normal scores (0 = no minimum, as before the setting).
+
+    Raises:
+        ValueError: If missing_head_input is unknown, or min_component_std is not a finite number >= 0.
     """
 
     def __init__(
@@ -183,10 +189,13 @@ class TabVAE(nn.Module):
         z_dim,
         n_gmm_components,
         missing_head_input="latent_and_pattern",
+        min_component_std=0.0,
     ):
         super().__init__()
         if missing_head_input not in MISSING_HEAD_INPUTS:
             raise ValueError(f"missing_head_input: expected one of {MISSING_HEAD_INPUTS}, got {missing_head_input!r}")
+        if isinstance(min_component_std, bool) or not np.isfinite(min_component_std) or min_component_std < 0:
+            raise ValueError(f"min_component_std: expected a finite number >= 0, got {min_component_std!r}")
         self.n_num = n_num
         self.K = n_gmm_components
         self.missing_head_input = missing_head_input   # vae.continuous_training.missing_head_input
@@ -250,6 +259,13 @@ class TabVAE(nn.Module):
             self.dec_mask_latent = nn.Sequential(nn.Linear(z_dim, hidden_dim), nn.ReLU(), nn.Linear(hidden_dim, n_num))
         else:
             self.dec_mask_num = nn.Sequential(nn.ReLU(), nn.Linear(hidden_dim, n_num))
+
+        # Smallest width of a mixture component (vae.continuous_training.min_component_std). Above 0 it is saved
+        # with the weights, so a rebuilt model gets the same one (utils/vae_rebuild.read_sizes); at 0 nothing is
+        # added and the saved weights are those of a model made before the setting.
+        self.min_component_std = float(min_component_std)
+        if self.min_component_std > 0:
+            self.register_buffer("saved_min_component_std", torch.tensor(self.min_component_std))
 
     # Encoder
     def encode(self, x_num, x_cat=None, x_ord=None, mask_num=None, mask_cat=None, mask_ord=None):
@@ -368,6 +384,9 @@ class TabVAE(nn.Module):
             gmm_pi_logits  = self.dec_gmm_pi(h).view(B, self.n_num, self.K)
             gmm_mus        = self.dec_gmm_mu(h).view(B, self.n_num, self.K)
             gmm_log_sigmas = self.dec_gmm_logsigma(h).view(B, self.n_num, self.K).clamp(-5, 5)
+            if self.min_component_std > 0:
+                # width = exp(log width) + minimum. Done here, so training, checks and generation get the same width
+                gmm_log_sigmas = torch.log(torch.exp(gmm_log_sigmas) + self.min_component_std)
             weights = F.softmax(gmm_pi_logits, dim=-1)   # (B, n_num, K)
             num_mu  = (weights * gmm_mus).sum(-1)        # (B, n_num)
             if self.corr_mix is not None:
@@ -442,11 +461,33 @@ class TabVAE(nn.Module):
 # ---------------------------------------------------------------------------
 
 
-def real_presence(processed_csv: str, continuous_cols: list[str]) -> np.ndarray:
-    """The real pattern of the continuous columns: 1 where a patient has a value, 0 where it is missing.
+def real_continuous_values(processed_csv: str, continuous_cols: list[str]) -> pd.DataFrame:
+    """The real values of the continuous columns, in normal scores (NaN = missing).
 
     Read as the training reads the processed dataset: row 0 (the types) is skipped, the rows keep their order,
     so row i is the patient of latent i.
+
+    Args:
+        processed_csv (str): The processed dataset (row 0 = types).
+        continuous_cols (list[str]): The columns of the continuous VAE, in its order.
+
+    Returns:
+        pd.DataFrame: One column per continuous column, one row per patient (index 0, 1, ...).
+
+    Raises:
+        ValueError: If a column is not in the processed dataset.
+    """
+    data = pd.read_csv(processed_csv, low_memory=False).iloc[1:]
+    absent = [c for c in continuous_cols if c not in data.columns]
+    if absent:
+        raise ValueError(f"{processed_csv}: continuous columns of the VAE not in the dataset: {absent}")
+    return data[continuous_cols].apply(pd.to_numeric, errors="coerce").reset_index(drop=True)
+
+
+def real_presence(processed_csv: str, continuous_cols: list[str]) -> np.ndarray:
+    """The real pattern of the continuous columns: 1 where a patient has a value, 0 where it is missing.
+
+    Read as the training reads the processed dataset (real_continuous_values): row i is the patient of latent i.
 
     Args:
         processed_csv (str): The processed dataset (row 0 = types).
@@ -458,12 +499,7 @@ def real_presence(processed_csv: str, continuous_cols: list[str]) -> np.ndarray:
     Raises:
         ValueError: If a column is not in the processed dataset.
     """
-    data = pd.read_csv(processed_csv, low_memory=False).iloc[1:]
-    absent = [c for c in continuous_cols if c not in data.columns]
-    if absent:
-        raise ValueError(f"{processed_csv}: continuous columns of the VAE not in the dataset: {absent}")
-    values = data[continuous_cols].apply(pd.to_numeric, errors="coerce")
-    return values.notna().to_numpy(dtype=np.float32)
+    return real_continuous_values(processed_csv, continuous_cols).notna().to_numpy(dtype=np.float32)
 
 
 def observed_cells(presence_probs: torch.Tensor, presence_rates: np.ndarray) -> torch.Tensor:
@@ -751,6 +787,37 @@ def quantile_matching_loss(
 # ---------------------------------------------------------------------------
 
 
+def observed_average(values: torch.Tensor, mask: torch.Tensor, reconstruction_average: str) -> torch.Tensor:
+    """Average a per-cell loss over the observed cells, as vae.continuous_training.reconstruction_average says.
+
+    cells:   sum over the observed cells / their number (a column with few observed cells weighs little).
+    columns: each column averaged over its own observed cells, then the mean over the columns that have at least
+             one observed cell in the batch (every column weighs the same). 0 when no cell is observed.
+
+    Args:
+        values (torch.Tensor): The loss of each cell, shape (B, n_num), finite where mask is 1.
+        mask (torch.Tensor): 1 = observed, 0 = missing, same shape.
+        reconstruction_average (str): "cells" or "columns".
+
+    Returns:
+        torch.Tensor: A scalar.
+
+    Raises:
+        ValueError: If reconstruction_average is unknown.
+    """
+    if reconstruction_average == "cells":
+        return (values * mask).sum() / (mask.sum() + 1e-8)          # the operations made before the setting
+    if reconstruction_average != "columns":
+        raise ValueError(f"reconstruction_average: expected one of {RECONSTRUCTION_AVERAGES}, "
+                         f"got {reconstruction_average!r}")
+    observed = mask.sum(0)                                          # observed cells of each column
+    has_cells = observed > 0
+    if not bool(has_cells.any()):
+        return values.new_zeros(())
+    per_column = (values * mask).sum(0)[has_cells] / observed[has_cells]
+    return per_column.mean()
+
+
 def vae_loss(
     num_mu,
     gmm_pi_logits,
@@ -784,6 +851,7 @@ def vae_loss(
     quantile_loss_weight=0.0,
     quantile_tail_share=None,
     quantile_tail_boost=None,
+    reconstruction_average="cells",
 ):
     """Compute the total VAE loss for a numeric tabular batch.
 
@@ -819,16 +887,22 @@ def vae_loss(
         quantile_loss_weight (float)   : Weight of the quantile-matching loss; 0 = off.
         quantile_tail_share (float | None): Share of the ranks counted as tails (quantile_matching_loss).
         quantile_tail_boost (float | None): Weight of the tail ranks (quantile_matching_loss).
+        reconstruction_average (str)   : How rec_num averages the observed cells: "cells" (as before the setting)
+                                         or "columns" (observed_average). The other terms do not change.
 
     Returns:
         tuple[Tensor x 8]:
             total_loss, rec_num, rec_cat (=0), rec_ord (=0), kld, mask_loss, ssim_loss, quantile_loss
 
     Raises:
-        ValueError: If quantile_loss_weight > 0 without quantile_tail_share and quantile_tail_boost.
+        ValueError: If quantile_loss_weight > 0 without quantile_tail_share and quantile_tail_boost,
+            or if reconstruction_average is unknown.
     """
     if quantile_loss_weight > 0 and (quantile_tail_share is None or quantile_tail_boost is None):
         raise ValueError("quantile_loss_weight > 0 needs quantile_tail_share and quantile_tail_boost")
+    if reconstruction_average not in RECONSTRUCTION_AVERAGES:
+        raise ValueError(f"reconstruction_average: expected one of {RECONSTRUCTION_AVERAGES}, "
+                         f"got {reconstruction_average!r}")
 
     device = mu.device
 
@@ -843,7 +917,7 @@ def vae_loss(
         x_exp   = x_num.unsqueeze(-1).expand_as(gmm_mus)                  # (B, n_num, K)
         log_p_k = Normal(gmm_mus, sigmas).log_prob(x_exp)                 # (B, n_num, K)
         log_p   = torch.logsumexp(log_pi + log_p_k, dim=-1)               # (B, n_num)
-        rec_num = ((-log_p) * mask_num).sum() / (mask_num.sum() + 1e-8)
+        rec_num = observed_average(-log_p, mask_num, reconstruction_average)
 
         # Mean anchor: MSE between weighted mean Σ_k π_k·μ_k and the real value.
         # A small weight (mean_anchor_weight) prevents GMM drift without collapsing to a single component.
@@ -966,6 +1040,8 @@ def train_vae(
     quantile_tail_share,
     quantile_tail_boost,
     missing_head_input="latent_and_pattern",
+    min_component_std=0.0,
+    reconstruction_average="cells",
     device="cuda" if torch.cuda.is_available() else "cpu",
     questionnaire_groups=None,
 ):
@@ -1007,6 +1083,10 @@ def train_vae(
         quantile_tail_boost (float): Weight of the tail ranks in the quantile-matching loss.
         missing_head_input (str): vae.continuous_training.missing_head_input: what the head predicting the missing
             cells reads, "latent_and_pattern" (as before) or "latent".
+        min_component_std (float): vae.continuous_training.min_component_std: smallest width of a mixture
+            component, in normal scores (0 = no minimum, as before).
+        reconstruction_average (str): vae.continuous_training.reconstruction_average: "cells" (as before) or
+            "columns" (every column weighs the same in the likelihood term), in training and validation.
         device (str): Torch device string ("cuda" or "cpu").
 
     Returns:
@@ -1030,6 +1110,7 @@ def train_vae(
         hidden_dim=hidden_dim,
         n_gmm_components=n_gmm_components,
         missing_head_input=missing_head_input,
+        min_component_std=min_component_std,
     ).to(device)
 
     opt = torch.optim.Adam(model.parameters(), lr=learning_rate, weight_decay=weight_decay)
@@ -1118,6 +1199,7 @@ def train_vae(
                 quantile_loss_weight=quantile_loss_weight,
                 quantile_tail_share=quantile_tail_share,
                 quantile_tail_boost=quantile_tail_boost,
+                reconstruction_average=reconstruction_average,
             )
 
             opt.zero_grad()
@@ -1216,6 +1298,7 @@ def train_vae(
                     quantile_loss_weight=quantile_loss_weight,
                     quantile_tail_share=quantile_tail_share,
                     quantile_tail_boost=quantile_tail_boost,
+                    reconstruction_average=reconstruction_average,
                 )
 
                 val_loss += loss.item() * bs

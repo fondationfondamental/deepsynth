@@ -474,6 +474,7 @@ def train_and_eval(
         ssim_mask_threshold=training["ssim_mask_threshold"],
         ssim_alpha=training["ssim_alpha"],
         ssim_min_batch=training["ssim_min_batch"],
+        ordinal_expected_level=training["ordinal_expected_level"],
     )
     beta_final = recorded_beta(beta)
 

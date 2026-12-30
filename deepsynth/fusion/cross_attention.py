@@ -34,8 +34,10 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from deepsynth.utils.ordinal_level import ordinal_level
 
-def decode_cat_features(cat_model, z):
+
+def decode_cat_features(cat_model, z, ordinal_expected_level="sigmoid_sum"):
     """Decode cat/ord latents into one soft number per categorical and ordinal column.
 
     The cat/ord VAE returns a tuple from decode_from_latent(); it is unpacked by name here,
@@ -44,7 +46,13 @@ def decode_cat_features(cat_model, z):
         (numeric [empty], categorical logits, ordinal logits, numeric mask [empty], ...)
 
     Categorical columns give the expected class index (softmax x index); ordinal columns give
-    the sum of sigmoids, as written by the original authors.
+    ordinal_level (deepsynth/utils/ordinal_level.py) with vae.categorical_training.ordinal_expected_level:
+    the sum of sigmoids as written by the original authors (sigmoid_sum), or the expected level (softmax).
+
+    Args:
+        cat_model: The frozen cat/ord VAE.
+        z (Tensor): Its latents (B, z_dim).
+        ordinal_expected_level (str): "sigmoid_sum" (as before the setting) or "softmax".
 
     Returns:
         Tensor (B, n_cat + n_ord): the categorical columns first, then the ordinal ones.
@@ -59,7 +67,7 @@ def decode_cat_features(cat_model, z):
         idx = torch.arange(l.shape[1], dtype=l.dtype, device=l.device)
         parts.append((F.softmax(l, dim=1) * idx).sum(1, keepdim=True))
     for l in ord_logits:
-        parts.append(torch.sigmoid(l).sum(1, keepdim=True))
+        parts.append(ordinal_level(l, ordinal_expected_level))
     expected = cat_model.n_cat + cat_model.n_ord
     if expected == 0:
         raise ValueError("The cat/ord VAE has no categorical or ordinal column: nothing to fuse.")
@@ -251,6 +259,7 @@ class LatentFusion(nn.Module):
         C_real,
         recon_weight,
         cont_pattern=None,
+        ordinal_expected_level="sigmoid_sum",
     ):
         """Compute the fusion training loss.
 
@@ -275,6 +284,8 @@ class LatentFusion(nn.Module):
             recon_weight (float): Weight of the reconstruction regulariser (config fusion.loss_recon_weight).
             cont_pattern (Tensor | None): The real pattern of missing cells of the batch's patients, given to the
                 continuous decoder (missing_head_input: latent); None as before.
+            ordinal_expected_level (str): The number of an ordinal column (decode_cat_features); it must be the one
+                C_real was computed with.
 
         Returns:
             Tensor: Scalar loss value.
@@ -287,7 +298,7 @@ class LatentFusion(nn.Module):
         z_cont_dec = z_cont_e * cont_denorm[1] + cont_denorm[0]
 
         x_cont = decode_cont_features(cont_model, z_cont_dec, cont_pattern)
-        x_cat = decode_cat_features(cat_model, z_cat_dec)
+        x_cat = decode_cat_features(cat_model, z_cat_dec, ordinal_expected_level)
 
         x_cat_n  = (x_cat  - x_cat.mean(0))  / (x_cat.std(0)  + 1e-8)
         x_cont_n = (x_cont - x_cont.mean(0)) / (x_cont.std(0) + 1e-8)

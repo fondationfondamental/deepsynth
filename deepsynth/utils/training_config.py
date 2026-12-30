@@ -40,3 +40,9 @@ MISSING_HEAD_INPUTS = ("latent_and_pattern", "latent")
 # observed cells weighs little (the behaviour before this setting). columns: each column averaged over its own
 # observed cells, then the columns averaged, so every column weighs the same.
 RECONSTRUCTION_AVERAGES = ("cells", "columns")
+
+# vae.categorical_training.ordinal_expected_level: the number given to an ordinal column where decoded columns are
+# compared through correlations (the categorical VAE's correlation loss and the fusion; deepsynth/utils/ordinal_level.py).
+# sigmoid_sum: the sum of the sigmoids of the head's scores, which does not follow the level (the behaviour before this
+# setting). softmax: the expected level, sum of level x probability over the real levels.
+ORDINAL_EXPECTED_LEVELS = ("sigmoid_sum", "softmax")

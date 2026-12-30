@@ -30,8 +30,8 @@ import yaml
 
 from deepsynth.utils.search_grid import SEARCH_KEYS
 from deepsynth.utils.score_config import DECODED_VALUES, SCORE_KEYS
-from deepsynth.utils.training_config import (BETA_ERROR_SIGNS, MISSING_HEAD_INPUTS, RECONSTRUCTION_AVERAGES,
-                                             TRAINING_KEYS)
+from deepsynth.utils.training_config import (BETA_ERROR_SIGNS, MISSING_HEAD_INPUTS, ORDINAL_EXPECTED_LEVELS,
+                                             RECONSTRUCTION_AVERAGES, TRAINING_KEYS)
 
 # preprocessing.normal_score: how continuous columns are mapped to N(0, 1) (deepsynth/preprocessing/normal_score.py)
 NORMAL_SCORES = ("sklearn_quantile", "mid_rank", "auto")
@@ -119,6 +119,15 @@ RECONSTRUCTION_AVERAGE_ABSENT = (
     "      then the columns: every column weighs the same).\n"
     "      To keep this config working exactly as before, add this line under vae.continuous_training:\n"
     "          reconstruction_average: cells")
+
+# Shown when a config written before vae.categorical_training.ordinal_expected_level existed is loaded
+ORDINAL_EXPECTED_LEVEL_ABSENT = (
+    "vae.categorical_training.ordinal_expected_level: missing.\n"
+    "      The number given to an ordinal column where columns are compared through correlations (the categorical\n"
+    "      VAE's correlation loss and the fusion): sigmoid_sum (as before; it does not follow the level: a patient\n"
+    "      sure of level 0 and one sure of level 3 get the same number) or softmax (the expected level).\n"
+    "      To keep this config working exactly as before, add this line under vae.categorical_training:\n"
+    "          ordinal_expected_level: sigmoid_sum")
 
 NAME_RE = re.compile(r"^[A-Za-z0-9_-]+$")    # run name (used in a folder name)
 IDENT_RE = re.compile(r"^[A-Za-z0-9_]+$")    # column-name prefixes, column names, phase names
@@ -864,6 +873,19 @@ def _check_continuous_tail_score(v: _Validator) -> None:
         v.problems.append(f"{path}.tail_levels: expected a non-empty list of numbers > 0 and < 0.5, got {levels!r}")
 
 
+def _check_ordinal_expected_level(v: _Validator) -> None:
+    """vae.categorical_training.ordinal_expected_level; a config written before it stops with the line to add.
+
+    Args:
+        v (_Validator): The validator holding the raw config; it collects the problems.
+    """
+    path = "vae.categorical_training.ordinal_expected_level"
+    if v.peek(path)[1]:
+        v.choice(path, ORDINAL_EXPECTED_LEVELS)
+    else:
+        v.problems.append(ORDINAL_EXPECTED_LEVEL_ABSENT)
+
+
 def _check_continuous_reconstruction(v: _Validator) -> None:
     """The settings of how the continuous VAE rebuilds its columns: min_component_std and reconstruction_average.
 
@@ -976,6 +998,7 @@ def _validate(v: _Validator) -> None:
                 v.number(f"vae.{kind}_training.{key}", minimum, maximum, min_open)
         if kind == "categorical":
             v.choice("vae.categorical_training.beta_error_sign", BETA_ERROR_SIGNS)
+            _check_ordinal_expected_level(v)
         elif v.peek("vae.continuous_training.missing_head_input")[1]:
             v.choice("vae.continuous_training.missing_head_input", MISSING_HEAD_INPUTS)
         else:

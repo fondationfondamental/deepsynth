@@ -111,7 +111,8 @@ def load_frozen_vae(checkpoint_path, train_config_path, processed_csv, TabVAECla
     return model
 
 
-def decode_to_features(z_cat_raw, z_cont_raw, cat_vae, cont_vae, device, batch_size=512, cont_pattern=None):
+def decode_to_features(z_cat_raw, z_cont_raw, cat_vae, cont_vae, device, batch_size=512, cont_pattern=None,
+                       ordinal_expected_level="sigmoid_sum"):
     """Decode raw (un-normalised) VAE latents into feature-space representations.
 
     Continuous latents are decoded to num_mu (GMM weighted mean). Cat/ord
@@ -127,6 +128,7 @@ def decode_to_features(z_cat_raw, z_cont_raw, cat_vae, cont_vae, device, batch_s
         batch_size (int): Number of samples decoded per forward pass.
         cont_pattern (Tensor | None): The real pattern of missing cells (N, n_num), same rows as the latents, given
             to the continuous decoder (missing_head_input: latent); None as before.
+        ordinal_expected_level (str): The number of an ordinal column (cross_attention.decode_cat_features).
 
     Returns:
         tuple[Tensor, Tensor]:
@@ -144,7 +146,7 @@ def decode_to_features(z_cat_raw, z_cont_raw, cat_vae, cont_vae, device, batch_s
         with torch.no_grad():
             pattern = cont_pattern[start:end].to(device) if cont_pattern is not None else None
             x_cont_parts.append(decode_cont_features(cont_vae, zc, pattern).cpu())   # [B, n_num]
-            x_cat_parts.append(decode_cat_features(cat_vae, zk).cpu())      # [B, n_cat + n_ord]
+            x_cat_parts.append(decode_cat_features(cat_vae, zk, ordinal_expected_level).cpu())   # [B, n_cat + n_ord]
 
     x_cont = torch.cat(x_cont_parts, dim=0)  # [N, n_num]
     x_cat = torch.cat(x_cat_parts, dim=0)
@@ -190,7 +192,7 @@ def train_fusion(cfg: Config, experiment: Experiment) -> None:
         5. Restore and save the best-epoch weights to fusion_checkpoint.pth (and fusion_config.json).
 
     Args:
-        cfg (Config): The run config (fusion).
+        cfg (Config): The run config (fusion, and vae.categorical_training.ordinal_expected_level).
         experiment (Experiment): The experiment folder (reads the latents and the trained VAEs, writes
             fusion_checkpoint.pth and fusion_config.json in joint_latents/).
     """
@@ -210,6 +212,8 @@ def train_fusion(cfg: Config, experiment: Experiment) -> None:
     grad_clip = fus.grad_clip
     loss_recon_weight = fus.loss_recon_weight
     seed = fus.seed
+    # the number of an ordinal column, as the categorical VAE's correlation loss (deepsynth/utils/ordinal_level.py)
+    ordinal_expected_level = cfg.vae.categorical_training.ordinal_expected_level
     processed_csv = experiment.dataset_csv
     vae_cat_metrics = experiment.vae_cat_metrics
     vae_cont_metrics = experiment.vae_cont_metrics
@@ -281,8 +285,11 @@ def train_fusion(cfg: Config, experiment: Experiment) -> None:
     print("\n[3/5] Computing real cross-correlation matrix C_real")
     z_cat_raw_full  = torch.from_numpy(latents_cat).float()
     z_cont_raw_full = torch.from_numpy(latents_cont).float()
+    if ordinal_expected_level != "sigmoid_sum":
+        print(f"  Ordinal columns given their expected level (ordinal_expected_level: {ordinal_expected_level})")
     x_cat_real, x_cont_real = decode_to_features(
-        z_cat_raw_full, z_cont_raw_full, cat_vae, cont_vae, device, cont_pattern=cont_pattern_full
+        z_cat_raw_full, z_cont_raw_full, cat_vae, cont_vae, device, cont_pattern=cont_pattern_full,
+        ordinal_expected_level=ordinal_expected_level,
     )
     C_real = compute_cross_corr(x_cat_real, x_cont_real).to(device)
     print(f"  C_real shape : {C_real.shape}")
@@ -352,6 +359,7 @@ def train_fusion(cfg: Config, experiment: Experiment) -> None:
                 C_real=C_real,
                 recon_weight=loss_recon_weight,
                 cont_pattern=batch_pattern,
+                ordinal_expected_level=ordinal_expected_level,
             )
 
             optimizer.zero_grad()

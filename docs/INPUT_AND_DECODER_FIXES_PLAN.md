@@ -359,7 +359,12 @@ fixed **before** more columns become ordinal.
 **Fix.** Expected level = Σ level × probability, over the real levels only (without the extra "missing" class, renormalised). One
 shared function for both places. New setting `ordinal_expected_level: sigmoid_sum` (default) or `softmax`.
 
-**Tests.** The table above; the "missing" class does not change the result; the gradient is not zero.
+The setting is `vae.categorical_training.ordinal_expected_level`, read by the categorical VAE and by the fusion; the
+shared function is `deepsynth/utils/ordinal_level.py`.
+
+**Tests** (`tests/test_ordinal_expected_level.py`). The table above; the "missing" class does not change the result; the
+gradient is not zero; `sigmoid_sum` gives exactly the old numbers; the training and the fusion loss use the setting; a
+config without the key gives the line to add.
 
 ## Step 7. Temperature
 

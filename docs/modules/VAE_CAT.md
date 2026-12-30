@@ -69,7 +69,31 @@ L = rec_cat + rec_ord + beta * KLD + mask_weight * mask_loss + corr_ssim_weight 
   reconstruction (the expected values of the logits), with an L1 term and 1 - SSIM, on the pairs whose real
   correlation is above `ssim_mask_threshold`; `ssim_alpha` weighs the two terms, and batches smaller than
   `ssim_min_batch` skip it (all three in `vae.categorical_training`; `corr_ssim_weight` comes from the search).
+  The value of an ordinal column there is set by `vae.categorical_training.ordinal_expected_level` (below).
 - `aux_loss`: cross-entropy of the auxiliary heads.
+
+### The number of an ordinal column: `vae.categorical_training.ordinal_expected_level`
+
+The ordinal head gives, per patient, one raw score per level plus one for "missing". It is trained and sampled
+through the softmax of these scores: one probability per level. Where the decoded columns are compared through
+correlations (`ssim_loss` above, and the fusion: `CROSS_ATTENTION.md`), each ordinal column needs one number per
+patient (`deepsynth/utils/ordinal_level.py`):
+- `sigmoid_sum` (every config written before the setting): the sum of the sigmoids of all the scores. A sum does not
+  depend on the order of the scores, so it does not say which level is high;
+- `softmax`: the expected level, sum of level x probability over the real levels, the missing class left out and the
+  others rescaled to 1.
+
+Example, 4 levels, the model 99.6 % sure of one (raw score 7 on it, 0 elsewhere):
+
+| Sure of level | 0 | 1 | 2 | 3 |
+|---|---|---|---|---|
+| `sigmoid_sum` | 3.00 | 3.00 | 3.00 | 3.00 |
+| `softmax` | 0.01 | 1.00 | 2.00 | 2.99 |
+
+With `sigmoid_sum`, a patient at level 0 and one at level 3 look the same to the correlations, so the correlations
+of the ordinal columns cannot be learned there. The drawn values of the output do not use this number. The setting
+changes no network: with `ssim_loss` off (`corr_ssim_weight: 0`) the VAE is unchanged, and the fusion must be trained
+again. `sigmoid_sum` keeps the results of a config, byte for byte.
 
 ## The β controller (`model.py`, `update_beta`, called by `train_vae`)
 

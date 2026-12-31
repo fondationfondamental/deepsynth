@@ -30,7 +30,8 @@ import torch.nn.functional as F
 from torch.utils.data import Dataset, DataLoader, random_split
 
 from deepsynth.utils import output
-from deepsynth.utils.training_config import BETA_ERROR_SIGNS
+from deepsynth.utils.ordinal_level import ordinal_level
+from deepsynth.utils.training_config import BETA_ERROR_SIGNS, ORDINAL_EXPECTED_LEVELS
 
 # ---------------------------------------------------------------------------
 # 1. Encoder backbone
@@ -202,13 +203,13 @@ class TabVAE(nn.Module):
 
     Encoder
     -------
-    Each feature modality is independently projected to a common token
-    dimension (hidden_dim):
-      - Cat/Ord  : Embedding(c+1) + mask → Linear(emb_dim+1, hidden_dim)
-
-    All tokens are concatenated and passed through a ResidualMLP encoder
-    (two residual FFN blocks with LayerNorm).  The result is projected to
-    μ and log σ² via two separate linear heads.
+    Each categorical and ordinal column is embedded (Embedding(c+1)). The
+    embeddings and the presence masks of all columns are concatenated and
+    passed through a ResidualMLP encoder (two residual FFN blocks with
+    LayerNorm). The result is projected to μ and log σ² via two separate
+    linear heads. The layers cat_token_proj and ord_token_proj
+    (Linear(emb_dim+1, hidden_dim) per column) are built but not used: they
+    stay so that saved checkpoints keep loading.
 
     Decoder
     -------
@@ -292,8 +293,8 @@ class TabVAE(nn.Module):
             [nn.Embedding(c + 1, min(50, emb_dim)) for c in self.ord_cardinalities]
         )
 
-        # Per-feature token projections (→ hidden_dim)
-
+        # Not used by encode(): kept because every saved checkpoint holds their weights, and the loading refuses a
+        # checkpoint with layers the model lacks (utils/vae_rebuild.load_state_dict_checked)
         self.cat_token_proj = nn.ModuleList(
             [nn.Linear(e.embedding_dim + 1, hidden_dim) for e in self.embs]
         )
@@ -597,8 +598,20 @@ def _ssim_2d(A: torch.Tensor, B: torch.Tensor, kernel: torch.Tensor,
     return (num / den).mean()
 
 
-def _logits_to_expected(cat_logits, ord_logits) -> torch.Tensor | None:
-    """Convert cat/ord logits to continuous expected values of shape [B, F]."""
+def _logits_to_expected(cat_logits, ord_logits, ordinal_expected_level="sigmoid_sum") -> torch.Tensor | None:
+    """Convert cat/ord logits to continuous values of shape [B, F].
+
+    Categorical columns give the expected class index; ordinal columns give ordinal_level (deepsynth/utils/
+    ordinal_level.py) with vae.categorical_training.ordinal_expected_level.
+
+    Args:
+        cat_logits (list[torch.Tensor]): Categorical logits [(B, c_i + 1)].
+        ord_logits (list[torch.Tensor]): Ordinal logits [(B, o_i + 1)], the last column being the missing class.
+        ordinal_expected_level (str): "sigmoid_sum" (as before the setting) or "softmax".
+
+    Returns:
+        torch.Tensor | None: (B, F), the categorical columns first; None if there is no column.
+    """
     parts = []
     for l in cat_logits:
         if l.shape[1] == 0:
@@ -608,7 +621,7 @@ def _logits_to_expected(cat_logits, ord_logits) -> torch.Tensor | None:
     for l in ord_logits:
         if l.shape[1] == 0:
             continue
-        parts.append(torch.sigmoid(l).sum(1, keepdim=True))
+        parts.append(ordinal_level(l, ordinal_expected_level))
     return torch.cat(parts, dim=1) if parts else None
 
 
@@ -645,6 +658,7 @@ def ssim_correlation_loss(
     alpha: float,
     min_batch: int,
     questionnaire_groups=None,
+    ordinal_expected_level: str = "sigmoid_sum",
 ) -> torch.Tensor:
     """SSIM loss on the correlation matrix of the categorical/ordinal variables.
 
@@ -666,6 +680,7 @@ def ssim_correlation_loss(
         mask_threshold   : |r| threshold of the binary mask.
         alpha            : weight of the L1 term against the SSIM term.
         min_batch        : smallest batch size for which the loss is computed.
+        ordinal_expected_level : the number of an ordinal column, "sigmoid_sum" or "softmax" (ordinal_level).
 
     Returns:
         Scalar tensor (0.0 if there are not enough variables or rows).
@@ -677,7 +692,7 @@ def ssim_correlation_loss(
         return torch.tensor(0.0, device=device)
 
     # --- Decoded values, as continuous [B, F] ---
-    x_hat = _logits_to_expected(cat_logits, ord_logits)
+    x_hat = _logits_to_expected(cat_logits, ord_logits, ordinal_expected_level)
     if x_hat is None or x_hat.shape[1] < 2:
         return torch.tensor(0.0, device=device)
 
@@ -750,6 +765,7 @@ def vae_loss(
     ssim_min_batch,
     corr_ssim_weight=0.0,
     questionnaire_groups=None,
+    ordinal_expected_level="sigmoid_sum",
 ):
     """Compute the total VAE loss for a categorical/ordinal tabular batch.
 
@@ -791,6 +807,8 @@ def vae_loss(
         ssim_mask_threshold (float)    : |r| below which a correlation is ignored by the SSIM loss.
         ssim_alpha (float)             : Weight of the L1 part vs the SSIM part of the SSIM loss.
         ssim_min_batch (int)           : Batches smaller than this skip the SSIM loss.
+        ordinal_expected_level (str)   : The number of an ordinal column in the SSIM loss, "sigmoid_sum" (as
+                                         before the setting) or "softmax" (deepsynth/utils/ordinal_level.py).
 
     Returns:
         tuple[Tensor, Tensor, Tensor, Tensor, Tensor, Tensor, Tensor]:
@@ -873,6 +891,7 @@ def vae_loss(
             alpha=ssim_alpha,
             min_batch=ssim_min_batch,
             questionnaire_groups=questionnaire_groups,
+            ordinal_expected_level=ordinal_expected_level,
         )
 
     total_loss = (
@@ -965,6 +984,7 @@ def train_vae(
     ssim_mask_threshold,
     ssim_alpha,
     ssim_min_batch,
+    ordinal_expected_level="sigmoid_sum",
     device="cuda" if torch.cuda.is_available() else "cpu",
     cond_cat_indices=None,
     cond_cardinalities_aux=None,
@@ -1005,6 +1025,8 @@ def train_vae(
         ssim_mask_threshold (float): |r| below which the SSIM loss ignores a correlation.
         ssim_alpha (float): Weight of the L1 part vs the SSIM part of the SSIM loss.
         ssim_min_batch (int): Batches smaller than this skip the SSIM loss.
+        ordinal_expected_level (str): vae.categorical_training.ordinal_expected_level: the number of an ordinal
+            column in the SSIM loss, "sigmoid_sum" (as before) or "softmax".
         aux_weight (float | None): Weight of the conditioning-heads loss (required with cond_cat_indices).
         device (str): Torch device string ("cuda" or "cpu").
 
@@ -1017,6 +1039,9 @@ def train_vae(
         raise ValueError("aux_weight is required when cond_cat_indices is given")
     if beta_error_sign not in BETA_ERROR_SIGNS:
         raise ValueError(f"beta_error_sign: expected one of {BETA_ERROR_SIGNS}, got {beta_error_sign!r}")
+    if ordinal_expected_level not in ORDINAL_EXPECTED_LEVELS:
+        raise ValueError(f"ordinal_expected_level: expected one of {ORDINAL_EXPECTED_LEVELS}, "
+                         f"got {ordinal_expected_level!r}")
 
     # Dataset and DataLoaders
     full_ds = TabularDataset(None, X_cat, X_ord)
@@ -1097,6 +1122,7 @@ def train_vae(
                 ssim_min_batch=ssim_min_batch,
                 corr_ssim_weight=corr_ssim_weight,
                 questionnaire_groups=questionnaire_groups,
+                ordinal_expected_level=ordinal_expected_level,
             )
             if model.n_aux_cond > 0:
                 loss = loss + aux_weight * model.compute_aux_loss(mu, x_cat)
@@ -1168,6 +1194,7 @@ def train_vae(
                     ssim_min_batch=ssim_min_batch,
                     corr_ssim_weight=corr_ssim_weight,
                     questionnaire_groups=questionnaire_groups,
+                    ordinal_expected_level=ordinal_expected_level,
                 )
                 if model.n_aux_cond > 0:
                     loss = loss + aux_weight * model.compute_aux_loss(mu, x_cat)

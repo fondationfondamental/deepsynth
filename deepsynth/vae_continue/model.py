@@ -32,6 +32,7 @@ from torch.utils.data import Dataset, DataLoader, random_split
 from torch.distributions import Normal, MultivariateNormal
 
 from deepsynth.utils import output
+from deepsynth.utils.training_config import MISSING_HEAD_INPUTS, RECONSTRUCTION_AVERAGES
 
 # ---------------------------------------------------------------------------
 # 1. Transformer encoder
@@ -151,12 +152,12 @@ class TabVAE(nn.Module):
 
     Encoder
     -------
-    Each numeric feature is projected to a common token dimension (hidden_dim):
-      - Numeric  : (value, mask) → Linear(2, hidden_dim)
-
-    All tokens are concatenated, passed through two FC layers, then through
-    a ResidualMLP (two stacked LayerNorm+FFN+residual blocks).  The result is
-    projected to μ and log σ² via two separate linear heads.
+    The values and the presence mask of all numeric features are concatenated
+    (2 × n_num inputs), passed through two FC layers, then through a
+    TransformerBlock (2 layers, 1 head, one item per patient: each patient
+    attends only to itself). The result is projected to μ and log σ² via two
+    separate linear heads. The layer num_token (Linear(2, hidden_dim)) is
+    built but not used: it stays so that saved checkpoints keep loading.
 
     Decoder
     -------
@@ -170,6 +171,12 @@ class TabVAE(nn.Module):
         hidden_dim (int): Width of FC layers and ResidualMLP dimension.
         z_dim (int): Dimensionality of the latent space.
         n_gmm_components (int): Number of GMM components per numeric feature.
+        missing_head_input (str): vae.continuous_training.missing_head_input.
+        min_component_std (float): vae.continuous_training.min_component_std: the smallest width of a mixture
+            component, in normal scores (0 = no minimum, as before the setting).
+
+    Raises:
+        ValueError: If missing_head_input is unknown, or min_component_std is not a finite number >= 0.
     """
 
     def __init__(
@@ -181,12 +188,20 @@ class TabVAE(nn.Module):
         hidden_dim,
         z_dim,
         n_gmm_components,
+        missing_head_input="latent_and_pattern",
+        min_component_std=0.0,
     ):
         super().__init__()
+        if missing_head_input not in MISSING_HEAD_INPUTS:
+            raise ValueError(f"missing_head_input: expected one of {MISSING_HEAD_INPUTS}, got {missing_head_input!r}")
+        if isinstance(min_component_std, bool) or not np.isfinite(min_component_std) or min_component_std < 0:
+            raise ValueError(f"min_component_std: expected a finite number >= 0, got {min_component_std!r}")
         self.n_num = n_num
         self.K = n_gmm_components
+        self.missing_head_input = missing_head_input   # vae.continuous_training.missing_head_input
 
-        # Per-feature token projections (→ hidden_dim)
+        # Not used by encode(): kept because every saved checkpoint holds its weights, and the loading refuses a
+        # checkpoint with layers the model lacks (utils/vae_rebuild.load_state_dict_checked)
         self.num_token = nn.Linear(2, hidden_dim)
 
         # Encoder: flat concat → FC → Transformer → μ / logvar
@@ -238,8 +253,20 @@ class TabVAE(nn.Module):
         else:
             self.corr_mix = None
 
-        # Missing-value mask prediction heads (one logit per feature)
-        self.dec_mask_num = nn.Sequential(nn.ReLU(), nn.Linear(hidden_dim, n_num))
+        # Missing-value mask prediction heads (one logit per feature). latent_and_pattern: from the decoder state,
+        # which holds the pattern given to the decoder, so the head can copy it. latent: from the latent only.
+        # The layer names differ, so the saved weights tell which one a model has (utils/vae_rebuild.read_sizes).
+        if missing_head_input == "latent":
+            self.dec_mask_latent = nn.Sequential(nn.Linear(z_dim, hidden_dim), nn.ReLU(), nn.Linear(hidden_dim, n_num))
+        else:
+            self.dec_mask_num = nn.Sequential(nn.ReLU(), nn.Linear(hidden_dim, n_num))
+
+        # Smallest width of a mixture component (vae.continuous_training.min_component_std). Above 0 it is saved
+        # with the weights, so a rebuilt model gets the same one (utils/vae_rebuild.read_sizes); at 0 nothing is
+        # added and the saved weights are those of a model made before the setting.
+        self.min_component_std = float(min_component_std)
+        if self.min_component_std > 0:
+            self.register_buffer("saved_min_component_std", torch.tensor(self.min_component_std))
 
     # Encoder
     def encode(self, x_num, x_cat=None, x_ord=None, mask_num=None, mask_cat=None, mask_ord=None):
@@ -358,6 +385,9 @@ class TabVAE(nn.Module):
             gmm_pi_logits  = self.dec_gmm_pi(h).view(B, self.n_num, self.K)
             gmm_mus        = self.dec_gmm_mu(h).view(B, self.n_num, self.K)
             gmm_log_sigmas = self.dec_gmm_logsigma(h).view(B, self.n_num, self.K).clamp(-5, 5)
+            if self.min_component_std > 0:
+                # width = exp(log width) + minimum. Done here, so training, checks and generation get the same width
+                gmm_log_sigmas = torch.log(torch.exp(gmm_log_sigmas) + self.min_component_std)
             weights = F.softmax(gmm_pi_logits, dim=-1)   # (B, n_num, K)
             num_mu  = (weights * gmm_mus).sum(-1)        # (B, n_num)
             if self.corr_mix is not None:
@@ -368,7 +398,7 @@ class TabVAE(nn.Module):
             gmm_log_sigmas = torch.empty(B, 0, self.K, device=h.device)
             num_mu         = torch.empty(B, 0, device=h.device)
 
-        num_mask_logits = self.dec_mask_num(h)
+        num_mask_logits = self.dec_mask_latent(z) if self.missing_head_input == "latent" else self.dec_mask_num(h)
 
         return (
             num_mu,
@@ -425,6 +455,106 @@ class TabVAE(nn.Module):
             mu,
             logvar,
         )
+
+
+# ---------------------------------------------------------------------------
+# 3b. Decoding in the order of training (missing_head_input: latent)
+# ---------------------------------------------------------------------------
+
+
+def real_continuous_values(processed_csv: str, continuous_cols: list[str]) -> pd.DataFrame:
+    """The real values of the continuous columns, in normal scores (NaN = missing).
+
+    Read as the training reads the processed dataset: row 0 (the types) is skipped, the rows keep their order,
+    so row i is the patient of latent i.
+
+    Args:
+        processed_csv (str): The processed dataset (row 0 = types).
+        continuous_cols (list[str]): The columns of the continuous VAE, in its order.
+
+    Returns:
+        pd.DataFrame: One column per continuous column, one row per patient (index 0, 1, ...).
+
+    Raises:
+        ValueError: If a column is not in the processed dataset.
+    """
+    data = pd.read_csv(processed_csv, low_memory=False).iloc[1:]
+    absent = [c for c in continuous_cols if c not in data.columns]
+    if absent:
+        raise ValueError(f"{processed_csv}: continuous columns of the VAE not in the dataset: {absent}")
+    return data[continuous_cols].apply(pd.to_numeric, errors="coerce").reset_index(drop=True)
+
+
+def real_presence(processed_csv: str, continuous_cols: list[str]) -> np.ndarray:
+    """The real pattern of the continuous columns: 1 where a patient has a value, 0 where it is missing.
+
+    Read as the training reads the processed dataset (real_continuous_values): row i is the patient of latent i.
+
+    Args:
+        processed_csv (str): The processed dataset (row 0 = types).
+        continuous_cols (list[str]): The columns of the continuous VAE, in its order.
+
+    Returns:
+        np.ndarray: float32, shape (patients, columns).
+
+    Raises:
+        ValueError: If a column is not in the processed dataset.
+    """
+    return real_continuous_values(processed_csv, continuous_cols).notna().to_numpy(dtype=np.float32)
+
+
+def observed_cells(presence_probs: torch.Tensor, presence_rates: np.ndarray) -> torch.Tensor:
+    """Choose the observed cells: in each column, the round(rate x patients) cells with the highest probability.
+
+    Each column gets exactly its real share of observed cells (a column without missing cell gets none missing).
+    Ties keep the row order.
+
+    Args:
+        presence_probs (torch.Tensor): Probability that each cell has a value, shape (patients, columns).
+        presence_rates (np.ndarray): The real share of observed cells of each column, shape (columns,).
+
+    Returns:
+        torch.Tensor: The pattern, 1 = observed, 0 = missing, same shape and device as presence_probs.
+
+    Raises:
+        ValueError: If there is not one rate per column, or a rate is outside [0, 1].
+    """
+    n_rows, n_cols = presence_probs.shape
+    if len(presence_rates) != n_cols:
+        raise ValueError(f"{len(presence_rates)} presence rates for {n_cols} columns")
+    if np.any((presence_rates < 0) | (presence_rates > 1)):
+        raise ValueError("a presence rate is outside [0, 1]")
+    pattern = torch.zeros_like(presence_probs)
+    for j, rate in enumerate(presence_rates):
+        n_observed = int(round(float(rate) * n_rows))
+        order = torch.argsort(presence_probs[:, j], descending=True, stable=True)
+        pattern[order[:n_observed], j] = 1.0
+    return pattern
+
+
+def decode_with_predicted_pattern(model: TabVAE, z: torch.Tensor, presence_rates: np.ndarray) -> tuple[tuple, torch.Tensor]:
+    """Decode in the order of training: the missing cells from the latent first, then the values with that pattern.
+
+    1. the probability that each cell has a value, from the latent only (missing_head_input: latent);
+    2. the observed cells, each column with its real share (observed_cells);
+    3. the decoder with the latent and this pattern, the situation it was trained in.
+    The caller draws the values and leaves the cells of pattern 0 missing.
+
+    Args:
+        model (TabVAE): A continuous VAE with missing_head_input "latent".
+        z (torch.Tensor): Latent vectors, shape (patients, z_dim).
+        presence_rates (np.ndarray): The real share of observed cells of each column (real_presence(...).mean(0)).
+
+    Returns:
+        tuple[tuple, torch.Tensor]: The outputs of decode_from_latent with that pattern, and the pattern.
+
+    Raises:
+        ValueError: If the model predicts the missing cells from the decoder state (latent_and_pattern).
+    """
+    if model.missing_head_input != "latent":
+        raise ValueError("decode_with_predicted_pattern needs a continuous VAE trained with missing_head_input: latent")
+    pattern = observed_cells(torch.sigmoid(model.dec_mask_latent(z)), presence_rates)
+    return model.decode_from_latent(z, pattern), pattern
 
 
 # ---------------------------------------------------------------------------
@@ -576,8 +706,117 @@ def ssim_correlation_loss_cont(
 
 
 # ---------------------------------------------------------------------------
+# 4b'. Quantile-matching loss (vae.continuous_training.quantile_loss_weight)
+# ---------------------------------------------------------------------------
+
+
+def differentiable_mixture_draw(
+    gmm_pi_logits: torch.Tensor, gmm_mus: torch.Tensor, gmm_log_sigmas: torch.Tensor, gumbel_tau: float
+) -> torch.Tensor:
+    """One value per patient and column drawn from the decoder's mixture, differentiable.
+
+    The component is chosen by Gumbel-softmax weights (temperature gumbel_tau), the value is that
+    component's mean plus Gaussian noise times its spread (reparameterisation). Used by the correlation
+    loss and the quantile-matching loss, which share one draw per batch.
+
+    Args:
+        gmm_pi_logits (torch.Tensor): Mixture logits (B, n_num, K).
+        gmm_mus (torch.Tensor): Component means (B, n_num, K).
+        gmm_log_sigmas (torch.Tensor): Component log spreads (B, n_num, K).
+        gumbel_tau (float): Gumbel-softmax temperature, > 0.
+
+    Returns:
+        torch.Tensor: The drawn values (B, n_num).
+    """
+    gumbel_w = F.gumbel_softmax(gmm_pi_logits, tau=gumbel_tau, hard=False)  # (B, n_num, K)
+    eps = torch.randn_like(gmm_mus)
+    sigma = torch.exp(gmm_log_sigmas).clamp(1e-4, 1e4)
+    return (gumbel_w * (gmm_mus + eps * sigma)).sum(-1)
+
+
+def quantile_matching_loss(
+    drawn: torch.Tensor, x_num: torch.Tensor, mask_num: torch.Tensor, tail_share: float, tail_boost: float
+) -> torch.Tensor:
+    """Distance between the batch distribution of the drawn values and of the real values, tilted to the tails.
+
+    Per column, on the patients observed in that column: both sets of values are sorted and the k-th drawn
+    value is compared with the k-th real value (a 1-D Wasserstein-2 between the two batch distributions):
+
+        loss_j = sum_k w_k (drawn_(k) - real_(k))^2 / sum_k w_k
+        w_k    = tail_boost if rank k is in the outer tail_share of the ranks (half on each side), else 1
+
+    The loss is the mean over the columns with at least 2 observed values. Only the distributions matter:
+    which drawn value belongs to which patient does not. A decoder that pulls the extremes toward the middle
+    has sorted drawn values inside the sorted real ones at both ends, hence a positive loss there.
+
+    Args:
+        drawn (torch.Tensor): Values drawn from the decoder (B, n_num).
+        x_num (torch.Tensor): The real values (B, n_num).
+        mask_num (torch.Tensor): Observation mask (B, n_num); 1 = observed.
+        tail_share (float): Share of the ranks counted as tails, in (0, 1), e.g. 0.1 = the outer 5 % on each side.
+        tail_boost (float): Weight of the tail ranks, >= 1 (1 = plain Wasserstein-2).
+
+    Returns:
+        torch.Tensor: Scalar loss (0.0 if no column has 2 observed values).
+
+    Raises:
+        ValueError: If tail_share is not in (0, 1) or tail_boost < 1.
+    """
+    if not 0 < tail_share < 1:
+        raise ValueError(f"tail_share must be in (0, 1), got {tail_share}")
+    if tail_boost < 1:
+        raise ValueError(f"tail_boost must be >= 1, got {tail_boost}")
+    losses = []
+    for j in range(drawn.shape[1]):
+        observed = mask_num[:, j] > 0.5
+        n = int(observed.sum())
+        if n < 2:
+            continue
+        drawn_sorted = torch.sort(drawn[observed, j]).values
+        real_sorted = torch.sort(x_num[observed, j]).values
+        position = (torch.arange(n, device=drawn.device, dtype=drawn.dtype) + 0.5) / n  # rank as a share
+        in_tail = (position < tail_share / 2) | (position > 1 - tail_share / 2)
+        weights = torch.where(in_tail, torch.full_like(position, tail_boost), torch.ones_like(position))
+        losses.append((weights * (drawn_sorted - real_sorted) ** 2).sum() / weights.sum())
+    if not losses:
+        return torch.tensor(0.0, device=drawn.device)
+    return torch.stack(losses).mean()
+
+
+# ---------------------------------------------------------------------------
 # 4c. VAE loss
 # ---------------------------------------------------------------------------
+
+
+def observed_average(values: torch.Tensor, mask: torch.Tensor, reconstruction_average: str) -> torch.Tensor:
+    """Average a per-cell loss over the observed cells, as vae.continuous_training.reconstruction_average says.
+
+    cells:   sum over the observed cells / their number (a column with few observed cells weighs little).
+    columns: each column averaged over its own observed cells, then the mean over the columns that have at least
+             one observed cell in the batch (every column weighs the same). 0 when no cell is observed.
+
+    Args:
+        values (torch.Tensor): The loss of each cell, shape (B, n_num), finite where mask is 1.
+        mask (torch.Tensor): 1 = observed, 0 = missing, same shape.
+        reconstruction_average (str): "cells" or "columns".
+
+    Returns:
+        torch.Tensor: A scalar.
+
+    Raises:
+        ValueError: If reconstruction_average is unknown.
+    """
+    if reconstruction_average == "cells":
+        return (values * mask).sum() / (mask.sum() + 1e-8)          # the operations made before the setting
+    if reconstruction_average != "columns":
+        raise ValueError(f"reconstruction_average: expected one of {RECONSTRUCTION_AVERAGES}, "
+                         f"got {reconstruction_average!r}")
+    observed = mask.sum(0)                                          # observed cells of each column
+    has_cells = observed > 0
+    if not bool(has_cells.any()):
+        return values.new_zeros(())
+    per_column = (values * mask).sum(0)[has_cells] / observed[has_cells]
+    return per_column.mean()
 
 
 def vae_loss(
@@ -610,11 +849,20 @@ def vae_loss(
     gumbel_tau,
     corr_ssim_weight=0.0,
     questionnaire_groups=None,
+    quantile_loss_weight=0.0,
+    quantile_tail_share=None,
+    quantile_tail_boost=None,
+    reconstruction_average="cells",
 ):
     """Compute the total VAE loss for a numeric tabular batch.
 
     The loss is:
         L = rec_num + β·KLD + mask_weight·mask_loss
+            (+ corr_ssim_weight·ssim_loss) (+ quantile_loss_weight·quantile_loss)
+
+    Both optional terms use one draw from the mixture (differentiable_mixture_draw); no random number
+    is drawn when both weights are 0. The score of the VAE search calls this with both weights at 0
+    (the ELBO alone, comparable between configurations).
 
     Args:
         num_mu (torch.Tensor)          : Numeric reconstructions (B, n_num).
@@ -635,12 +883,27 @@ def vae_loss(
         ssim_alpha (float)             : Weight of the L1 part vs the SSIM part of the SSIM loss.
         ssim_min_batch (int)           : Batches smaller than this skip the SSIM loss.
         mean_anchor_weight (float)     : Weight of the loss term keeping the mixture mean on the real value.
-        gumbel_tau (float)             : Temperature of the Gumbel sampling used by the SSIM loss.
+        gumbel_tau (float)             : Temperature of the Gumbel sampling used by the SSIM and quantile losses.
+        corr_ssim_weight (float)       : Weight of the correlation (SSIM) loss; 0 = off.
+        quantile_loss_weight (float)   : Weight of the quantile-matching loss; 0 = off.
+        quantile_tail_share (float | None): Share of the ranks counted as tails (quantile_matching_loss).
+        quantile_tail_boost (float | None): Weight of the tail ranks (quantile_matching_loss).
+        reconstruction_average (str)   : How rec_num averages the observed cells: "cells" (as before the setting)
+                                         or "columns" (observed_average). The other terms do not change.
 
     Returns:
-        tuple[Tensor x 7]:
-            total_loss, rec_num, rec_cat (=0), rec_ord (=0), kld, mask_loss, ssim_loss
+        tuple[Tensor x 8]:
+            total_loss, rec_num, rec_cat (=0), rec_ord (=0), kld, mask_loss, ssim_loss, quantile_loss
+
+    Raises:
+        ValueError: If quantile_loss_weight > 0 without quantile_tail_share and quantile_tail_boost,
+            or if reconstruction_average is unknown.
     """
+    if quantile_loss_weight > 0 and (quantile_tail_share is None or quantile_tail_boost is None):
+        raise ValueError("quantile_loss_weight > 0 needs quantile_tail_share and quantile_tail_boost")
+    if reconstruction_average not in RECONSTRUCTION_AVERAGES:
+        raise ValueError(f"reconstruction_average: expected one of {RECONSTRUCTION_AVERAGES}, "
+                         f"got {reconstruction_average!r}")
 
     device = mu.device
 
@@ -655,7 +918,7 @@ def vae_loss(
         x_exp   = x_num.unsqueeze(-1).expand_as(gmm_mus)                  # (B, n_num, K)
         log_p_k = Normal(gmm_mus, sigmas).log_prob(x_exp)                 # (B, n_num, K)
         log_p   = torch.logsumexp(log_pi + log_p_k, dim=-1)               # (B, n_num)
-        rec_num = ((-log_p) * mask_num).sum() / (mask_num.sum() + 1e-8)
+        rec_num = observed_average(-log_p, mask_num, reconstruction_average)
 
         # Mean anchor: MSE between weighted mean Σ_k π_k·μ_k and the real value.
         # A small weight (mean_anchor_weight) prevents GMM drift without collapsing to a single component.
@@ -690,15 +953,17 @@ def vae_loss(
     else:
         print("Warning: mask_loss is NaN, skipping")
 
+    # One differentiable draw shared by the SSIM and quantile losses (none when both are off,
+    # so the random numbers of a training without them are unchanged)
+    drawn = None
+    if (corr_ssim_weight > 0.0 or quantile_loss_weight > 0.0) and gmm_mus.numel() > 0:
+        drawn = differentiable_mixture_draw(gmm_pi_logits, gmm_mus, gmm_log_sigmas, gumbel_tau)  # (B, n_num)
+
     # SSIM correlation loss
     ssim_loss = torch.tensor(0.0, device=device)
-    if corr_ssim_weight > 0.0 and gmm_mus.numel() > 0:
-        gumbel_w = F.gumbel_softmax(gmm_pi_logits, tau=gumbel_tau, hard=False)  # (B, n_num, K)
-        eps      = torch.randn_like(gmm_mus)
-        sigma    = torch.exp(gmm_log_sigmas).clamp(1e-4, 1e4)
-        num_sample_ssim = (gumbel_w * (gmm_mus + eps * sigma)).sum(-1)   # (B, n_num)
+    if corr_ssim_weight > 0.0 and drawn is not None:
         ssim_loss = ssim_correlation_loss_cont(
-            num_mu=num_sample_ssim,
+            num_mu=drawn,
             x_num=x_num,
             mask_num=mask_num,
             mask_threshold=ssim_mask_threshold,
@@ -710,6 +975,15 @@ def vae_loss(
             total_loss += corr_ssim_weight * ssim_loss
         else:
             ssim_loss = torch.tensor(0.0, device=device)
+
+    # Quantile-matching loss: the drawn distribution against the real one, tails weighted more
+    quantile_loss = torch.tensor(0.0, device=device)
+    if quantile_loss_weight > 0.0 and drawn is not None:
+        quantile_loss = quantile_matching_loss(drawn, x_num, mask_num, quantile_tail_share, quantile_tail_boost)
+        if not torch.isnan(quantile_loss):
+            total_loss += quantile_loss_weight * quantile_loss
+        else:
+            quantile_loss = torch.tensor(0.0, device=device)
 
     if torch.isnan(total_loss):
         print("Warning: total_loss is NaN, setting to 0")
@@ -723,6 +997,7 @@ def vae_loss(
         kld,
         mask_loss,
         ssim_loss,
+        quantile_loss,
     )
 
 
@@ -762,13 +1037,21 @@ def train_vae(
     ssim_min_batch,
     mean_anchor_weight,
     gumbel_tau,
+    quantile_loss_weight,
+    quantile_tail_share,
+    quantile_tail_boost,
+    missing_head_input="latent_and_pattern",
+    min_component_std=0.0,
+    reconstruction_average="cells",
     device="cuda" if torch.cuda.is_available() else "cpu",
     questionnaire_groups=None,
 ):
     """Train a TabVAE with adaptive β scheduling via a PI controller.
 
     Training uses early stopping: if validation loss does not improve for
-    `patience` epochs the loop exits and the best checkpoint is reloaded.
+    `patience` epochs the loop exits. The weights of the best epoch are saved
+    to `{out_prefix}_vae.pth`, but they are NOT reloaded: the model returned
+    is the one of the last epoch (SCIENCE_NOTES.md, note 14).
 
     Args:
         X_num (np.ndarray): Numeric data (N, n_num).
@@ -796,12 +1079,24 @@ def train_vae(
         ssim_alpha (float): Weight of the L1 part vs the SSIM part of the SSIM loss.
         ssim_min_batch (int): Batches smaller than this skip the SSIM loss.
         mean_anchor_weight (float): Weight of the mixture-mean anchor term.
-        gumbel_tau (float): Gumbel-softmax temperature of the SSIM loss.
+        gumbel_tau (float): Gumbel-softmax temperature of the SSIM and quantile losses.
+        quantile_loss_weight (float): Weight of the quantile-matching loss (0 = off, the training made before
+            this setting); its value per epoch is printed in the log.
+        quantile_tail_share (float): Share of the ranks counted as tails by the quantile-matching loss.
+        quantile_tail_boost (float): Weight of the tail ranks in the quantile-matching loss.
+        missing_head_input (str): vae.continuous_training.missing_head_input: what the head predicting the missing
+            cells reads, "latent_and_pattern" (as before) or "latent".
+        min_component_std (float): vae.continuous_training.min_component_std: smallest width of a mixture
+            component, in normal scores (0 = no minimum, as before).
+        reconstruction_average (str): vae.continuous_training.reconstruction_average: "cells" (as before) or
+            "columns" (every column weighs the same in the likelihood term), in training and validation.
         device (str): Torch device string ("cuda" or "cpu").
 
     Returns:
         tuple: (model, best_epoch, best_val_loss, beta, True,
-                best_rec_num, best_rec_cat, best_rec_ord)
+                best_rec_num, best_rec_cat, best_rec_ord); model is the
+                last epoch's, the other values are those of the best epoch
+                except beta (the last value).
     """
 
     # Dataset and DataLoaders
@@ -819,6 +1114,8 @@ def train_vae(
         z_dim=z_dim,
         hidden_dim=hidden_dim,
         n_gmm_components=n_gmm_components,
+        missing_head_input=missing_head_input,
+        min_component_std=min_component_std,
     ).to(device)
 
     opt = torch.optim.Adam(model.parameters(), lr=learning_rate, weight_decay=weight_decay)
@@ -856,6 +1153,7 @@ def train_vae(
         epoch_rec_num = 0.0
         epoch_rec_cat = 0.0
         epoch_rec_ord = 0.0
+        epoch_quantile = 0.0
 
         for x_num, x_cat, x_ord, mask_num, mask_cat, mask_ord in train_dl:
             x_num = x_num.to(device)
@@ -876,7 +1174,7 @@ def train_vae(
                 logvar,
             ) = model(x_num, mask_num=mask_num)
 
-            loss, rn, rc, ro, kld, mask_loss, ssim_l = vae_loss(
+            loss, rn, rc, ro, kld, mask_loss, ssim_l, quantile_l = vae_loss(
                 num_mu,
                 gmm_pi_logits,
                 gmm_mus,
@@ -903,6 +1201,10 @@ def train_vae(
                 gumbel_tau=gumbel_tau,
                 corr_ssim_weight=corr_ssim_weight,
                 questionnaire_groups=questionnaire_groups,
+                quantile_loss_weight=quantile_loss_weight,
+                quantile_tail_share=quantile_tail_share,
+                quantile_tail_boost=quantile_tail_boost,
+                reconstruction_average=reconstruction_average,
             )
 
             opt.zero_grad()
@@ -917,12 +1219,14 @@ def train_vae(
             epoch_rec_num += rn.item() * bs
             epoch_rec_cat += rc.item() * bs
             epoch_rec_ord += ro.item() * bs
+            epoch_quantile += quantile_l.item() * bs
 
         epoch_kld /= kld_batches
         train_loss /= train_samples
         epoch_rec_num /= train_samples
         epoch_rec_cat /= train_samples
         epoch_rec_ord /= train_samples
+        epoch_quantile /= train_samples
 
         if epoch >= epochs - 10:
             pass  # beta does not change any more
@@ -969,7 +1273,7 @@ def train_vae(
 
                 mu_vals.append(mu.cpu().numpy())
 
-                loss, rn_val, rc_val, ro_val, kld_val, mask_loss_val, ssim_val = vae_loss(
+                loss, rn_val, rc_val, ro_val, kld_val, mask_loss_val, ssim_val, _ = vae_loss(
                     num_mu,
                     gmm_pi_logits,
                     gmm_mus,
@@ -996,6 +1300,10 @@ def train_vae(
                     gumbel_tau=gumbel_tau,
                     corr_ssim_weight=corr_ssim_weight,
                     questionnaire_groups=questionnaire_groups,
+                    quantile_loss_weight=quantile_loss_weight,
+                    quantile_tail_share=quantile_tail_share,
+                    quantile_tail_boost=quantile_tail_boost,
+                    reconstruction_average=reconstruction_average,
                 )
 
                 val_loss += loss.item() * bs
@@ -1038,9 +1346,11 @@ def train_vae(
         beta_history.append(beta)
 
         ssim_str = f" | ssim={ssim_val.item():.4f}" if corr_ssim_weight > 0.0 else ""
+        # the quantile term unweighted, to compare its size with rec_num when choosing its weight
+        quantile_str = f" | quantile={epoch_quantile:.4f}" if quantile_loss_weight > 0.0 else ""
         print(
             f"Epoch {epoch+1}/{epochs} | beta={beta:.5f} | KLD={epoch_kld:.4f} | train={train_loss:.4f} | val={val_loss:.4f} | rec_num={epoch_rec_num:.4f} | rec_cat={epoch_rec_cat:.4f} | rec_ord={epoch_rec_ord:.4f} | latent_var={latent_variance:.4f} | latent_indep={latent_independence:.4f}"
-            + ssim_str,
+            + ssim_str + quantile_str,
             file=output.log,                                            # the epoch line: log only
         )
         bar.set_postfix_str(f"beta={beta:.4f} KLD={epoch_kld:.3f} train={train_loss:.3f} val={val_loss:.3f}")

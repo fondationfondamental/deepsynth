@@ -28,6 +28,13 @@ input:
     ord:
     continue:
     heure:
+    columns: {}               # codes of single columns, added to the codes of their type, e.g.
+                              #   {<column>: 9999, <other column>: [0, 9]}; {} = none (names in lower case)
+  text_to_number: {}          # TEMPORARY (clean the data upstream instead): what each text answer of a continue or
+                              #   ord column is worth, e.g. {<column>: {">60": 61}}; {} = none
+  decimal_comma: false        # TEMPORARY (clean the data upstream instead): true = "0,85" in continue/ord columns is 0.85
+  unread_text: legacy         # text left in a continue/ord column: legacy (as before: read as missing, or the levels
+                              #   sorted as text) | stop (build_dataset stops and names the columns; recommended)
   csv:                        # [single] path of the merged CSV (one row per patient)
   dir:                        # [tables] folder with the per-table CSVs
   visit:                      # [tables] keep one visit per patient (replace this section by
@@ -44,12 +51,12 @@ preprocessing:
   max_dominance: 0.98         # drop cat/ord columns where one value exceeds this share
   clip_percentiles: [2, 98]   # continuous columns are clipped to these percentiles
   normal_score: auto               # how continuous columns become bell-curve scores (docs/modules/PREPROCESSING.md):
-  continuous_dominance: keep   # continuous column where one value is more than max_dominance of the patients: keep (as before) or drop
                                    #   sklearn_quantile  scikit-learn for every column (before this setting existed);
                                    #                     can put patients on an isolated -5.2/+5.2 (e.g. a floor at 0)
                                    #   mid_rank          middle-rank scores for every column (no isolated point)
                                    #   auto              per column: sklearn_quantile, switched to mid_rank only for the
                                    #                     columns where it puts patients on +-5.2 (listed in the report)
+  continuous_dominance: keep   # continuous column where one value is more than max_dominance of the patients: keep (as before) or drop
   column_rules: drop_dominant   # which columns are trained: drop_dominant (the rules before this setting) |
                                 #   keep_dominant (constant columns written back, dominated ones kept; docs/modules/PREPROCESSING.md)
   min_observed: null            # keep_dominant: a column with fewer observed patients is left out (null: no minimum)
@@ -106,6 +113,8 @@ vae:
     beta_min: 0.01              # lowest KL weight
     beta_valid_min: 0.001       # a run counts as converged if its final beta is above this and below beta_max
     beta_error_sign: target_minus_kld   # KL above target_kld lowers β: the behaviour before this setting (kld_minus_target: raises it)
+    ordinal_expected_level: sigmoid_sum   # number of an ordinal column in the correlation loss and the fusion:
+                                # sigmoid_sum (as before; does not follow the level) | softmax (the expected level)
     mask_weight: 0.5            # weight of the "is this value present" prediction in the loss
     ssim_mask_threshold: 0.3    # correlations weaker than this are ignored by the correlation loss
     ssim_alpha: 0.5             # correlation loss = alpha x (absolute difference) + (1 - alpha) x (structural difference)
@@ -163,6 +172,18 @@ vae:
     gmm_components: 4           # Gaussians mixed to model each continuous column
     mean_anchor_weight: 0.05    # weight of the loss term that keeps the mixture mean on the real value
     gumbel_tau: 0.5             # temperature of the sampling used by the correlation loss
+    quantile_loss_weight: 0.0   # loss on the drawn distribution, tails weighted more (0 = off)
+    quantile_tail_share: 0.1    # share of the ranks counted as tails: the outer 5 % on each side
+    quantile_tail_boost: 3.0    # weight of the tail ranks (1 = no extra weight)
+    missing_head_input: latent_and_pattern   # what predicts the missing cells reads: latent_and_pattern (the latent
+                                # and the real pattern, so it can copy it; as before) | latent (the latent only: the
+                                # missing cells are drawn first, then the values are decoded with them, as in training)
+    min_component_std: 0        # smallest width of each bell curve of the mixture, in normal scores (0 = no minimum, as
+                                # before). Without one, the model can copy a few columns very precisely and neglect the
+                                # others; too large a minimum blurs the values
+    reconstruction_average: cells   # how the reconstruction error is averaged: cells (all observed cells, so a column
+                                # with few observed cells weighs little; as before) | columns (each column over its own
+                                # observed cells, then the columns: every column weighs the same)
   continuous_score:             # same settings as categorical_score
     marginal_distance_weight: 1.0
     association_weight: 1.0
@@ -173,6 +194,9 @@ vae:
     latent_independence_weight: 0.15
     dead_dim_threshold: 0.05
     elbo_beta: 1.0
+    decoded_values: mean          # mean = mixture mean (as before); draw = one draw, as the final decoding does
+    tail_weight: 0.0              # weight of the tail mass error in the score (0 = off)
+    tail_levels: [0.05]           # tail levels of that error (each > 0 and < 0.5)
 
 fusion:                       # cross-attention that enriches each VAE's latents with the other's
   hidden_dim: 128             # width of the feed-forward layers
@@ -252,6 +276,11 @@ decoding:
                               # categorical and ordinal values. false: the most probable one (the joint checks take the
                               # rounded expected ordinal level); true: drawn like the final table, with the settings
                               # above (see docs/modules/DIAGNOSTIC.md, SCIENCE_NOTES.md §25)
+  derived_columns: {}         # TEMPORARY (DeepSynth is meant to be generic): totals computed after the generation,
+                              # constant + sum of weight x item, from the decoded items; a total is not trained and is
+                              # added to synthetic_data_decoded.csv only. {} = none. A total:
+                              #   <total>: {constant: 0, items: {<item 1>: 1, <item 2>: {weight: 1, values: {"yes": 1, "no": 0}}}}
+                              # (see docs/modules/PREPROCESSING.md)
 
 # ---- Report -----------------------------------------------------------------
 # Last stage: diffusion/report.html, the distribution of every variable (real vs synthetic) and the

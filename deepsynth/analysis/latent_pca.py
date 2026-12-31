@@ -1,7 +1,7 @@
 """Is the latent space too big? How many directions the patients really use (PCA), and how much is noise.
 
 A diagnostic, not a pipeline step: it trains nothing and changes no file of the experiment. It only
-adds diagnostics/latent_pca.json and diagnostics/latent_pca.png. Plan: docs/LATENT_SIZE_PCA_PLAN.md.
+adds diagnostics/latent_pca.json and diagnostics/latent_pca.png. History: docs/EXTREMITIES_BRANCH_HISTORY.md.
 
 Sets analysed (files written by the pipeline):
 

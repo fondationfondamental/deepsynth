@@ -1,7 +1,14 @@
-# Diagnostics of a run: `deepsynth/evaluation/stages.py`, `deepsynth/evaluation/latents.py`
+# Diagnostics of a run: `deepsynth/evaluation/` (stages, latents) and `deepsynth/analysis/`
 
-Two pipeline steps that explain the final scores. They train nothing and change no other file: they only read
-what the earlier steps wrote, and add one score file each, shown in the HTML report.
+Two kinds of diagnostics explain the final scores. None of them trains anything.
+
+- **Two pipeline steps**, `evaluate_stages` and `evaluate_latents`. They change no other file: they only read what
+  the earlier steps wrote, and add one score file each, shown in the HTML report.
+- **Tools run by hand** (`deepsynth/analysis/`), not pipeline steps. Each reads an experiment, or the input, and
+  writes its own file in `diagnostics/` of the experiment (`text_answers` writes nothing; it prints). See
+  [Tools run by hand](#tools-run-by-hand-deepsynthanalysis).
+
+The two pipeline steps:
 
 - **`evaluate_stages`: where is the quality lost?** `evaluate_fidelity` scores only the final synthetic table. If
   that score is bad, it cannot say which part of the model is responsible. This step gives the same scores to the
@@ -15,20 +22,33 @@ what the earlier steps wrote, and add one score file each, shown in the HTML rep
 deepsynth/evaluation/
 ├── stages.py    the step evaluate_stages   -> diffusion/stage_scores.json
 └── latents.py   the step evaluate_latents  -> diffusion/latent_scores.json
+
+deepsynth/analysis/                 tools run by hand, not pipeline steps
+├── latent_pca.py               how many dimensions the latents really use  -> diagnostics/latent_pca.json, .png
+├── bound_counts.py             values on scikit-learn's ±5.2 bounds         -> diagnostics/bound_counts.html, .json
+├── decoder_mask_check.py       continuous decoder and the missing pattern   -> diagnostics/decoder_mask_check.log
+├── column_structure.py         what each input column looks like            -> diagnostics/column_structure.log
+├── score_formula.py            is a score an exact formula of its items     -> diagnostics/score_formula.log
+├── text_answers.py             the text answers of the number columns       -> printed only (data owner only)
+├── figure_cross_attention.py,
+│   figure_distributions.py,
+└── make_deepsynth_architecture.py   draw figures (architecture, distributions); no diagnostic
 ```
 
-Both run in block 6 of `run_pipeline.py`, after `evaluate_fidelity` and before `write_report`:
+The two pipeline steps run in block 6 of `run_pipeline.py`, after `evaluate_fidelity` and before `write_report`:
 
 ```
 evaluate_fidelity  ->  evaluate_stages  ->  evaluate_tails  ->  evaluate_latents  ->  evaluate_privacy  ->  write_report
 ```
 
 `evaluate_tails` (extreme values of every stage, `deepsynth/evaluation/tails.py`) is described in
-`docs/TAIL_METRICS.html` and `docs/TAIL_FIDELITY_PLAN.md`.
+`docs/TAIL_METRICS.html`. It writes `diffusion/tail_scores.json` and `diffusion/tail_report.html` (the tail section
+of the report, as a page of its own).
 
-The report needs both score files: it stops and names the missing file if one of the two steps has not run.
+The report needs the score file of every evaluation step (`evaluate_fidelity`, `evaluate_stages`, `evaluate_tails`,
+`evaluate_latents`, `evaluate_privacy`): it stops and names the missing file if one of them has not run.
 
-Each step can run alone on an existing experiment folder, in the activated `.venv`:
+Each of the two steps can run alone on an existing experiment folder, in the activated `.venv`:
 
 ```bash
 python -m deepsynth.evaluation.stages  --config my_run.config.yaml --experiment experiments/<folder>
@@ -221,7 +241,8 @@ the encoder that goes with the decoder, not exactly the one that made those late
 
 ## Latent size by PCA (`deepsynth/analysis/latent_pca.py`, run by hand)
 
-Not a pipeline step. It checks how many dimensions the latents really use (plan: `docs/LATENT_SIZE_PCA_PLAN.md`).
+Not a pipeline step. It checks how many dimensions the latents really use (why it was added:
+[EXTREMITIES_BRANCH_HISTORY.md](../EXTREMITIES_BRANCH_HISTORY.md)).
 
 - Run: `.venv/bin/python -m deepsynth.analysis.latent_pca --config <config> --experiment experiments/<folder>`.
 - Inputs: the joint latents, the categorical and continuous blocks, the continuous μ and log-variance
@@ -256,6 +277,90 @@ Not a pipeline step (it motivates the mid-rank normal score, `preprocessing.norm
   6 worst columns today and with `mid_rank`, the table with a hint on each header) and
   `diagnostics/bound_counts.json`. Counts and shares only: no patient value.
 
+## Continuous decoder and the missing-value pattern (`deepsynth/analysis/decoder_mask_check.py`, run by hand)
+
+Not a pipeline step. Nothing is trained: it decodes the saved latents of the real patients with the trained continuous
+VAE, and asks how much the decoder loses with the missing-value pattern it gets at generation.
+
+- Run, from the folder the pipeline was started from (the training records the latents path relative to it):
+  `.venv/bin/python -m deepsynth.analysis.decoder_mask_check --config <config> --experiment experiments/<folder>`.
+- Ways of decoding, chosen from the checkpoint (`vae.continuous_training.missing_head_input`):
+  - `latent`: `predicted pattern` (as `decode.py` and `reconstruct.py`: the missing cells chosen from the latent first,
+    each column with its real share, then the values with that pattern) and `real pattern` (as in training);
+  - `latent_and_pattern` (older models): `all present, predicted missing cells` (the old decoding),
+    `all present, real missing cells` and `real pattern`.
+- Scale: two random halves of the real patients against each other, and the final synthetic table if there is one.
+- Summary scores, one line per way: Wasserstein distance (in normal scores and in original units), mean shift,
+  correlation error, tail mass error, missing-pattern error.
+- Per-column table, fewest observed patients first:
+  - `observed`: the number of patients with a value;
+  - `distance` and `shift` for each way but `all present, real missing cells`, and for the final table if there is
+    one;
+  - "own", the Spearman correlation with the patient's own value: `own, mean` (the mean of the mixture), `own, draw`
+    (a drawn value, real pattern), and the value drawn as the pipeline draws it: `own, output` (`latent`) or
+    `own, today` (`latent_and_pattern`).
+  The correlation, tail and pattern errors are in the summary only, not per column.
+- Pair table: up to 25 pairs with a real Spearman correlation of at least 0.3 in absolute value, with their correlation in the real data, in each way but `all present, predicted missing cells`,
+  and in the final table if there is one; the largest loss in the last table first. A pair is two continuous columns,
+  or a continuous and an ordinal column (the real ordinal values, except in the final table).
+- Two verdicts after the summary:
+  - **Missing pattern:** for distance and in values, the pipeline's way minus the real pattern is at most the gap between
+    two halves of the real patients;
+  - **Columns remembered:** every column's decoded mean has a correlation of at least 0.7 with the patient's own value
+    (our own limit). The columns below it, or without a correlation, are named, the lowest first.
+- Output: `diagnostics/decoder_mask_check.log`. Averages, counts and column names only: no patient row, no value.
+
+## Tools run by hand (`deepsynth/analysis/`)
+
+The sections above describe `latent_pca`, `bound_counts` and `decoder_mask_check`. The three tools below read the
+input files as `build_dataset` reads them (same visit filter, join and missing codes). None of them is a pipeline
+step, and none trains anything or changes a file of the experiment.
+
+### Structure of the input columns (`deepsynth/analysis/column_structure.py`)
+
+- Run: `.venv/bin/python -m deepsynth.analysis.column_structure --config <config> --experiment experiments/<folder>`.
+- What: does each typed column look like its declared type? Per column: the type, whether the experiment trained on
+  it, observed patients and missing share, distinct values, whether the values are whole numbers, decimals or text,
+  the share at the most frequent, lowest and highest value, and a `check` column that says why the type may not fit
+  (for example an isolated lowest or highest value, often a code read as a number).
+- A second table lists the `continue` and `ord` columns that mix numbers and text: how many cells are text, and their
+  shapes (every number written `N`, every word written `word`: `>300` is `>N`). The last lines name the input columns
+  that are not read (no type, or `ignore`).
+- Output: `diagnostics/column_structure.log`. Column names and counts only: no cell value, no patient id. The checks
+  are suggestions: only somebody who knows a column can say whether its levels have an order.
+
+### Is a score a formula of its items? (`deepsynth/analysis/score_formula.py`)
+
+- Run: `.venv/bin/python -m deepsynth.analysis.score_formula --config <config> --experiment experiments/<folder>
+  --formula SCORE=ITEM,ITEM,...` (`--formula` is repeatable, one per score).
+- What: before a score is computed from its items (`decoding.derived_columns`), its formula must be known exactly.
+  Per score: the patients with the score and every item, with the score but an item missing, and with every item but
+  no score; the weight of each item (least squares, one constant per score); and the share of patients whose stored
+  score equals, exactly, the plain sum of the items, and the formula with the weights rounded to whole numbers. 100 %
+  means the score can be computed.
+- The columns do not need a type: a column the types file does not list, or ignores, is read as numbers for this
+  check only.
+- Output: `diagnostics/score_formula.log`. Counts, shares and weights only: no patient value, no patient id.
+
+### Text answers of the number columns (`deepsynth/analysis/text_answers.py`)
+
+**This tool prints cell values.** It is run by the person allowed to see the data, in their own terminal. Coding
+agents never run it (`rules.md`, Rule 1).
+
+- Run: `.venv/bin/python -m deepsynth.analysis.text_answers --config <config>` (add `--columns a b` for some columns
+  only, of any type).
+- What: for every `continue` and `ord` column that holds text, its distinct texts, the most frequent first, with the
+  number of patients. The cells are first read as `build_dataset` reads them, so a text already in
+  `input.text_to_number` (and, with `input.decimal_comma: true`, a number with a decimal comma) is counted with the
+  numbers: what is listed is what is left to clean. See [PREPROCESSING.md](PREPROCESSING.md), "Text in number
+  columns".
+- Output: printed only; no file, no log.
+
+### Figures
+
+`figure_cross_attention.py`, `figure_distributions.py` and `make_deepsynth_architecture.py` draw figures (the
+architecture, the fusion, distribution plots). They are not diagnostics.
+
 ## Tests
 
 - `tests/test_evaluation_steps.py`:
@@ -267,3 +372,9 @@ Not a pipeline step (it motivates the mid-rank normal score, `preprocessing.norm
   - the KL formula on known values, and the dead rule at the threshold;
   - the step on two tiny VAEs trained for the test: re-encoded μ equal to the training's saved latents, the threshold
     read from the config, a missing training named with its step, the report section.
+- `tests/test_check_picking.py`: `decoding.checks_draw`, how the check steps pick the categorical and ordinal values.
+- `tests/test_tails.py` and `tests/test_tail_recall.py`: the tail metrics, the step `evaluate_tails` and its page,
+  tail recall and the tail mass error.
+- One file per tool run by hand, on fake data only: `tests/test_latent_pca.py`, `tests/test_decoder_mask_check.py`,
+  `tests/test_column_structure.py`, `tests/test_score_formula.py`, `tests/test_text_answers.py`.
+- `bound_counts` has no test file of its own: it is tested in `tests/test_normal_score.py`.

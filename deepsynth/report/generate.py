@@ -74,6 +74,7 @@ from deepsynth.config import Config
 from deepsynth.experiment import Experiment, run_from_command_line
 from deepsynth.preprocessing.column_rules import OBSERVED_SUFFIX
 from deepsynth.preprocessing.infer_data_types import MAX_ORD_LEVELS
+from deepsynth.report.derived_totals import DerivedTotals, compare_total, load_derived_totals
 
 
 def _is_numeric_column(series: pd.Series, coercion_threshold: float = 0.98, min_unique: int = 8) -> bool:
@@ -1178,6 +1179,76 @@ def _few_levels_section_html(few_levels: list[dict] | None) -> str:
   </section>"""
 
 
+def _derived_total_html(totals: DerivedTotals, total: str, figure: str) -> str:
+    """One total of the section "Totals computed after generation": its plot and its three tables.
+
+    Args:
+        totals (DerivedTotals): The real and synthetic totals and items.
+        total (str): The total.
+        figure (str): Its distribution plot, base64 PNG.
+
+    Returns:
+        str: The HTML block.
+    """
+    metrics = compare_total(totals, total)
+    real, syn = metrics["real"], metrics["synthetic"]
+    stats = [("missing", "Missing share", ".1%"), ("mean", "Mean", ".3g"), ("sd", "Standard deviation", ".3g")] + [
+        (k, f"Quantile {k[1:]}", ".3g") for k in real if k.startswith("q")]
+    stat_rows = "".join(f"<tr><td>{label}</td>{_cell(real[k], fmt)}{_cell(syn[k], fmt)}</tr>"
+                        for k, label, fmt in stats)
+    extreme_rows = "".join(
+        f"<tr><td>{e['side']} the real {e['percentile']}th percentile</td>{_cell(e['threshold'], '.3g')}"
+        f"{_cell(e['real'], '.1%')}{_cell(e['synthetic'], '.1%')}</tr>" for e in metrics["extremes"])
+    item_rows = "".join(
+        f"<tr><td>{html.escape(i['item'])}</td>{_cell(i['real'], '.2f')}{_cell(i['synthetic'], '.2f')}"
+        f"{_cell(i['difference'], '.2f')}</tr>" for i in metrics["items"])
+    name = html.escape(total)
+    return f"""<h3>{name}</h3>
+    <div class="card wide"><img src="data:image/png;base64,{figure}" alt="{name}"></div>
+    <table>
+      <thead><tr><th>Distribution</th><th>Real</th><th>Synthetic</th></tr></thead>
+      <tbody>{stat_rows}</tbody>
+    </table>
+    <table>
+      <thead><tr><th>Patients</th><th>Threshold</th><th>Real</th><th>Synthetic</th></tr></thead>
+      <tbody>{extreme_rows}</tbody>
+    </table>
+    <table>
+      <thead><tr><th>Item</th><th>Spearman with the total, real</th><th>Synthetic</th><th>|Difference|</th></tr></thead>
+      <tbody>{item_rows}</tbody>
+    </table>"""
+
+
+def _derived_totals_section_html(totals: DerivedTotals, colors: dict, hist_bins: int, max_categories: int,
+                                 font_family: str) -> str:
+    """The section "Totals computed after generation" (decoding.derived_columns, TEMPORARY).
+
+    Args:
+        totals (DerivedTotals): The real and synthetic totals and items (see deepsynth/report/derived_totals.py).
+        colors (dict): "original" and "synthetic" colors.
+        hist_bins (int): Bins of the histograms.
+        max_categories (int): Passed to the distribution plot.
+        font_family (str): Font of the plots.
+
+    Returns:
+        str: The HTML section.
+    """
+    blocks = "".join(
+        _derived_total_html(totals, total, _distribution_figure(
+            total, totals.real[total], totals.synthetic[total], "numeric", colors, hist_bins, max_categories,
+            font_family))
+        for total in totals.formulas)
+    return f"""<section id="derived-totals">
+    <h2>Totals computed after generation</h2>
+    <p>These totals are not generated: each one is computed from its decoded items with the formula of
+    <code>decoding.derived_columns</code> (missing if an item is missing). They are in no other section or score of
+    this report: the metrics below are their own, in original units. The correlation of a total with each of its items
+    shows whether the links between the items were kept: an extreme total needs several high items in the same
+    patient.</p>
+    {blocks}
+  </section>"""
+
+
 def _normal_scores_section_html(record: dict | None) -> str:
     """The 'Preprocessing' section: the normal score of each continuous column, and why.
 
@@ -1443,6 +1514,7 @@ def generate_html_report(
     normal_scores: dict | None = None,
     not_learned: list[dict] | None = None,
     few_levels: list[dict] | None = None,
+    derived_totals: DerivedTotals | None = None,
 ) -> str:
     """
     Builds a self-contained HTML page (images inlined, a few lines of JavaScript for sorting and
@@ -1490,6 +1562,9 @@ def generate_html_report(
     `few_levels`: the continuous columns with few distinct values (processed/metadata.json
     "few_level_continuous"). If given, a "Continuous columns with few distinct values" section follows; if None (an
     experiment made before this record existed), none.
+
+    `derived_totals`: the totals computed after generation (decoding.derived_columns, TEMPORARY). If given, a
+    "Totals computed after generation" section compares them with their own metrics; if None, none.
 
     Any failure stops the function: no variable or section is skipped silently.
     Returns the output_path written.
@@ -1651,6 +1726,10 @@ def generate_html_report(
     if tail_scores is not None:
         tails_html = _tails_section_html(tail_scores)
         tails_nav = '<a href="#tails">Extreme values</a>'
+    derived_html, derived_nav = "", ""
+    if derived_totals is not None:
+        derived_html = _derived_totals_section_html(derived_totals, colors, hist_bins, max_categories, font_family)
+        derived_nav = '<a href="#derived-totals">Totals computed after generation</a>'
     kpi_html = "".join(f'<div class="kpi"><div class="v">{v}</div><div class="l">{l}</div></div>' for v, l in kpis)
 
     page = f"""<!DOCTYPE html>
@@ -1668,7 +1747,7 @@ def generate_html_report(
     <a href="#summary">Summary</a>
     {evaluation_nav}
     {scores_nav}
-    {tails_nav}
+    {tails_nav}{derived_nav}
     {latents_nav}
     {stages_nav}
     <a href="#preprocessing">Preprocessing</a>
@@ -1690,7 +1769,7 @@ def generate_html_report(
   </section>
 {evaluation_html}
 {scores_html}
-{tails_html}
+{tails_html}{derived_html}
 {latents_html}
 {stages_html}
 {preprocessing_html}
@@ -1834,12 +1913,14 @@ def write_report(cfg: Config, experiment: Experiment) -> None:
     if os.path.isfile(experiment.normal_scores_json):
         with open(experiment.normal_scores_json, encoding="utf-8") as f:
             normal_scores = json.load(f)
-    not_learned, few_levels = None, None          # metadata.json; names and counts, no value
+    not_learned, few_levels, derived_totals = None, None, None    # metadata.json; names and counts, no value
     if os.path.isfile(experiment.metadata_json):
         with open(experiment.metadata_json, encoding="utf-8") as f:
             meta = json.load(f)
         not_learned = meta.get("not_learned")             # keep_dominant only
         few_levels = meta.get("few_level_continuous")     # absent in older experiments
+        derived_totals = load_derived_totals(meta, experiment.derived_totals_real_csv,    # decoding.derived_columns
+                                             experiment.derived_totals_synthetic_csv)   # only (TEMPORARY)
     real, syn, column_types = read_report_inputs(real, synthetic, patient_id_name)
 
     generate_html_report(
@@ -1864,6 +1945,7 @@ def write_report(cfg: Config, experiment: Experiment) -> None:
         normal_scores=normal_scores,
         not_learned=not_learned,
         few_levels=few_levels,
+        derived_totals=derived_totals,
     )
 
 

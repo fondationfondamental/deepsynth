@@ -41,7 +41,7 @@ from deepsynth.utils import output
 from deepsynth.fusion.cross_attention import LatentFusion, decode_cat_features, decode_cont_features
 
 from deepsynth.vae_cat.model import TabVAE as TabVAE_cat
-from deepsynth.vae_continue.model import TabVAE as TabVAE_cont
+from deepsynth.vae_continue.model import TabVAE as TabVAE_cont, real_presence
 from deepsynth.utils.seeding import set_seed
 from deepsynth.config import Config
 from deepsynth.experiment import Experiment, run_from_command_line
@@ -111,7 +111,8 @@ def load_frozen_vae(checkpoint_path, train_config_path, processed_csv, TabVAECla
     return model
 
 
-def decode_to_features(z_cat_raw, z_cont_raw, cat_vae, cont_vae, device, batch_size=512):
+def decode_to_features(z_cat_raw, z_cont_raw, cat_vae, cont_vae, device, batch_size=512, cont_pattern=None,
+                       ordinal_expected_level="sigmoid_sum"):
     """Decode raw (un-normalised) VAE latents into feature-space representations.
 
     Continuous latents are decoded to num_mu (GMM weighted mean). Cat/ord
@@ -125,6 +126,9 @@ def decode_to_features(z_cat_raw, z_cont_raw, cat_vae, cont_vae, device, batch_s
         cont_vae   (nn.Module): Frozen continuous TabVAE.
         device     (torch.device): Device for inference.
         batch_size (int): Number of samples decoded per forward pass.
+        cont_pattern (Tensor | None): The real pattern of missing cells (N, n_num), same rows as the latents, given
+            to the continuous decoder (missing_head_input: latent); None as before.
+        ordinal_expected_level (str): The number of an ordinal column (cross_attention.decode_cat_features).
 
     Returns:
         tuple[Tensor, Tensor]:
@@ -140,8 +144,9 @@ def decode_to_features(z_cat_raw, z_cont_raw, cat_vae, cont_vae, device, batch_s
         zk = z_cat_raw[start:end].to(device)
 
         with torch.no_grad():
-            x_cont_parts.append(decode_cont_features(cont_vae, zc).cpu())   # [B, n_num]
-            x_cat_parts.append(decode_cat_features(cat_vae, zk).cpu())      # [B, n_cat + n_ord]
+            pattern = cont_pattern[start:end].to(device) if cont_pattern is not None else None
+            x_cont_parts.append(decode_cont_features(cont_vae, zc, pattern).cpu())   # [B, n_num]
+            x_cat_parts.append(decode_cat_features(cat_vae, zk, ordinal_expected_level).cpu())   # [B, n_cat + n_ord]
 
     x_cont = torch.cat(x_cont_parts, dim=0)  # [N, n_num]
     x_cat = torch.cat(x_cat_parts, dim=0)
@@ -187,7 +192,7 @@ def train_fusion(cfg: Config, experiment: Experiment) -> None:
         5. Restore and save the best-epoch weights to fusion_checkpoint.pth (and fusion_config.json).
 
     Args:
-        cfg (Config): The run config (fusion).
+        cfg (Config): The run config (fusion, and vae.categorical_training.ordinal_expected_level).
         experiment (Experiment): The experiment folder (reads the latents and the trained VAEs, writes
             fusion_checkpoint.pth and fusion_config.json in joint_latents/).
     """
@@ -207,6 +212,8 @@ def train_fusion(cfg: Config, experiment: Experiment) -> None:
     grad_clip = fus.grad_clip
     loss_recon_weight = fus.loss_recon_weight
     seed = fus.seed
+    # the number of an ordinal column, as the categorical VAE's correlation loss (deepsynth/utils/ordinal_level.py)
+    ordinal_expected_level = cfg.vae.categorical_training.ordinal_expected_level
     processed_csv = experiment.dataset_csv
     vae_cat_metrics = experiment.vae_cat_metrics
     vae_cont_metrics = experiment.vae_cont_metrics
@@ -261,13 +268,28 @@ def train_fusion(cfg: Config, experiment: Experiment) -> None:
     )
     print("  ✓ Both VAE decoders loaded (frozen)")
 
+    # The real pattern of missing cells, one row per latent (vae.continuous_training.missing_head_input: latent):
+    # the patients are real, so the continuous decoder gets their pattern, the situation it was trained in
+    cont_pattern_full = None
+    if cont_vae.missing_head_input == "latent":
+        with open(vae_cont_train_config) as f:
+            cont_cols = json.load(f)["continuous_cols"]
+        cont_pattern_full = torch.from_numpy(real_presence(processed_csv, cont_cols))
+        if cont_pattern_full.shape[0] != latents_cont.shape[0]:
+            raise ValueError(f"{processed_csv} has {cont_pattern_full.shape[0]} patients but the continuous latents "
+                             f"{latents_cont.shape[0]}: the pattern of missing cells must have one row per latent.")
+        print("  Continuous decoder given the real pattern of missing cells (missing_head_input: latent)")
+
     # [3] C_real: cross-correlation matrix of the real data, from the RAW latents
     # (before normalisation) because the decoders expect the original VAE space.
     print("\n[3/5] Computing real cross-correlation matrix C_real")
     z_cat_raw_full  = torch.from_numpy(latents_cat).float()
     z_cont_raw_full = torch.from_numpy(latents_cont).float()
+    if ordinal_expected_level != "sigmoid_sum":
+        print(f"  Ordinal columns given their expected level (ordinal_expected_level: {ordinal_expected_level})")
     x_cat_real, x_cont_real = decode_to_features(
-        z_cat_raw_full, z_cont_raw_full, cat_vae, cont_vae, device
+        z_cat_raw_full, z_cont_raw_full, cat_vae, cont_vae, device, cont_pattern=cont_pattern_full,
+        ordinal_expected_level=ordinal_expected_level,
     )
     C_real = compute_cross_corr(x_cat_real, x_cont_real).to(device)
     print(f"  C_real shape : {C_real.shape}")
@@ -303,7 +325,9 @@ def train_fusion(cfg: Config, experiment: Experiment) -> None:
     print(f"  Token dim (d_tok)  : {fusion.d_tok}")
     print(f"  Trainable params   : {n_params:,}")
 
-    dataset    = TensorDataset(z_cat_full, z_cont_full)
+    # the pattern rides with its latents, so the shuffled batches keep each patient's own pattern
+    tensors = (z_cat_full, z_cont_full) if cont_pattern_full is None else (z_cat_full, z_cont_full, cont_pattern_full)
+    dataset    = TensorDataset(*tensors)
     dataloader = DataLoader(dataset, batch_size=batch_size, shuffle=True)
     optimizer = optim.Adam(fusion.parameters(), lr=lr)
     scheduler = optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs, eta_min=lr * lr_final_ratio)
@@ -316,9 +340,10 @@ def train_fusion(cfg: Config, experiment: Experiment) -> None:
     bar = output.progress_bar(range(epochs))                           # progress bar: terminal only
     for epoch in bar:
         total_loss = 0.0
-        for batch_cat, batch_cont in dataloader:
-            batch_cat  = batch_cat.to(device)
-            batch_cont = batch_cont.to(device)
+        for batch in dataloader:
+            batch_cat  = batch[0].to(device)
+            batch_cont = batch[1].to(device)
+            batch_pattern = batch[2].to(device) if len(batch) == 3 else None
 
             z_cat_e, z_cont_e = fusion(batch_cat, batch_cont)
 
@@ -333,6 +358,8 @@ def train_fusion(cfg: Config, experiment: Experiment) -> None:
                 cont_denorm=(cont_mean_t, cont_std_t),
                 C_real=C_real,
                 recon_weight=loss_recon_weight,
+                cont_pattern=batch_pattern,
+                ordinal_expected_level=ordinal_expected_level,
             )
 
             optimizer.zero_grad()

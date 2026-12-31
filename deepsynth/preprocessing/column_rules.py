@@ -120,7 +120,7 @@ def judge_column(values: pd.Series, column: str, column_type: str, missing_value
     Returns:
         ColumnDecision: The decision.
     """
-    observed_mask = ~missing_mask(values, codes_for(missing_values, column_type))
+    observed_mask = ~missing_mask(values, codes_for(missing_values, column_type, column))
     observed = int(observed_mask.sum())
     patients = len(values)
     missing_share = 1.0 - observed / patients if patients else 1.0
@@ -173,7 +173,7 @@ def add_observed_helpers(df: pd.DataFrame, decisions: list[ColumnDecision],
     for d in decisions:
         if d.helper is None:
             continue
-        observed = ~missing_mask(df[d.column], codes_for(missing_values, d.column_type))
+        observed = ~missing_mask(df[d.column], codes_for(missing_values, d.column_type, d.column))
         df[d.helper] = observed.map({True: OBSERVED_YES, False: OBSERVED_NO})
         helpers.append(d.helper)
     return helpers

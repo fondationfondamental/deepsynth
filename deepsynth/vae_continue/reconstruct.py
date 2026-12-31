@@ -12,6 +12,10 @@ for each column the empirical presence rate from the real dataset is used to
 set a quantile threshold on the predicted mask probabilities, preserving
 the real missing-value rate in the synthetic output.
 
+A model trained with vae.continuous_training.missing_head_input: latent is decoded in the order of its training
+(model.py, decode_with_predicted_pattern): the missing cells are chosen first, from the latent, each column with its
+real share, then the values are decoded with that pattern.
+
 Pipeline:
     .pth checkpoint + .npy latents + processed CSV
         → infer architecture from checkpoint
@@ -24,7 +28,8 @@ Module structure:
     1. load_metadata_and_cardinalities() – parse column types from the processed CSV
     2. (strict checkpoint loading and sizes: deepsynth/utils/vae_rebuild.py)
     3. decode_latents()                  – full decoding pipeline
-    4. check_continuous_vae()            – the step (cfg, experiment); can run alone
+    4. print_own_correlation()           – per column, how well each patient is rebuilt from their own latent
+    5. check_continuous_vae()            – the step (cfg, experiment); can run alone
 """
 
 import os
@@ -33,7 +38,9 @@ import numpy as np
 import pandas as pd
 import torch
 
-from deepsynth.vae_continue.model import TabVAE
+from deepsynth.vae_continue.model import (TabVAE, decode_with_predicted_pattern, real_continuous_values,
+                                          real_presence)
+from deepsynth.vae_continue.own_correlation import format_own_correlation, own_correlation_table
 
 # ---------------------------------------------------------------------------
 # 1. Metadata and cardinality extraction
@@ -212,6 +219,38 @@ def decode_latents(
 
     # Step 5: decode latent vectors
     z = torch.from_numpy(latents.astype(np.float32)).to(device)
+    if model.missing_head_input == "latent":
+        # the missing cells first, then the decoder with that pattern; the values are drawn in step 6
+        presence_rates = real_presence(processed_path, continuous_cols).mean(axis=0)
+        with torch.no_grad():
+            outputs, pattern = decode_with_predicted_pattern(model, z, presence_rates)
+        _, gmm_pi_logits, gmm_mus, gmm_log_sigmas, cat_logits, ord_logits, *_ = outputs
+        num_mask = pattern.cpu().numpy()
+        cat_mask = np.ones((z.shape[0], 0), dtype=np.float32)
+        ord_mask = np.ones((z.shape[0], 0), dtype=np.float32)
+    else:
+        gmm_pi_logits, gmm_mus, gmm_log_sigmas, cat_logits, ord_logits, num_mask, cat_mask, ord_mask = (
+            _decode_with_calibrated_mask(model, z, processed_path, continuous_cols, cat_cols, ord_cols, device))
+    return _write_decoded(gmm_pi_logits, gmm_mus, gmm_log_sigmas, cat_logits, ord_logits, num_mask, cat_mask,
+                          ord_mask, z, continuous_cols, cat_cols, ord_cols, cat_cardinalities, ord_cardinalities,
+                          meta_row, output_csv)
+
+
+def _decode_with_calibrated_mask(model, z, processed_path, continuous_cols, cat_cols, ord_cols, device):
+    """Decode as before missing_head_input existed: "nothing is missing" given to the decoder, then a calibrated mask.
+
+    Args:
+        model (TabVAE): The continuous VAE (missing_head_input latent_and_pattern).
+        z (torch.Tensor): Latent vectors (N, z_dim).
+        processed_path (str): The processed dataset (presence rates).
+        continuous_cols (list): Continuous columns of the VAE.
+        cat_cols (list): Categorical columns (none in this VAE).
+        ord_cols (list): Ordinal columns (none in this VAE).
+        device (str): Torch device.
+
+    Returns:
+        tuple: gmm_pi_logits, gmm_mus, gmm_log_sigmas, cat_logits, ord_logits, num_mask, cat_mask, ord_mask.
+    """
     mask_num = None
     if len(continuous_cols) > 0:
         N = z.shape[0]
@@ -337,7 +376,23 @@ def decode_latents(
                 .cpu()
                 .numpy()
             )
+    return gmm_pi_logits, gmm_mus, gmm_log_sigmas, cat_logits, ord_logits, num_mask, cat_mask, ord_mask
 
+
+def _write_decoded(gmm_pi_logits, gmm_mus, gmm_log_sigmas, cat_logits, ord_logits, num_mask, cat_mask, ord_mask, z,
+                   continuous_cols, cat_cols, ord_cols, cat_cardinalities, ord_cardinalities, meta_row, output_csv):
+    """Draw the values, leave the masked cells missing, and write the decoded CSV (type row first).
+
+    Args:
+        gmm_pi_logits, gmm_mus, gmm_log_sigmas (torch.Tensor): The mixture of each cell (N, n_num, K).
+        cat_logits, ord_logits (list): Categorical and ordinal heads (empty in this VAE).
+        num_mask, cat_mask, ord_mask (np.ndarray): 1 = observed, 0 = missing.
+        z (torch.Tensor): The latent vectors (for the number of rows).
+        continuous_cols, cat_cols, ord_cols (list): The columns, in order.
+        cat_cardinalities, ord_cardinalities (list): Cardinalities (their last code is the missing token).
+        meta_row (pd.Series): The type of each column.
+        output_csv (str): The CSV to write.
+    """
     # Step 6: post-process each modality
     # Numeric: sample from GMM (per-feature component selection)
     if len(continuous_cols) > 0:
@@ -404,11 +459,38 @@ def decode_latents(
     df_export.to_csv(output_csv, index=False, encoding="utf-8-sig")
 
 
+def print_own_correlation(checkpoint_path, latents_path, processed_path, train_config_path, seed):
+    """Print how well each column of each real patient is rebuilt from the patient's own latent.
+
+    One line per column (own_correlation.py): names and correlations only. The global random state is restored
+    after the model is rebuilt, and the draws use their own generator, so nothing later in the run changes.
+
+    Args:
+        checkpoint_path (str): The .pth model checkpoint.
+        latents_path (str): The .npy latents of the real patients (row i = patient i of the processed dataset).
+        processed_path (str): The processed dataset (row 0 = types).
+        train_config_path (str): train_config.json of the training (the continuous columns, in order).
+        seed (int): Seed of the draws.
+    """
+    with open(train_config_path) as f:
+        continuous_cols = json.load(f)["continuous_cols"]
+    latents = np.load(latents_path)
+    state = torch.load(checkpoint_path, map_location="cpu", weights_only=True)
+    sizes = read_sizes(state, n_num=len(continuous_cols))
+    check_latent_width(latents, sizes["z_dim"], checkpoint_path)
+    with torch.random.fork_rng():                       # building the layers draws their starting weights
+        model = TabVAE(n_num=len(continuous_cols), **sizes)
+    load_state_dict_checked(model, state)
+    real = real_continuous_values(processed_path, continuous_cols)
+    print(format_own_correlation(own_correlation_table(model, latents, real, seed)))
+
+
 def check_continuous_vae(cfg: Config, experiment: Experiment) -> None:
     """Check that the trained continuous VAE can rebuild the real data: decode its latents to a CSV.
 
     The VAE run used is the one every later step uses: the best score among the runs whose
-    beta converged (select_best_run on its run_metrics.csv).
+    beta converged (select_best_run on its run_metrics.csv). Then print, per column, how well each
+    real patient's value is rebuilt from the patient's own latent (print_own_correlation).
 
     Args:
         cfg (Config): The run config (decoding.seed).
@@ -442,6 +524,7 @@ def check_continuous_vae(cfg: Config, experiment: Experiment) -> None:
         train_config_path=train_config,
         device=None,
     )
+    print_own_correlation(checkpoint, latents, processed, train_config, seed)
 
 
 if __name__ == "__main__":

@@ -42,6 +42,7 @@ from deepsynth.vae_continue.model import TabularDataset, train_vae, vae_loss
 from deepsynth.utils.vae_runs import recorded_beta
 
 from deepsynth.evaluation.fidelity import marginal_fidelity, mixed_association_matrix
+from deepsynth.evaluation.tails import tail_mass_error
 from deepsynth.utils.search_grid import SEARCH_KEYS
 from deepsynth.config import Config, as_dict
 from deepsynth.experiment import Experiment, run_from_command_line
@@ -132,6 +133,67 @@ def load_dataset(csv_path):
 # ---------------------------------------------------------------------------
 
 
+def draw_mixture_values(
+    gmm_pi_logits: torch.Tensor,
+    gmm_mus: torch.Tensor,
+    gmm_log_sigmas: torch.Tensor,
+    generator: torch.Generator,
+) -> torch.Tensor:
+    """Draw one value per patient and variable from the decoder's Gaussian mixture.
+
+    Same rule as the final decoding (deepsynth/vae_continue/decode.py): a component k is drawn from
+    softmax(pi), then a value from N(mu_k, sigma_k), with sigma clamped to [1e-4, 1e4]. The draws use
+    the given generator only, so the global random state is left untouched.
+
+    Args:
+        gmm_pi_logits (torch.Tensor): Mixture logits, shape (N, n_num, K).
+        gmm_mus (torch.Tensor): Component means, shape (N, n_num, K).
+        gmm_log_sigmas (torch.Tensor): Component log standard deviations, shape (N, n_num, K).
+        generator (torch.Generator): Seeded generator on the tensors' device.
+
+    Returns:
+        torch.Tensor: The drawn values, shape (N, n_num).
+
+    Raises:
+        ValueError: If the three tensors do not have the same 3-D shape.
+    """
+    if gmm_mus.dim() != 3 or gmm_pi_logits.shape != gmm_mus.shape or gmm_log_sigmas.shape != gmm_mus.shape:
+        raise ValueError("gmm_pi_logits, gmm_mus and gmm_log_sigmas must share one (N, n_num, K) shape, got "
+                         f"{tuple(gmm_pi_logits.shape)}, {tuple(gmm_mus.shape)}, {tuple(gmm_log_sigmas.shape)}")
+    n_rows, n_num, n_components = gmm_mus.shape
+    if n_rows * n_num == 0:
+        return gmm_mus.new_empty((n_rows, n_num))
+    pi = torch.softmax(gmm_pi_logits, dim=-1)
+    component = torch.multinomial(pi.reshape(-1, n_components), num_samples=1,
+                                  generator=generator).view(n_rows, n_num, 1)
+    mu_k = gmm_mus.gather(-1, component).squeeze(-1)
+    sigma_k = torch.exp(gmm_log_sigmas).clamp(1e-4, 1e4).gather(-1, component).squeeze(-1)
+    noise = torch.randn(mu_k.shape, generator=generator, device=mu_k.device, dtype=mu_k.dtype)
+    return mu_k + sigma_k * noise
+
+
+def _decoder_tail_error(real_df: pd.DataFrame, synth_df: pd.DataFrame, levels: list[float]) -> float:
+    """The tail mass error of the decoded validation values, over the columns with an observed value.
+
+    Args:
+        real_df (pd.DataFrame): Real validation values (NaN = missing).
+        synth_df (pd.DataFrame): Decoded values, the same columns and missing cells.
+        levels (list[float]): Tail levels (vae.continuous_score.tail_levels).
+
+    Returns:
+        float: The error (deepsynth/evaluation/tails.py, tail_mass_error).
+
+    Raises:
+        ValueError: If no tail ratio is defined (no column with enough distinct real values).
+    """
+    observed = [c for c in real_df.columns if real_df[c].notna().any() and synth_df[c].notna().any()]
+    error = tail_mass_error(real_df[observed], synth_df[observed], levels) if observed else None
+    if error is None:
+        raise ValueError("vae.continuous_score.tail_weight > 0 needs a tail mass error, but no tail ratio is "
+                         "defined on the validation patients (no continuous column with distinct observed values)")
+    return error
+
+
 def evaluate_model(
     model,
     X_num,
@@ -144,6 +206,7 @@ def evaluate_model(
     device,
     training,
     score,
+    draw_seed,
 ):
     """Evaluate a trained TabVAE and return a composite quality score.
 
@@ -154,6 +217,10 @@ def evaluate_model(
       - latent_indep  : 1 - mean |Spearman| between latent dimensions.
       - dead_dims     : Number of dimensions whose per-dim KL < score["dead_dim_threshold"].
 
+    The decoded values compared with the real ones (w1_distance, frobenius_norm_normalized and the
+    tail mass error) are the mixture mean (score["decoded_values"] = "mean") or one draw from the
+    mixture, as the final decoding does ("draw", see draw_mixture_values).
+
     Composite score (lower is better), with the weights of the run config (vae.continuous_score):
         score = marginal_distance_weight x w1_distance
               + association_weight x frobenius_norm_normalized
@@ -162,6 +229,7 @@ def evaluate_model(
               + dead_dims_weight x dead_ratio
               + latent_variance_weight x (1 - normalised_latent_var)
               + latent_independence_weight x (1 - latent_indep)
+              + tail_weight x tail_mass_error   (only when tail_weight > 0)
 
     Args:
         model (nn.Module)              : Trained TabVAE.
@@ -174,12 +242,23 @@ def evaluate_model(
         target_kld (float)             : Desired KL divergence (PI set-point).
         device (str)                   : Torch device string.
         training (dict)                : Fixed training settings (val_ratio, mask_weight, ...).
-        score (dict)                   : Score settings (weights, dead_dim_threshold, elbo_beta).
+        score (dict)                   : Score settings (weights, dead_dim_threshold, elbo_beta,
+                                         decoded_values, tail_weight, tail_levels).
+        draw_seed (int)                : Seed of the mixture draws (used only when decoded_values = "draw").
 
     Returns:
         dict[str, float]: Keys: val_elbo, kld_mean, latent_var, latent_indep,
-                          dead_dims, score.
+                          dead_dims, w1_distance, frobenius_norm_normalized, score,
+                          and tail_mass_error when tail_weight > 0.
+
+    Raises:
+        ValueError: If tail_weight > 0 and no tail mass error is defined (see _decoder_tail_error).
     """
+    # The draws have their own generator: with decoded_values = "mean" nothing below uses it
+    draw_generator = None
+    if score["decoded_values"] == "draw":
+        draw_generator = torch.Generator(device=device).manual_seed(draw_seed)
+
     full_ds = TabularDataset(X_num, X_cat, X_ord)
     val_size = int(len(full_ds) * training["val_ratio"])
     train_size = len(full_ds) - val_size
@@ -222,16 +301,20 @@ def evaluate_model(
                 logvar,
             ) = model(x_num, mask_num=mask_num)
 
-            # Collect per-column values (real vs. decoded GMM mean) for
+            # Collect per-column values (real vs. decoded: GMM mean or one GMM draw) for
             # marginal/structural fidelity, keeping the mask alongside so
             # missing entries can be excluded per-column downstream.
             if X_num is not None and X_num.shape[1] > 0:
+                decoded = num_mu
+                if draw_generator is not None:
+                    decoded = draw_mixture_values(gmm_pi_logits, gmm_mus, gmm_log_sigmas, draw_generator)
                 real_num_vals.append(x_num.cpu().numpy())
-                synthetic_num_vals.append(num_mu.cpu().numpy())
+                synthetic_num_vals.append(decoded.cpu().numpy())
                 mask_num_vals.append(mask_num.cpu().numpy())
 
-            # β=1 gives the standard ELBO for a fair cross-config comparison
-            loss, _, _, _, _, _, _ = vae_loss(
+            # β=1 gives the standard ELBO for a fair cross-config comparison (no SSIM or quantile term); its
+            # likelihood term averages the cells as the training does (vae.continuous_training.reconstruction_average)
+            loss, _, _, _, _, _, _, _ = vae_loss(
                 num_mu,
                 gmm_pi_logits,
                 gmm_mus,
@@ -256,6 +339,7 @@ def evaluate_model(
                 ssim_min_batch=training["ssim_min_batch"],
                 mean_anchor_weight=training["mean_anchor_weight"],
                 gumbel_tau=training["gumbel_tau"],
+                reconstruction_average=training["reconstruction_average"],
             )
             val_loss += loss.item() * bs
             val_samples += bs
@@ -273,6 +357,7 @@ def evaluate_model(
     # functions the pipeline is actually evaluated with.
     w1_distance = 0.0
     frobenius_normalized = 0.0
+    tail_error = None
     if real_num_vals and synthetic_num_vals:
         all_real = np.concatenate(real_num_vals, axis=0)
         all_synth = np.concatenate(synthetic_num_vals, axis=0)
@@ -289,6 +374,12 @@ def evaluate_model(
         synth_assoc = mixed_association_matrix(synth_df, col_names, [], [])
         diff = np.nan_to_num((real_assoc - synth_assoc).to_numpy(), nan=0.0)
         frobenius_normalized = float(np.linalg.norm(diff, ord="fro") / diff.size ** 0.5) if diff.size else 0.0
+
+        if score["tail_weight"] > 0:
+            tail_error = _decoder_tail_error(real_df, synth_df, list(score["tail_levels"]))
+
+    if score["tail_weight"] > 0 and tail_error is None:
+        raise ValueError("vae.continuous_score.tail_weight > 0 needs continuous columns to score the tails")
 
     # Latent-space diagnostics
     mu_np = np.concatenate(mu_vals, axis=0)
@@ -330,8 +421,11 @@ def evaluate_model(
         + score["latent_variance_weight"] * (1.0 - latent_var_norm)
         + score["latent_independence_weight"] * (1.0 - latent_indep_norm)
     )
+    # Added only when on, so the score (and the saved metrics) stay exactly as before with tail_weight = 0
+    if tail_error is not None:
+        total = total + score["tail_weight"] * tail_error
 
-    return {
+    metrics = {
         "val_elbo": val_loss,
         "kld_mean": kld_mean,
         "latent_var": latent_var,
@@ -341,6 +435,9 @@ def evaluate_model(
         "frobenius_norm_normalized": frobenius_normalized,
         "score": total,
     }
+    if tail_error is not None:
+        metrics["tail_mass_error"] = tail_error
+    return metrics
 
 
 # ---------------------------------------------------------------------------
@@ -378,8 +475,8 @@ def train_and_eval(
     if seed is not None:
         _set_seed(seed)
 
-    # train_vae saves and reloads its best epoch through out_prefix: keep that file in a
-    # temporary folder so nothing is written into the repository
+    # train_vae saves its best epoch through out_prefix (it returns the last epoch's model, which is the
+    # one scored here): keep that file in a temporary folder so nothing is written into the repository
     tmp_dir = tempfile.TemporaryDirectory()
     model, _, _, beta, *_ = train_vae(
         X_num=X_num,
@@ -408,6 +505,12 @@ def train_and_eval(
         ssim_min_batch=training["ssim_min_batch"],
         mean_anchor_weight=training["mean_anchor_weight"],
         gumbel_tau=training["gumbel_tau"],
+        quantile_loss_weight=training["quantile_loss_weight"],
+        quantile_tail_share=training["quantile_tail_share"],
+        quantile_tail_boost=training["quantile_tail_boost"],
+        missing_head_input=training["missing_head_input"],
+        min_component_std=training["min_component_std"],
+        reconstruction_average=training["reconstruction_average"],
     )
     beta_final = recorded_beta(beta)
 
@@ -425,6 +528,7 @@ def train_and_eval(
         device,
         training,
         score,
+        draw_seed=seed if seed is not None else training["first_seed"],
     )
 
     # β validity check: a well-converged run sits strictly between beta_valid_min and beta_max
@@ -451,12 +555,14 @@ def _aggregate_metrics(metrics_list):
         metrics_list (list[dict]): One metrics dict per run (from train_and_eval).
 
     Returns:
-        dict[str, float]: For each key k: {k}_mean and {k}_cv.
+        dict[str, float]: For each key k: {k}_mean and {k}_cv (tail_mass_error only when every run has it).
     """
     keys = [
         "val_elbo", "kld_mean", "latent_var", "latent_indep", "dead_dims",
         "w1_distance", "frobenius_norm_normalized", "score",
     ]
+    if all("tail_mass_error" in m for m in metrics_list):
+        keys.append("tail_mass_error")
     aggregated = {}
     for key in keys:
         values = np.array([m[key] for m in metrics_list], dtype=np.float64)

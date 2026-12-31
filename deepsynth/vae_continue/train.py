@@ -17,7 +17,8 @@ Steps:
          ->  print the best run (score, among the runs whose beta converged)
 
 Output files (in output_dir, and results_csv):
-    run_metrics.csv                  per-run metrics + config
+    run_metrics.csv                  per-run metrics + config, with the lowest own correlation of the run
+                                     (own_correlation.py: how well each column is rebuilt from the patient's latent)
     train_config.json                column lists (continuous_cols, cat_cols, ord_cols)
     latents/latents_run<k>.npy       latent vectors of each run
     vae_run<k>_vae.pth               trained model of each run (and its loss history)
@@ -31,6 +32,7 @@ import torch
 
 from deepsynth.vae_continue.model import encode_dataset_and_save, train_vae
 from deepsynth.vae_continue.search import evaluate_model
+from deepsynth.vae_continue.own_correlation import lowest_own_correlation, own_correlation_table
 from deepsynth.utils.vae_runs import recorded_beta
 from deepsynth.config import Config, as_dict
 from deepsynth.experiment import Experiment, run_from_command_line
@@ -93,6 +95,20 @@ def set_seed(seed):
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
+
+
+def _lowest_column(table: pd.DataFrame, kind: str) -> str:
+    """The column with the lowest own correlation of one kind (printed with it).
+
+    Args:
+        table (pd.DataFrame): From own_correlation_table.
+        kind (str): "mean" or "draw".
+
+    Returns:
+        str: The column name, or "none" if no column has a correlation.
+    """
+    values = table[kind].dropna()
+    return str(values.idxmin()) if len(values) else "none"
 
 
 def train_continuous_vae(cfg: Config, experiment: Experiment) -> None:
@@ -194,6 +210,12 @@ def train_continuous_vae(cfg: Config, experiment: Experiment) -> None:
             ssim_min_batch=training["ssim_min_batch"],
             mean_anchor_weight=training["mean_anchor_weight"],
             gumbel_tau=training["gumbel_tau"],
+            quantile_loss_weight=training["quantile_loss_weight"],
+            quantile_tail_share=training["quantile_tail_share"],
+            quantile_tail_boost=training["quantile_tail_boost"],
+            missing_head_input=training["missing_head_input"],
+            min_component_std=training["min_component_std"],
+            reconstruction_average=training["reconstruction_average"],
         )
         beta_final = recorded_beta(beta)
 
@@ -215,6 +237,7 @@ def train_continuous_vae(cfg: Config, experiment: Experiment) -> None:
             device="cuda" if torch.cuda.is_available() else "cpu",
             training=training,
             score=score,
+            draw_seed=seed,
         )
 
         # ------------------------------------------------------------------
@@ -228,6 +251,14 @@ def train_continuous_vae(cfg: Config, experiment: Experiment) -> None:
             X_num=X_num,
             out_file=out_file,
         )
+
+        # How well each column of each real patient is rebuilt from the patient's own latent (saved just above).
+        # Its draws use their own generator: the global random state, and so the files above, are unchanged.
+        own = own_correlation_table(model, np.load(out_file), pd.DataFrame(X_num, columns=continuous_cols), seed)
+        lowest = lowest_own_correlation(own)
+        print(f"Run {run_idx + 1}: lowest own correlation: mean {lowest['own_correlation_lowest_mean']:.3f} "
+              f"({_lowest_column(own, 'mean')}), draw {lowest['own_correlation_lowest_draw']:.3f} "
+              f"({_lowest_column(own, 'draw')})")
 
         # ----------------------------------------------------------------------
         # beta validity check
@@ -256,6 +287,7 @@ def train_continuous_vae(cfg: Config, experiment: Experiment) -> None:
                 "best_rec_ord": best_rec_ord,
                 **best_cfg,
                 **metrics,
+                **lowest,
             }
         )
 

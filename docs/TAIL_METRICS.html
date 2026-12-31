@@ -27,8 +27,9 @@
 <body>
 
 <h1>Tail metrics: how they work and how to read them</h1>
-<p class="sub">Reference for the step <code>evaluate_tails</code> (file <code>diffusion/tail_scores.json</code>, report section
-"Extreme values (tails)"). Companion to <code>docs/TAIL_FIDELITY_PLAN.md</code>.</p>
+<p class="sub">Reference for the step <code>evaluate_tails</code> (files <code>diffusion/tail_scores.json</code> and
+<code>diffusion/tail_report.html</code>, the same section as a page of its own; report section "Extreme values (tails)").
+Why these metrics were added: <code>docs/EXTREMITIES_BRANCH_HISTORY.md</code>.</p>
 
 <nav><ol>
   <li><a href="#why">Why tail metrics</a></li>
@@ -224,15 +225,22 @@ plotted against the real ones, on a grid from p1 to p99, with the diagonal.</p>
 <p>The metrics are computed for every table the pipeline produces, always against the unclipped real data:</p>
 <table>
   <tr><th>Row</th><th>Table</th><th>Loss visible between this row and the previous one</th></tr>
-  <tr><td>Preprocessing (real, clipped)</td><td><code>processed/dataset.csv</code>, inverse-transformed</td><td>T1: the p2/p98 clip</td></tr>
-  <tr><td>Continuous VAE</td><td><code>vae_continue/reconstructed_cont.csv</code></td><td>T2: the continuous VAE (shrinkage toward the mean)</td></tr>
+  <tr><td>Preprocessing (real, clipped)</td><td><code>processed/dataset.csv</code>, inverse-transformed</td><td>the preprocessing clip, <code>preprocessing.clip_percentiles</code> (<code>[0, 100]</code> = no clip)</td></tr>
+  <tr><td>Continuous VAE</td><td><code>vae_continue/reconstructed_cont.csv</code></td><td>the continuous VAE (shrinkage toward the mean)</td></tr>
   <tr><td>Both VAEs, no fusion</td><td><code>joint_latents_nocross/reconstructed_nocross.csv</code></td><td>joint decoding</td></tr>
   <tr><td>With fusion</td><td><code>joint_latents/reconstructed_joint.csv</code></td><td>the cross-attention fusion</td></tr>
-  <tr><td>Final synthetic data</td><td><code>diffusion/synthetic_data_full.csv</code>, inverse-transformed</td><td>the diffusion and T3 to T6 (latent clip, moment matching, std rules)</td></tr>
+  <tr><td>Final synthetic data</td><td><code>diffusion/synthetic_data_full.csv</code>, inverse-transformed</td><td>the diffusion and the corrections of the generated latents (see below)</td></tr>
 </table>
 <p><strong>How to read it:</strong> find the first row where the ratios drop. If the drop is already in the
 Preprocessing row, no model change can fix it; change the clip. If the drop appears at the final row, look at the
-diffusion and the post-hoc corrections (PR 2 switches).</p>
+diffusion and the corrections of the generated latents:</p>
+<table>
+  <tr><th>Correction</th><th>Setting</th></tr>
+  <tr><td>x0 clamp: inside the reverse chain, the predicted clean latent is clamped</td><td>none: hard-coded, [−6, 6] with <code>diffusion.gaussian_parametrization: x0</code>, [−4, 4] with <code>eps</code></td></tr>
+  <tr><td>latent clip: the generated latents are cut to a range</td><td><code>diffusion.clip_low</code>, <code>diffusion.clip_high</code>; always on (<code>null</code> is refused)</td></tr>
+  <tr><td>moment matching: each generated latent dimension is rescaled to the mean and std of the training latents</td><td>none: hard-coded in <code>deepsynth/diffusion/sample.py</code></td></tr>
+  <tr><td>std rules: the continuous latents, and each latent block, are shrunk when their std is too large</td><td><code>decoding.cont_std_max</code>, <code>decoding.block_std_max_ratio</code>; <code>null</code> = off</td></tr>
+</table>
 <p>The first four rows rebuild the real patients (as many rows as real patients); the final row holds new patients.
 Their bootstrap intervals differ when the number of rows differs.</p>
 
@@ -259,11 +267,11 @@ scores; their thresholds are settings of the config (<code>tails.lost_ratio</cod
 <h2 id="cheat">11. Cheat sheet</h2>
 <table>
   <tr><th>You see</th><th>Likely cause</th></tr>
-  <tr><td>1 % ratio ≈ 0 in every row, from Preprocessing on</td><td>the preprocessing clip (T1)</td></tr>
+  <tr><td>1 % ratio ≈ 0 in every row, from Preprocessing on</td><td>the preprocessing clip (<code>preprocessing.clip_percentiles</code>)</td></tr>
   <tr><td>1 % ratio low, 5 % ratio fine</td><td>a hard cut near the very end (clip)</td></tr>
   <tr><td>1 % and 5 % ratios both low, quantile errors negative at p95 and p99</td><td>shrinkage (VAE KL, std rescaling, moment matching)</td></tr>
-  <tr><td>drop between "With fusion" and "Final"</td><td>diffusion or post-hoc corrections (T3 to T6)</td></tr>
-  <tr><td>drop between "Preprocessing" and "Continuous VAE"</td><td>the continuous VAE (T2)</td></tr>
+  <tr><td>drop between "With fusion" and "Final"</td><td>diffusion or the corrections of the generated latents (x0 clamp, latent clip, moment matching, std rules; §9)</td></tr>
+  <tr><td>drop between "Preprocessing" and "Continuous VAE"</td><td>the continuous VAE</td></tr>
   <tr><td>ratio ≈ 1 but recall low</td><td>the right number of extremes, given to the wrong patients</td></tr>
   <tr><td>ratio &gt; upper bound</td><td>heavy tails, e.g. decoding noise</td></tr>
   <tr><td>ratio <code>null</code></td><td>ties at the extreme (bounded scale); use the quantile error</td></tr>

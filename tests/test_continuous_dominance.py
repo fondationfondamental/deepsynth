@@ -38,7 +38,7 @@ def _table() -> pd.DataFrame:
         pd.DataFrame: 200 rows, -1 turned into NaN.
     """
     table = _raw_table()
-    continuous_to_numeric(table, list(table.columns), (-1,))
+    continuous_to_numeric(table, list(table.columns), {"continue": [-1]})
     return table
 
 
@@ -61,7 +61,7 @@ def test_missing_and_the_missing_code_are_not_values() -> None:
 def test_without_the_code_minus_one_is_a_value() -> None:
     """-1 not listed in input.missing_values: it is a measurement, 99 % of the column, so dominated."""
     table = _raw_table()
-    continuous_to_numeric(table, ["mostly_missing_code"], ())
+    continuous_to_numeric(table, ["mostly_missing_code"], {"continue": []})
     assert dominant_continuous(table, ["mostly_missing_code"], 0.98) == {"mostly_missing_code": pytest.approx(0.99)}
 
 

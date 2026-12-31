@@ -37,6 +37,8 @@ class Experiment:
         self.metadata_json = p("processed", "metadata.json")
         self.quantile_transformers = p("processed", "quantile_transformers.pkl")
         self.normal_scores_json = p("processed", "normal_scores.json")   # the normal score of each column, and why
+        # decoding.derived_columns (TEMPORARY): the real totals and items, as numbers
+        self.derived_totals_real_csv = p("processed", "derived_totals_real.csv")
         # categorical/ordinal VAE
         self.vae_cat_search_results = p("vae_cat", "phased_search_results.csv")
         self.vae_cat_best_config = p("vae_cat", "best_vae_config.json")
@@ -74,6 +76,8 @@ class Experiment:
         self.generated_latents = p("diffusion", "run", "X_num_train.npy")
         self.synthetic_csv = p("diffusion", "synthetic_data_full.csv")
         self.synthetic_decoded_csv = p("diffusion", "synthetic_data_decoded.csv")
+        # decoding.derived_columns (TEMPORARY): the totals computed from the decoded items, and the items, as numbers
+        self.derived_totals_synthetic_csv = p("diffusion", "derived_totals_synthetic.csv")
         self.report_html = p("diffusion", "report.html")
         # the scores of the evaluation steps, shown by the report
         self.fidelity_scores = p("diffusion", "fidelity_scores.json")

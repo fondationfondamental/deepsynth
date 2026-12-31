@@ -63,8 +63,13 @@ categorical and ordinal columns; columns: the continuous columns):
 1. Undo the normalisation of the enriched latents, then decode them with the two frozen VAEs
    (`decode_cat_features`, `decode_cont_features`):
    - a categorical column gives its expected class index, `sum_k softmax(logits)_k * k`;
-   - an ordinal column gives the sum of the sigmoids of its logits;
-   - a continuous column gives its mixture mean (decoded with "all values missing" masks: `SCIENCE_NOTES.md`, §22).
+   - an ordinal column gives the number set by `vae.categorical_training.ordinal_expected_level` (the same as in the
+     categorical VAE's correlation loss, see `VAE_CAT.md`): the sum of the sigmoids of its logits (`sigmoid_sum`,
+     as before; it does not follow the level), or its expected level (`softmax`). `C_real` and the batches use the
+     same one;
+   - a continuous column gives its mixture mean (decoded with "all values missing" masks: `SCIENCE_NOTES.md`, §22;
+     with `vae.continuous_training.missing_head_input: latent`, with the real masks of the batch's patients, see
+     `VAE_CONT.md`).
 2. Standardise each decoded column over the batch, and compute `C_batch = x_cat^T · x_cont / B`.
 3. Loss:
 

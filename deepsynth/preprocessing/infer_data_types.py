@@ -20,7 +20,7 @@ cell value: the comments and the summary hold column names and counts only.
 
 How a column is typed, in this order:
     1. its name starts with --id-prefix (the patient id) or --ignore-prefix       -> ignore
-    2. every value is missing (empty, NA, #NOM?, a --missing-code)                -> ignore
+    2. every value is missing (empty, NA, #NOM?, a --missing-code or one of its own) -> ignore
     3. one distinct value                                                         -> ignore
     4. at least 95% of the values look like H:M or HH:MM                          -> heure
     5. every value is a number (a leading "<" is removed, as the pipeline does):
@@ -36,8 +36,11 @@ with --id-prefix (it cannot be joined to the patients), or no column is left to 
 
 Missing cells are decided as in the pipeline (deepsynth/preprocessing/missing_values.py): empty cells and
 #NOM? always, plus the codes given with --missing-code (e.g. --missing-code -1). The tool runs before the
-types are known, so a code counts as missing in every column while guessing; in the run config,
-input.missing_values then gives the codes of each type.
+types are known, so such a code counts as missing in every column while guessing. A code that means "not
+collected" in one column only is given with --column-missing-code (e.g. --column-missing-code my_column=9999): it
+is missing in that column only, so it is not counted as a level when that column's type is guessed. In the run
+config, input.missing_values then gives the codes of each type, and input.missing_values.columns those of single
+columns.
 
     infer_column_type(values, ...)   the type of one column
     infer_file(path, ...)            the types of the columns of one CSV file
@@ -51,6 +54,7 @@ import fnmatch
 import json
 import os
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 
 import pandas as pd
@@ -278,7 +282,8 @@ def _guess_column(column: str, values: pd.Series, existing: dict[str, str] | Non
 
 def infer_file(path: str, id_prefix: str | None = None, ignore_prefixes: tuple[str, ...] = (),
                keep_existing: bool = False, max_ord_levels: int = MAX_ORD_LEVELS,
-               max_categories: int = MAX_CATEGORIES, missing_codes: tuple[MissingCode, ...] = ()) -> FileTypes:
+               max_categories: int = MAX_CATEGORIES, missing_codes: tuple[MissingCode, ...] = (),
+               column_missing_codes: Mapping[str, tuple[MissingCode, ...]] | None = None) -> FileTypes:
     """Guess the types of the columns of one CSV file.
 
     Args:
@@ -290,7 +295,9 @@ def infer_file(path: str, id_prefix: str | None = None, ignore_prefixes: tuple[s
             instead of guessing. Without it, that row is skipped.
         max_ord_levels (int): See infer_column_type.
         max_categories (int): See infer_column_type.
-        missing_codes (tuple[MissingCode, ...]): See infer_column_type.
+        missing_codes (tuple[MissingCode, ...]): Codes missing in every column (see infer_column_type).
+        column_missing_codes (Mapping[str, tuple[MissingCode, ...]] | None): column (lower case) -> codes missing in
+            that column only, added to missing_codes (None: none).
 
     Returns:
         FileTypes: The types of the columns, or why the whole file is ignored.
@@ -312,9 +319,11 @@ def infer_file(path: str, id_prefix: str | None = None, ignore_prefixes: tuple[s
     if existing is not None and not keep_existing:
         result.notes.append("the row under the names is a type row: skipped (--keep-existing copies it)")
         existing = None
+    own_codes = column_missing_codes or {}
     for column in data.columns:
+        codes = (*missing_codes, *own_codes.get(column, ()))
         result.columns[column] = _guess_column(column, data[column], existing, id_prefix, prefixes,
-                                               max_ord_levels, max_categories, missing_codes)
+                                               max_ord_levels, max_categories, codes)
     if all(g.label == IGNORE for g in result.columns.values()):
         result.ignored = "no column left to model"
     return result
@@ -350,7 +359,7 @@ def infer_input(path: str, ignore_files: tuple[str, ...] = (), **options: object
         ignore_files (tuple[str, ...]): File names (patterns allowed, e.g. "visit*.csv") to ignore
             without reading them.
         **options (object): The options of infer_file (id_prefix, ignore_prefixes, keep_existing,
-            max_ord_levels, max_categories, missing_codes).
+            max_ord_levels, max_categories, missing_codes, column_missing_codes).
 
     Returns:
         dict[str, FileTypes]: For each file name (in the order of the folder), its types.
@@ -464,6 +473,42 @@ def describe_results(results: dict[str, FileTypes]) -> str:
 # ---------------------------------------------------------------------------
 
 
+def parse_column_codes(items: list[str]) -> dict[str, tuple[str, ...]]:
+    """The --column-missing-code options: each "COLUMN=CODE", a column given several times gets several codes.
+
+    Args:
+        items (list[str]): The values given, e.g. ["my_column=9999", "my_column=NR"].
+
+    Returns:
+        dict[str, tuple[str, ...]]: column (lower case, as the names are read) -> its codes.
+
+    Raises:
+        ValueError: If an item has no "=", no column or no code.
+    """
+    codes: dict[str, list[str]] = {}
+    for item in items:
+        column, sep, code = item.partition("=")
+        column, code = column.strip().lower(), code.strip()
+        if not sep or not column or not code:
+            raise ValueError(f"--column-missing-code {item!r}: expected COLUMN=CODE, e.g. my_column=9999")
+        codes.setdefault(column, []).append(code)
+    return {column: tuple(c) for column, c in codes.items()}
+
+
+def unknown_code_columns(results: dict[str, FileTypes], columns: Mapping[str, tuple[str, ...]]) -> list[str]:
+    """The columns given to --column-missing-code that are in no file read.
+
+    Args:
+        results (dict[str, FileTypes]): The types found (see infer_input).
+        columns (Mapping[str, tuple[str, ...]]): column -> codes (see parse_column_codes).
+
+    Returns:
+        list[str]: The unknown columns, sorted.
+    """
+    seen = {column for types in results.values() for column in types.columns}
+    return sorted(set(columns) - seen)
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     """Read the command line.
 
@@ -488,6 +533,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--missing-code", action="append", default=[], metavar="CODE",
                         help="a code that means 'not collected' in your files, e.g. -1 (repeatable); empty cells "
                              "and #NOM? are always missing")
+    parser.add_argument("--column-missing-code", action="append", default=[], metavar="COLUMN=CODE",
+                        help="a code that means 'not collected' in one column only, e.g. my_column=9999 "
+                             "(repeatable); added to the --missing-code codes for that column")
     parser.add_argument("--force", action="store_true", help="overwrite the output file if it exists")
     parser.add_argument("--max-ord-levels", type=int, default=MAX_ORD_LEVELS, metavar="N",
                         help=f"integer columns with up to N distinct values are ord (default {MAX_ORD_LEVELS})")
@@ -496,6 +544,10 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     args = parser.parse_args(argv)
     if args.max_ord_levels < 2 or args.max_categories < 2:
         parser.error("--max-ord-levels and --max-categories must be at least 2")
+    try:
+        args.column_missing_codes = parse_column_codes(args.column_missing_code)
+    except ValueError as e:
+        parser.error(str(e))
     return args
 
 
@@ -506,7 +558,8 @@ def main(argv: list[str] | None = None) -> None:
         argv (list[str] | None): The command-line arguments (None: sys.argv).
 
     Raises:
-        SystemExit: If the output exists (and no --force), or an input file cannot be read.
+        SystemExit: If the output exists (and no --force), an input file cannot be read, or a column of
+            --column-missing-code is in no file read.
     """
     args = parse_args(argv)
     if os.path.exists(args.output) and not args.force:
@@ -516,7 +569,12 @@ def main(argv: list[str] | None = None) -> None:
             args.path, tuple(args.ignore_file), id_prefix=args.id_prefix,
             ignore_prefixes=tuple(args.ignore_prefix), keep_existing=args.keep_existing,
             max_ord_levels=args.max_ord_levels, max_categories=args.max_categories,
-            missing_codes=tuple(args.missing_code))
+            missing_codes=tuple(args.missing_code), column_missing_codes=args.column_missing_codes)
+        unknown = unknown_code_columns(results, args.column_missing_codes)
+        if unknown:
+            raise ValueError(f"--column-missing-code: {', '.join(unknown)}: no such column in the files read (names "
+                             "are compared in lower case; files left out with --ignore-file or without an "
+                             "--id-prefix column are not read). Nothing was written.")
         with open(args.output, "w", encoding="utf-8") as f:
             f.write(format_types_file(results))
     except (ValueError, OSError) as e:

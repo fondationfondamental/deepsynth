@@ -9,6 +9,11 @@ are trained on, and keeps what is needed to turn encoded data back into the orig
 deepsynth/preprocessing/
 ├── build_dataset.py     the step build_dataset: raw CSV files -> processed/ of the experiment
 ├── check_input.py       the checks of the input files against the config (dry run, and start of every run)
+├── missing_values.py    the one place that decides which cells are missing (input.missing_values)
+├── text_to_number.py    text cells in the number columns: input.text_to_number, decimal_comma, unread_text
+├── derived_columns.py   totals taken out of the training and computed after decoding (decoding.derived_columns)
+├── column_rules.py      which columns are trained, and what is written back (preprocessing.column_rules)
+├── normal_score.py      the map from original units to normal scores and back (preprocessing.normal_score)
 ├── decode_dataset.py    encoded table -> original units and labels (used by the step decode_synthetic)
 ├── infer_data_types.py  a separate tool, not a pipeline step: guesses the type of every column of the input CSV
 │                        files and writes them in a types file (YAML); see START_HERE.md, "Input data"
@@ -35,11 +40,17 @@ reproduction, with examples: [START_HERE.md, Input data](../../START_HERE.md#inp
 1. **Read** the CSV, or every table of the folder, keeping the patient id and the typed columns. With
    `column_rules: drop_dominant`, columns with more than `preprocessing.max_missing` missing values are dropped
    here (in tables mode, table by table). Missing is decided by `input.missing_values` (see
-   [Missing values](#missing-values-inputmissing_values)). With `keep_dominant` every column is judged later, once,
-   on the final table (see [Which columns are trained](#which-columns-are-trained-preprocessingcolumn_rules)).
+   [Missing values](#missing-values-inputmissing_values-deepsynthpreprocessingmissing_valuespy)). With `keep_dominant` every column is judged later, once,
+   on the final table (see [Which columns are trained](#which-columns-are-trained-preprocessingcolumn_rules-deepsynthpreprocessingcolumn_rulespy)).
 2. **Tables mode:** keep the selected visit of each patient (`input.visit`), then join the tables on the patient id
    (a patient missing from one table is dropped). In both modes the rows are then sorted by patient id.
-3. **Continuous columns** (`continue`): the missing codes become missing, then a leading `<` is removed (`<5` -> 5).
+3. **Text answers** in `continue` and `ord` columns: `input.text_to_number` and `input.decimal_comma` turn them into
+   numbers, then `input.unread_text` warns about the text left, or stops the run (see [Text in number
+   columns](#text-in-number-columns-inputtext_to_number-inputdecimal_comma-inputunread_text-deepsynthpreprocessingtext_to_numberpy)).
+4. **Totals** of `decoding.derived_columns`: checked on the real data, then taken out of the table; they are not
+   trained (see [Totals computed after the generation](#totals-computed-after-the-generation-decodingderived_columns-deepsynthpreprocessingderived_columnspy)).
+   Without the setting, nothing happens here.
+5. **Continuous columns** (`continue`): the missing codes become missing, then a leading `<` is removed (`<5` -> 5).
    With `keep_dominant`, the column rules are applied here, on the final table. With `drop_dominant` and
    `preprocessing.continuous_dominance: drop`, a column where one value is more than `preprocessing.max_dominance`
    of its observed values (missing values left out) is dropped: it carries little more than its missing pattern
@@ -50,9 +61,9 @@ reproduction, with examples: [START_HERE.md, Input data](../../START_HERE.md#inp
    values](#continuous-columns-with-few-distinct-values)). Then the values are clipped to the
    percentiles `preprocessing.clip_percentiles`, then turned into **normal scores** (see the next section).
    Missing values stay missing.
-4. **Time columns** (`heure`): each becomes two columns, `<name>_sin` and `<name>_cos`, turned into normal scores
+6. **Time columns** (`heure`): each becomes two columns, `<name>_sin` and `<name>_cos`, turned into normal scores
    like the continuous columns.
-5. **Categorical and ordinal columns** (`cat`, `ord`): with `drop_dominant`, a column where one value is more than
+7. **Categorical and ordinal columns** (`cat`, `ord`): with `drop_dominant`, a column where one value is more than
    `preprocessing.max_dominance` of its non-missing values is dropped (with `keep_dominant`, none). The columns
    are encoded as integer codes (0, 1, 2, ...). Missing = `-1`.
 
@@ -60,7 +71,7 @@ reproduction, with examples: [START_HERE.md, Input data](../../START_HERE.md#inp
 
 | Setting | What happens |
 |---|---|
-| `drop_dominant` | The rules of every run made before this setting: `max_missing` checked table by table when reading; cat/ord columns where one value is above `max_dominance` dropped (continuous ones too with `continuous_dominance: drop`). A dropped column is absent from the output. A constant continuous column is trained. |
+| `drop_dominant` | The rules of every run made before this setting: `max_missing` checked table by table when reading; cat/ord columns where one value is above `max_dominance` dropped (continuous ones too with `continuous_dominance: drop`). A dropped column is absent from the output. A constant continuous column is trained with `continuous_dominance: keep` (the default), and dropped with `drop`. |
 | `keep_dominant` | Each column is judged **once, on the final table** (after the visit filter, the join and the conversion to numbers), with the three rules below. `max_dominance` and `continuous_dominance` are not used. |
 
 With `keep_dominant`, in this order:
@@ -286,7 +297,7 @@ patients at 0 and 4 % at 1, the value 0 owns the ranks 0–26 % and 1 owns 26–
 scores would give 0.51, and only about half of the floor would come back. Consequences:
 - a floor or ceiling level comes back with its real share, and a training score gives back exactly its own value;
 - the output holds only values that exist in the training data: integers stay integers, and a value held by a
-  single patient can be generated again (a privacy question, see `docs/PREPROCESSING_FIXES_PLAN.md`, open decisions);
+  single patient can be generated again (a privacy question, see [Open questions](#open-questions));
 - the ranges are rebuilt from the saved scores, so transformers saved by earlier runs give the same result.
 
 scikit-learn's transform (`sklearn_quantile`) is unchanged: it still interpolates between its quantiles.
@@ -307,9 +318,15 @@ To measure the problem on an existing experiment without rerunning it: `deepsynt
 ## Outputs, in `processed/` of the experiment
 
 - `dataset.csv`: row 0 = the type of each column, then one row per patient. Columns in this order: patient id
-  (`input.patient_id_name`), continuous, time (`_sin`, `_cos`), categorical, ordinal.
+  (`input.patient_id_name`), continuous, time (`_sin`, `_cos`), categorical, ordinal. With `column_rules:
+  keep_dominant`, the categorical block also holds the `<name>__observed` helper columns (see above).
 - `metadata.json`: the lists of continuous, ordinal, categorical and time columns, and for each categorical or
-  ordinal column its legend (code -> original value; `-1` = missing), and `few_level_continuous` (see above).
+  ordinal column its legend (code -> original value; `-1` = missing), and `few_level_continuous` (see above). Some
+  keys are written only with their setting:
+  - `written_as_text`: with `input.text_to_number`, the numbers to write back as their text, per column;
+  - `column_rules`, `not_learned` and `written_back`: with `column_rules: keep_dominant`, the setting, the columns
+    not trained (name, rule and count, no value) and what `decode_dataset` writes back;
+  - `derived_columns`: with `decoding.derived_columns` (see below).
 - `quantile_transformers.pkl`: the fitted normal-score transformer of each continuous and time column (scikit-learn
   or mid-rank, as `normal_scores.json` says).
 - `normal_scores.json`: the normal score of each continuous and time column, and why (see above).
@@ -332,3 +349,13 @@ python -m deepsynth.preprocessing.build_dataset --config my_run.config.yaml --ex
 ```
 
 `--set` changes one setting of the config for this run only.
+
+## Open questions
+
+- **Rare values given back.** With `mid_rank`, the output holds only values of the training data, so a value held by
+  a single patient can be generated again. Whether this is a re-identification risk, and what to do about it, is not
+  decided yet.
+- **The value of `preprocessing.min_observed`.** There is no standard number (see [Which columns are
+  trained](#which-columns-are-trained-preprocessingcolumn_rules-deepsynthpreprocessingcolumn_rulespy)); the value to use is not decided yet.
+
+What was changed on this branch, and why: [EXTREMITIES_BRANCH_HISTORY.md](../EXTREMITIES_BRANCH_HISTORY.md).

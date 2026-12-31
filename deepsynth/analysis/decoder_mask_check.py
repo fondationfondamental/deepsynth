@@ -1,23 +1,36 @@
-"""How much does the continuous decoder lose because it is told that no value is missing? (nothing is trained)
+"""How much does the continuous decoder lose with the missing-value pattern it gets at generation? (nothing is trained)
 
 A diagnostic, not a pipeline step: it changes no file of the experiment and writes one text file,
 diagnostics/decoder_mask_check.log, with averages and counts per column (no patient row, no value, no id).
 
 The continuous VAE is trained with two decoder inputs: the latent vector and the missing-value pattern of the
-patient (1 = has a value, 0 = missing). The decoding steps give it 1 everywhere, a pattern that is rare in
-training when many cells are missing. This check decodes the latents of the real patients, saved by the
-training, with the same trained decoder in three ways:
+patient (1 = has a value, 0 = missing). At generation the real pattern is not known, so the decoder gets another
+one. This check decodes the latents of the real patients, saved by the training, with the same trained decoder,
+once as the pipeline decodes and once with the real pattern. How the pipeline decodes depends on
+vae.continuous_training.missing_head_input, read from the checkpoint:
 
-    all present, predicted missing cells   as decode.py and reconstruct.py do: 1 everywhere, then the missing cells
+latent (the missing cells first, then the values):
+    predicted pattern                      as decode.py and reconstruct.py do: the missing cells are chosen from the
+                                           latent (each column keeps its real share), then the decoder gets them
+    real pattern                           the decoder gets the real pattern, as in training
+
+latent_and_pattern (as before the setting):
+    all present, predicted missing cells   as decode.py and reconstruct.py did: 1 everywhere, then the missing cells
                                            come from the decoder's own presence probabilities
     all present, real missing cells        1 everywhere, then the cells missing in the real data are emptied: only
                                            the values differ from the next line
     real pattern                           the decoder gets the real pattern, as in training
 
 Two more lines give the scale: two random halves of the real patients compared with each other (the best that
-can be expected at that sample size), and the final synthetic table if the experiment has one. The last way uses
-the real pattern, which a generator has to produce itself: it is the most that a corrected decoding can win at
-this stage, not a prediction of the final scores.
+can be expected at that sample size), and the final synthetic table if the experiment has one. The real pattern
+is one a generator has to produce itself: that line is the most that a corrected decoding can win at this stage,
+not a prediction of the final scores.
+
+Two verdicts end the summary:
+
+    missing pattern     for distance and in values: (the pipeline's way - real pattern) <= two halves
+    columns remembered  every column has "own, mean" >= 0.7 (our own limit, not a published one); the columns
+                        below it, or without a correlation, are named
 
 Every score is computed on the normal scores of the processed dataset, as in evaluation/fidelity.py:
 
@@ -32,7 +45,9 @@ Every score is computed on the normal scores of the processed dataset, as in eva
 Per column, "own" is the Spearman correlation between the decoded value and the patient's own real value, with the
 real pattern: "own, mean" for the mean of the mixture, "own, draw" for a drawn value, as the output has. If the first
 is high and the second low, the latent knows the value and the draw adds the noise; if both are low, the latent does
-not carry the value, and no later step can restore its correlations. "own, today" is a drawn value with 1 everywhere.
+not carry the value, and no later step can restore its correlations. "own, output" (latent) is a value drawn as the
+pipeline draws it, on the cells that have a value in both tables; "own, today" (latent_and_pattern) is a value drawn
+with 1 everywhere.
 
     python -m deepsynth.analysis.decoder_mask_check --config <run config> --experiment experiments/<folder>
 """
@@ -55,23 +70,59 @@ from deepsynth.preprocessing.normal_score import MidRankNormalTransformer
 from deepsynth.utils.seeding import set_seed
 from deepsynth.utils.vae_rebuild import check_latent_width, load_state_dict_checked, read_sizes
 from deepsynth.utils.vae_runs import checkpoint_of, select_best_run
-from deepsynth.vae_continue.model import TabVAE
+from deepsynth.vae_continue.model import TabVAE, decode_with_predicted_pattern
 from deepsynth.vae_continue.own_correlation import mixture_means, own_correlation
 
 LOG_NAME = "decoder_mask_check.log"
 N_DRAWS = 5                       # decodings averaged per way (the decoder draws at random)
 STRONG_CORRELATION = 0.3          # pairs listed: |real Spearman correlation| at least this
 MAX_PAIRS = 25                    # pairs listed at most, the largest losses first
+OWN_CORRELATION_LIMIT = 0.7       # a column is remembered if "own, mean" is at least this (our own limit)
+LIMIT_TOLERANCE = 1e-9            # a difference equal to its limit passes despite float rounding
+PREDICTED_PATTERN = "predicted pattern"
 PREDICTED = "all present, predicted missing cells"
 EMPTIED = "all present, real missing cells"
 REAL_PATTERN = "real pattern"
 HALVES = "two halves of the real patients"
 FINAL = "final synthetic table"
 SCORES = ("distance", "in values", "shift", "corr", "tails", "pattern")
+PATTERN_SCORES = ("distance", "in values")   # the scores of the missing-pattern verdict
+SHORT_NAMES = {PREDICTED_PATTERN: "output", PREDICTED: "today", EMPTIED: "all present", REAL_PATTERN: REAL_PATTERN}
+
+
+def pipeline_way(model: TabVAE) -> str:
+    """The way the decoding steps decode this model (see the module docstring).
+
+    Args:
+        model (TabVAE): The trained continuous VAE.
+
+    Returns:
+        str: PREDICTED_PATTERN for missing_head_input "latent", PREDICTED otherwise (a model saved before the setting
+            is read as latent_and_pattern, as in decode.py).
+    """
+    return PREDICTED_PATTERN if getattr(model, "missing_head_input", "latent_and_pattern") == "latent" else PREDICTED
+
+
+def draw_cells(outputs: tuple) -> np.ndarray:
+    """Draw one value per cell from decoded mixtures: one component per cell, then one value from it.
+
+    Args:
+        outputs (tuple): The nine outputs of TabVAE.decode_from_latent.
+
+    Returns:
+        np.ndarray: The drawn scores, shape (patients, columns).
+    """
+    _, pi_logits, mus, log_sigmas, *_ = outputs
+    with torch.no_grad():
+        n, columns, components = mus.shape
+        chosen = torch.multinomial(torch.softmax(pi_logits, dim=-1).view(-1, components), 1).view(n, columns, 1)
+        mu = mus.gather(-1, chosen).squeeze(-1)
+        sigma = torch.exp(log_sigmas).clamp(1e-4, 1e4).gather(-1, chosen).squeeze(-1)
+        return torch.normal(mu, sigma).cpu().numpy()
 
 
 def draw_values(model: TabVAE, z: torch.Tensor, pattern: torch.Tensor) -> tuple[np.ndarray, np.ndarray]:
-    """Decode latents with a given missing-value pattern: one mixture component per cell, then one value from it.
+    """Decode latents with a given missing-value pattern, then draw one value per cell (draw_cells).
 
     Args:
         model (TabVAE): The trained continuous VAE.
@@ -82,12 +133,8 @@ def draw_values(model: TabVAE, z: torch.Tensor, pattern: torch.Tensor) -> tuple[
         tuple[np.ndarray, np.ndarray]: The drawn scores and the presence probabilities, both (patients, columns).
     """
     with torch.no_grad():
-        _, pi_logits, mus, log_sigmas, _, _, presence_logits, _, _ = model.decode_from_latent(z, pattern)
-        n, columns, components = mus.shape
-        chosen = torch.multinomial(torch.softmax(pi_logits, dim=-1).view(-1, components), 1).view(n, columns, 1)
-        mu = mus.gather(-1, chosen).squeeze(-1)
-        sigma = torch.exp(log_sigmas).clamp(1e-4, 1e4).gather(-1, chosen).squeeze(-1)
-        return torch.normal(mu, sigma).cpu().numpy(), torch.sigmoid(presence_logits).cpu().numpy()
+        outputs = model.decode_from_latent(z, pattern)
+        return draw_cells(outputs), torch.sigmoid(outputs[6]).cpu().numpy()
 
 
 def presence_at_rate(probabilities: np.ndarray, rates: np.ndarray) -> np.ndarray:
@@ -239,7 +286,7 @@ def load_continuous_vae(experiment: Experiment, n_columns: int) -> tuple[TabVAE,
     if not os.path.isfile(latents_file):
         raise FileNotFoundError(f"{latents_file} not found: it is written by the step train_continuous_vae")
     latents = np.load(latents_file)
-    state = torch.load(checkpoint, map_location="cpu")
+    state = torch.load(checkpoint, map_location="cpu", weights_only=True)   # a state dict: tensors only
     sizes = read_sizes(state, n_num=n_columns)
     check_latent_width(latents, sizes["z_dim"], checkpoint)
     model = TabVAE(n_num=n_columns, **sizes)
@@ -247,9 +294,9 @@ def load_continuous_vae(experiment: Experiment, n_columns: int) -> tuple[TabVAE,
     return model.eval(), torch.from_numpy(latents.astype(np.float32)), run
 
 
-def decode_three_ways(model: TabVAE, z: torch.Tensor, real: pd.DataFrame,
-                      n_draws: int = N_DRAWS) -> dict[str, list[pd.DataFrame]]:
-    """Decode the latents of the real patients in the three ways of the module docstring.
+def decode_ways(model: TabVAE, z: torch.Tensor, real: pd.DataFrame,
+                n_draws: int = N_DRAWS) -> dict[str, list[pd.DataFrame]]:
+    """Decode the latents of the real patients in the ways of the module docstring, as the model's pipeline decodes.
 
     Args:
         model (TabVAE): The trained continuous VAE.
@@ -258,7 +305,8 @@ def decode_three_ways(model: TabVAE, z: torch.Tensor, real: pd.DataFrame,
         n_draws (int): The number of decodings per way.
 
     Returns:
-        dict[str, list[pd.DataFrame]]: way -> one table of scores per draw.
+        dict[str, list[pd.DataFrame]]: way -> one table of scores per draw. The ways are PREDICTED_PATTERN and
+            REAL_PATTERN for missing_head_input "latent", PREDICTED, EMPTIED and REAL_PATTERN otherwise.
 
     Raises:
         ValueError: If the latents and the real table do not have the same number of patients.
@@ -267,15 +315,80 @@ def decode_three_ways(model: TabVAE, z: torch.Tensor, real: pd.DataFrame,
         raise ValueError(f"{len(z)} latents but {len(real)} patients: they are not from the same training")
     observed = real.notna().to_numpy()
     pattern = torch.from_numpy(observed.astype(np.float32))
-    tables = {PREDICTED: [], EMPTIED: [], REAL_PATTERN: []}
+    if pipeline_way(model) == PREDICTED_PATTERN:
+        tables = {PREDICTED_PATTERN: [], REAL_PATTERN: []}
+        with torch.no_grad():   # the decoding is deterministic: only the draws change
+            outputs, chosen = decode_with_predicted_pattern(model, z, observed.mean(axis=0))
+        chosen = chosen.cpu().numpy() > 0
+    else:
+        tables = {PREDICTED: [], EMPTIED: [], REAL_PATTERN: []}
     for _ in range(n_draws):
-        values, probabilities = draw_values(model, z, torch.ones_like(pattern))
-        predicted = presence_at_rate(probabilities, observed.mean(axis=0))
-        tables[PREDICTED].append(pd.DataFrame(np.where(predicted, values, np.nan), columns=real.columns))
-        tables[EMPTIED].append(pd.DataFrame(np.where(observed, values, np.nan), columns=real.columns))
+        if PREDICTED_PATTERN in tables:
+            values = draw_cells(outputs)
+            tables[PREDICTED_PATTERN].append(pd.DataFrame(np.where(chosen, values, np.nan), columns=real.columns))
+        else:
+            values, probabilities = draw_values(model, z, torch.ones_like(pattern))
+            predicted = presence_at_rate(probabilities, observed.mean(axis=0))
+            tables[PREDICTED].append(pd.DataFrame(np.where(predicted, values, np.nan), columns=real.columns))
+            tables[EMPTIED].append(pd.DataFrame(np.where(observed, values, np.nan), columns=real.columns))
         values, _ = draw_values(model, z, pattern)
         tables[REAL_PATTERN].append(pd.DataFrame(np.where(observed, values, np.nan), columns=real.columns))
     return tables
+
+
+def _is_known(value: float | None) -> bool:
+    """True if a score was computed (not None, not NaN).
+
+    Args:
+        value (float | None): A score.
+
+    Returns:
+        bool: Whether it can be compared.
+    """
+    return value is not None and not np.isnan(value)
+
+
+def missing_pattern_verdict(scores: dict[str, dict[str, float | None]], way: str) -> list[str]:
+    """The missing-pattern verdict: does the pipeline's way lose more than two halves of the real patients differ?
+
+    For each score of PATTERN_SCORES: (way - REAL_PATTERN) <= HALVES passes.
+
+    Args:
+        scores (dict[str, dict[str, float | None]]): line name -> scores (must hold way, REAL_PATTERN and HALVES).
+        way (str): The way the pipeline decodes (pipeline_way).
+
+    Returns:
+        list[str]: A title line, then one line per score ending with PASS, FAIL or "not computed".
+    """
+    lines = [f"Missing pattern: {way} - {REAL_PATTERN} <= {HALVES}"]
+    for name in PATTERN_SCORES:
+        output, best, halves = scores[way][name], scores[REAL_PATTERN][name], scores[HALVES][name]
+        if not all(_is_known(v) for v in (output, best, halves)):
+            lines.append(f"  {name}: not computed")
+            continue
+        gap = output - best
+        verdict = "PASS" if gap <= halves + LIMIT_TOLERANCE else "FAIL"
+        lines.append(f"  {name}: {output:.3f} - {best:.3f} = {gap:.3f}, two halves {halves:.3f}: {verdict}")
+    return lines
+
+
+def remembered_verdict(own_mean: pd.Series, limit: float = OWN_CORRELATION_LIMIT) -> list[str]:
+    """The columns-remembered verdict: does every column's decoded mean follow the patient's own value?
+
+    Args:
+        own_mean (pd.Series): column -> "own, mean" (NaN = no correlation: fewer than two values or a constant).
+        limit (float): The smallest correlation that passes.
+
+    Returns:
+        list[str]: One line ending with PASS, or with FAIL and the columns below the limit, the lowest first
+            (those without a correlation first of all).
+    """
+    title = f"Columns remembered: own, mean >= {limit:g}"
+    low = own_mean[~(own_mean >= limit - LIMIT_TOLERANCE)].sort_values(na_position="first")
+    if low.empty:
+        return [f"{title}: PASS, {len(own_mean)} columns"]
+    named = ", ".join(f"{c} ({'none' if np.isnan(v) else f'{v:.2f}'})" for c, v in low.items())
+    return [f"{title}: FAIL, {len(low)} of {len(own_mean)} columns: {named}"]
 
 
 def halves_scores(real: pd.DataFrame, transformers: dict, tail_levels: list[float],
@@ -302,7 +415,7 @@ def halves_scores(real: pd.DataFrame, transformers: dict, tail_levels: list[floa
 
 
 def format_check(scores: dict[str, dict[str, float | None]], columns: pd.DataFrame, pairs: pd.DataFrame, run: int,
-                 n_patients: int, tail_levels: list[float]) -> str:
+                 n_patients: int, tail_levels: list[float], way: str, verdicts: list[str]) -> str:
     """The text of the log file.
 
     Args:
@@ -312,15 +425,19 @@ def format_check(scores: dict[str, dict[str, float | None]], columns: pd.DataFra
         run (int): The VAE run used.
         n_patients (int): The number of real patients.
         tail_levels (list[float]): The tail levels.
+        way (str): The way the pipeline decodes (pipeline_way).
+        verdicts (list[str]): The lines of the two verdicts.
 
     Returns:
-        str: The three tables.
+        str: The summary, the verdicts, and the two tables.
     """
     summary = pd.DataFrame.from_dict(scores, orient="index")[list(SCORES)].astype(float)
-    lines = ["Continuous decoder with and without the real missing-value pattern: averages and counts only.",
+    lines = ["Continuous decoder as the pipeline decodes it and with the real missing-value pattern: averages and "
+             "counts only.",
              f"Continuous VAE run {run}, {n_patients} patients, {len(columns)} columns, {N_DRAWS} draws per way, "
-             f"tail levels {tail_levels}. Lower is better everywhere.", "",
+             f"tail levels {tail_levels}. The pipeline decodes this model as: {way}. Lower is better everywhere.", "",
              summary.to_string(float_format="%.3f", na_rep="-"), "",
+             *verdicts, "",
              "Per column (shift = synthetic mean - real mean, in normal scores; own = correlation with the patient's "
              "own value), fewest patients first:", "",
              columns.to_string(float_format="%.2f", na_rep="-"), "",
@@ -375,23 +492,25 @@ def decoder_mask_check(cfg: Config, experiment: Experiment) -> None:
     levels = list(cfg.tails.levels)
 
     set_seed(cfg.decoding.seed)
-    tables = decode_three_ways(model, z, real)
+    way = pipeline_way(model)
+    tables = decode_ways(model, z, real)
     scores = {HALVES: halves_scores(real, transformers, levels, cfg.decoding.seed)}
     per_column = {"observed": real.notna().sum()}
     per_column["own, mean"] = own_correlation(real, mixture_means(model, z, real))
-    for way, name in ((REAL_PATTERN, "own, draw"), (EMPTIED, "own, today")):
-        per_column[name] = sum(own_correlation(real, t) for t in tables[way]) / N_DRAWS
+    # the per-patient match of the values as the pipeline draws them: with 1 everywhere for an old model (the
+    # emptied table holds the same values on the real cells), with the predicted pattern otherwise
+    drawn_as_output = EMPTIED if way == PREDICTED else PREDICTED_PATTERN
+    for drawn, name in ((REAL_PATTERN, "own, draw"), (drawn_as_output, f"own, {SHORT_NAMES[way]}")):
+        per_column[name] = sum(own_correlation(real, t) for t in tables[drawn]) / N_DRAWS
     correlations = {}
-    for way, draws in tables.items():
-        scores[way] = mean_scores([table_scores(real, t, transformers, levels) for t in draws])
+    for drawn, draws in tables.items():
+        scores[drawn] = mean_scores([table_scores(real, t, transformers, levels) for t in draws])
         each = [column_scores(real, t) for t in draws]
-        if way != EMPTIED:
-            name = "today" if way == PREDICTED else REAL_PATTERN
-            per_column[f"distance, {name}"] = sum(e["distance"] for e in each) / len(each)
-            per_column[f"shift, {name}"] = sum(e["shift"] for e in each) / len(each)
-        if way != PREDICTED:
-            name = "all present" if way == EMPTIED else REAL_PATTERN
-            correlations[name] = sum(spearman_pairs(t, real_ordinal) for t in draws) / len(draws)
+        if drawn != EMPTIED:
+            per_column[f"distance, {SHORT_NAMES[drawn]}"] = sum(e["distance"] for e in each) / len(each)
+            per_column[f"shift, {SHORT_NAMES[drawn]}"] = sum(e["shift"] for e in each) / len(each)
+        if drawn != PREDICTED:
+            correlations[SHORT_NAMES[drawn]] = sum(spearman_pairs(t, real_ordinal) for t in draws) / len(draws)
     if os.path.isfile(experiment.synthetic_csv):
         final = load_synthetic(experiment.synthetic_csv, continuous + ordinal, categorical_cols=ordinal)
         values = final[continuous].apply(pd.to_numeric, errors="coerce")
@@ -400,8 +519,10 @@ def decoder_mask_check(cfg: Config, experiment: Experiment) -> None:
         per_column["distance, final"], per_column["shift, final"] = each["distance"], each["shift"]
         correlations["final"] = spearman_pairs(values, final[ordinal])
 
+    verdicts = missing_pattern_verdict(scores, way) + remembered_verdict(per_column["own, mean"])
     text = format_check(scores, pd.DataFrame(per_column).sort_values("observed"),
-                        pair_table(correlations, spearman_pairs(real, real_ordinal)), run, len(real), levels)
+                        pair_table(correlations, spearman_pairs(real, real_ordinal)), run, len(real), levels,
+                        way, verdicts)
     os.makedirs(experiment.diagnostics_dir, exist_ok=True)
     path = os.path.join(experiment.diagnostics_dir, LOG_NAME)
     with open(path, "w", encoding="utf-8") as f:

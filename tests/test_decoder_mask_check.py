@@ -5,11 +5,14 @@ import pandas as pd
 import pytest
 import torch
 
-from deepsynth.analysis.decoder_mask_check import (EMPTIED, PREDICTED, REAL_PATTERN, column_scores, decode_three_ways,
+from deepsynth.analysis.decoder_mask_check import (EMPTIED, HALVES, PREDICTED, PREDICTED_PATTERN, REAL_PATTERN,
+                                                   column_scores, decode_ways, missing_pattern_verdict,
                                                    mixture_means, on_output_levels, own_correlation,
-                                                   pair_table, pattern_error, presence_at_rate,
-                                                   spearman_pairs, table_scores)
+                                                   pair_table, pattern_error, pipeline_way, presence_at_rate,
+                                                   remembered_verdict, spearman_pairs, table_scores)
 from deepsynth.preprocessing.normal_score import MidRankNormalTransformer
+from deepsynth.vae_continue.decode import decode_latents
+from deepsynth.vae_continue.model import TabVAE, observed_cells
 
 
 class _PatternDecoder:
@@ -22,6 +25,7 @@ class _PatternDecoder:
             seen (np.ndarray): The real pattern, shape (patients, columns).
         """
         self.seen = torch.from_numpy(seen.astype(np.float32))
+        self.received: list[torch.Tensor] = []
 
     def decode_from_latent(self, z: torch.Tensor, pattern: torch.Tensor) -> tuple:
         """The nine outputs of TabVAE.decode_from_latent, one mixture component.
@@ -33,9 +37,37 @@ class _PatternDecoder:
         Returns:
             tuple: The outputs.
         """
+        self.received.append(pattern.clone())
         right = (pattern == self.seen).all(dim=1, keepdim=True).float()
         mu = (5 * (1 - right)).expand_as(pattern).unsqueeze(-1)
         return mu[..., 0], torch.zeros_like(mu), mu, torch.full_like(mu, -5.0), [], [], 10 * self.seen - 5, [], []
+
+
+class _LatentHeadDecoder(_PatternDecoder):
+    """The same stand-in, trained with missing_head_input "latent": its missing-cell head gives fixed logits."""
+
+    missing_head_input = "latent"
+
+    def __init__(self, seen: np.ndarray, logits: torch.Tensor) -> None:
+        """Remember the real pattern and the logits of the missing-cell head.
+
+        Args:
+            seen (np.ndarray): The real pattern, shape (patients, columns).
+            logits (torch.Tensor): The logits the head returns, same shape.
+        """
+        super().__init__(seen)
+        self.logits = logits
+
+    def dec_mask_latent(self, z: torch.Tensor) -> torch.Tensor:
+        """The missing-cell head: the fixed logits, whatever the latent.
+
+        Args:
+            z (torch.Tensor): The latents.
+
+        Returns:
+            torch.Tensor: The logits.
+        """
+        return self.logits
 
 
 def _real(n: int = 200) -> pd.DataFrame:
@@ -53,22 +85,112 @@ def _real(n: int = 200) -> pd.DataFrame:
     return table
 
 
-def test_only_the_third_way_gives_the_decoder_the_real_pattern() -> None:
-    """Patients with a missing cell are decoded wrongly with ones everywhere, and rightly with their pattern."""
+def test_an_old_model_keeps_its_three_ways() -> None:
+    """latent_and_pattern: patients with a missing cell are decoded wrongly with ones everywhere, rightly with theirs."""
     real = _real()
-    tables = decode_three_ways(_PatternDecoder(real.notna().to_numpy()), torch.zeros(len(real), 3), real, n_draws=2)
-    assert [len(tables[w]) for w in (PREDICTED, EMPTIED, REAL_PATTERN)] == [2, 2, 2]
+    decoder = _PatternDecoder(real.notna().to_numpy())
+    tables = decode_ways(decoder, torch.zeros(len(real), 3), real, n_draws=2)
+    assert pipeline_way(decoder) == PREDICTED and list(tables) == [PREDICTED, EMPTIED, REAL_PATTERN]
+    assert [len(t) for t in tables.values()] == [2, 2, 2]
     incomplete = real["b"].isna()
     assert tables[EMPTIED][0].loc[incomplete, "a"].mean() == pytest.approx(5, abs=0.1)
     assert tables[REAL_PATTERN][0]["a"].mean() == pytest.approx(0, abs=0.1)
     assert (tables[REAL_PATTERN][0].isna() == real.isna()).all().all()
 
 
-def test_latents_of_another_number_of_patients_are_refused() -> None:
-    """The rows must be the same patients."""
+def test_a_latent_model_is_decoded_with_its_predicted_pattern() -> None:
+    """missing_head_input latent: two ways; the decoder gets exactly the pattern of the output table."""
+    real = _real(20)
+    logits = torch.from_numpy(np.random.default_rng(3).normal(size=(20, 2)).astype(np.float32))
+    decoder = _LatentHeadDecoder(real.notna().to_numpy(), logits)
+    tables = decode_ways(decoder, torch.zeros(20, 3), real, n_draws=2)
+    expected = observed_cells(torch.sigmoid(logits), real.notna().to_numpy().mean(axis=0)).numpy() > 0
+    assert pipeline_way(decoder) == PREDICTED_PATTERN and list(tables) == [PREDICTED_PATTERN, REAL_PATTERN]
+    assert all(np.array_equal(t.notna().to_numpy(), expected) for t in tables[PREDICTED_PATTERN])
+    assert np.array_equal(decoder.received[0].numpy() > 0, expected)
+    assert (tables[REAL_PATTERN][0].isna() == real.isna()).all().all()
+
+
+def test_a_trained_latent_model_gets_the_pattern_of_the_decoding_step(tmp_path) -> None:
+    """A real TabVAE: the missing cells of the check are those decode.py writes, each column with its real share."""
+    torch.manual_seed(0)
+    real = _real(40)
+    real.loc[1::4, "a"] = np.nan
+    model = TabVAE(n_num=2, hidden_dim=8, z_dim=4, n_gmm_components=2, missing_head_input="latent").eval()
+    z = torch.randn(40, 4)
+    processed = tmp_path / "processed.csv"
+    pd.concat([pd.DataFrame([["continue", "continue"]], columns=real.columns), real.astype(object)]).to_csv(
+        processed, index=False)
+    written, _, _ = decode_latents(z.numpy(), model, torch.device("cpu"), processed_csv=str(processed),
+                                   continuous_cols=list(real.columns))
+    tables = decode_ways(model, z, real, n_draws=1)
+    assert np.array_equal(tables[PREDICTED_PATTERN][0].notna().to_numpy(), ~np.isnan(written))
+    assert tables[PREDICTED_PATTERN][0].notna().sum().tolist() == real.notna().sum().tolist()
+
+
+@pytest.mark.parametrize("decoder_kind", ["latent_and_pattern", "latent"])
+def test_latents_of_another_number_of_patients_are_refused(decoder_kind: str) -> None:
+    """The rows must be the same patients, whatever the way."""
     real = _real(10)
+    seen = real.notna().to_numpy()
+    decoder = _PatternDecoder(seen) if decoder_kind == "latent_and_pattern" else _LatentHeadDecoder(
+        seen, torch.zeros(10, 2))
     with pytest.raises(ValueError, match="9 latents but 10 patients"):
-        decode_three_ways(_PatternDecoder(real.notna().to_numpy()), torch.zeros(9, 3), real)
+        decode_ways(decoder, torch.zeros(9, 3), real)
+
+
+def _scores(output: float | None, best: float, halves: float) -> dict[str, dict[str, float | None]]:
+    """Summary lines with the same numbers for both scores of the missing-pattern verdict.
+
+    Args:
+        output (float | None): The score of the pipeline's way.
+        best (float): The score with the real pattern.
+        halves (float): The score of two halves of the real patients.
+
+    Returns:
+        dict[str, dict[str, float | None]]: line name -> scores.
+    """
+    return {PREDICTED_PATTERN: {"distance": output, "in values": output},
+            REAL_PATTERN: {"distance": best, "in values": best},
+            HALVES: {"distance": halves, "in values": halves}}
+
+
+@pytest.mark.parametrize(("output", "verdict"), [
+    (0.05, "PASS"),            # no loss at all
+    (0.075, "PASS"),           # loses 0.025, exactly the gap of two halves
+    (0.0751, "FAIL"),          # loses a little more
+    (None, "not computed"),
+])
+def test_missing_pattern_verdict(output: float | None, verdict: str) -> None:
+    """The pipeline's way may lose at most what two halves of the real patients differ by."""
+    lines = missing_pattern_verdict(_scores(output, 0.05, 0.025), PREDICTED_PATTERN)
+    assert len(lines) == 3 and lines[0].startswith("Missing pattern: predicted pattern")
+    assert all(line.endswith(verdict) for line in lines[1:])
+
+
+def test_missing_pattern_verdict_of_an_old_model_uses_its_way() -> None:
+    """latent_and_pattern: the way compared is the old decoding."""
+    scores = _scores(0.2, 0.05, 0.025)
+    scores[PREDICTED] = scores.pop(PREDICTED_PATTERN)
+    lines = missing_pattern_verdict(scores, PREDICTED)
+    assert PREDICTED in lines[0] and lines[1].endswith("FAIL")
+
+
+def test_a_nan_score_is_not_computed() -> None:
+    """NaN is not compared."""
+    assert missing_pattern_verdict(_scores(0.05, 0.05, float("nan")), PREDICTED_PATTERN)[1].endswith("not computed")
+
+
+def test_every_column_remembered_passes() -> None:
+    """Every column at or above 0.7, the limit itself included."""
+    assert remembered_verdict(pd.Series({"a": 0.95, "b": 0.7})) == [
+        "Columns remembered: own, mean >= 0.7: PASS, 2 columns"]
+
+
+def test_forgotten_columns_are_named_lowest_first() -> None:
+    """A column below the limit or without a correlation fails; those without one come first."""
+    lines = remembered_verdict(pd.Series({"a": 0.95, "b": 0.52, "c": np.nan, "d": 0.69}))
+    assert lines == ["Columns remembered: own, mean >= 0.7: FAIL, 3 of 4 columns: c (none), b (0.52), d (0.69)"]
 
 
 def test_presence_follows_the_real_rate() -> None:

@@ -203,13 +203,13 @@ class TabVAE(nn.Module):
 
     Encoder
     -------
-    Each feature modality is independently projected to a common token
-    dimension (hidden_dim):
-      - Cat/Ord  : Embedding(c+1) + mask → Linear(emb_dim+1, hidden_dim)
-
-    All tokens are concatenated and passed through a ResidualMLP encoder
-    (two residual FFN blocks with LayerNorm).  The result is projected to
-    μ and log σ² via two separate linear heads.
+    Each categorical and ordinal column is embedded (Embedding(c+1)). The
+    embeddings and the presence masks of all columns are concatenated and
+    passed through a ResidualMLP encoder (two residual FFN blocks with
+    LayerNorm). The result is projected to μ and log σ² via two separate
+    linear heads. The layers cat_token_proj and ord_token_proj
+    (Linear(emb_dim+1, hidden_dim) per column) are built but not used: they
+    stay so that saved checkpoints keep loading.
 
     Decoder
     -------
@@ -293,8 +293,8 @@ class TabVAE(nn.Module):
             [nn.Embedding(c + 1, min(50, emb_dim)) for c in self.ord_cardinalities]
         )
 
-        # Per-feature token projections (→ hidden_dim)
-
+        # Not used by encode(): kept because every saved checkpoint holds their weights, and the loading refuses a
+        # checkpoint with layers the model lacks (utils/vae_rebuild.load_state_dict_checked)
         self.cat_token_proj = nn.ModuleList(
             [nn.Linear(e.embedding_dim + 1, hidden_dim) for e in self.embs]
         )

@@ -152,12 +152,12 @@ class TabVAE(nn.Module):
 
     Encoder
     -------
-    Each numeric feature is projected to a common token dimension (hidden_dim):
-      - Numeric  : (value, mask) → Linear(2, hidden_dim)
-
-    All tokens are concatenated, passed through two FC layers, then through
-    a ResidualMLP (two stacked LayerNorm+FFN+residual blocks).  The result is
-    projected to μ and log σ² via two separate linear heads.
+    The values and the presence mask of all numeric features are concatenated
+    (2 × n_num inputs), passed through two FC layers, then through a
+    TransformerBlock (2 layers, 1 head, one item per patient: each patient
+    attends only to itself). The result is projected to μ and log σ² via two
+    separate linear heads. The layer num_token (Linear(2, hidden_dim)) is
+    built but not used: it stays so that saved checkpoints keep loading.
 
     Decoder
     -------
@@ -200,7 +200,8 @@ class TabVAE(nn.Module):
         self.K = n_gmm_components
         self.missing_head_input = missing_head_input   # vae.continuous_training.missing_head_input
 
-        # Per-feature token projections (→ hidden_dim)
+        # Not used by encode(): kept because every saved checkpoint holds its weights, and the loading refuses a
+        # checkpoint with layers the model lacks (utils/vae_rebuild.load_state_dict_checked)
         self.num_token = nn.Linear(2, hidden_dim)
 
         # Encoder: flat concat → FC → Transformer → μ / logvar
@@ -1048,7 +1049,9 @@ def train_vae(
     """Train a TabVAE with adaptive β scheduling via a PI controller.
 
     Training uses early stopping: if validation loss does not improve for
-    `patience` epochs the loop exits and the best checkpoint is reloaded.
+    `patience` epochs the loop exits. The weights of the best epoch are saved
+    to `{out_prefix}_vae.pth`, but they are NOT reloaded: the model returned
+    is the one of the last epoch (SCIENCE_NOTES.md, note 14).
 
     Args:
         X_num (np.ndarray): Numeric data (N, n_num).
@@ -1091,7 +1094,9 @@ def train_vae(
 
     Returns:
         tuple: (model, best_epoch, best_val_loss, beta, True,
-                best_rec_num, best_rec_cat, best_rec_ord)
+                best_rec_num, best_rec_cat, best_rec_ord); model is the
+                last epoch's, the other values are those of the best epoch
+                except beta (the last value).
     """
 
     # Dataset and DataLoaders

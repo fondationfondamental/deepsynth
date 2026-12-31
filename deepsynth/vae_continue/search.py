@@ -475,8 +475,8 @@ def train_and_eval(
     if seed is not None:
         _set_seed(seed)
 
-    # train_vae saves and reloads its best epoch through out_prefix: keep that file in a
-    # temporary folder so nothing is written into the repository
+    # train_vae saves its best epoch through out_prefix (it returns the last epoch's model, which is the
+    # one scored here): keep that file in a temporary folder so nothing is written into the repository
     tmp_dir = tempfile.TemporaryDirectory()
     model, _, _, beta, *_ = train_vae(
         X_num=X_num,

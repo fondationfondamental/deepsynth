@@ -33,7 +33,9 @@ python -m deepsynth.vae_cat.reconstruct --config my_run.config.yaml --experiment
 ```
 
 Settings: `vae.search_phases`, `vae.categorical_search`, `vae.categorical_fallback`, `vae.categorical_training`,
-`vae.categorical_score`, and `conditioning.columns` / `conditioning.aux_weight` (final training only).
+`vae.categorical_score`, and `conditioning.columns` / `conditioning.aux_weight` (final training only). The
+reconstruction check also reads `decoding.seed` and `decoding.checks_draw` (with `decoding.sample_cats`,
+`sample_ords`, `cat_temp`, `ord_temp` when `checks_draw` is true).
 
 ## The model (`model.py`, `TabVAE`)
 
@@ -151,8 +153,8 @@ heads. Runs that are not valid (`beta_ok`) are left out; a candidate with no val
 already trained in an earlier phase is not trained again (its result is kept in memory during the step).
 
 **The score** (lower is better), averaged over the valid runs. It is computed on a random share
-`training.val_ratio` of the patients, drawn after training, and their reconstruction by the VAE. The weights are in
-`vae.categorical_score`:
+`vae.categorical_training.val_ratio` of the patients, drawn after training, and their reconstruction by the VAE.
+The weights are in `vae.categorical_score`:
 
 ```
 score = marginal_distance_weight   * mean JSD between the real and the reconstructed variables
@@ -187,8 +189,15 @@ checkpoint.
 ## The reconstruction check (`reconstruct.py`, step `check_categorical_vae`)
 
 Decodes the latents of the chosen run with its checkpoint and writes `vae_cat/reconstructed_cat.csv` (same columns
-and type row as the processed dataset). Values: argmax of each value head; a value is set to missing (`-1`) when a
-draw from its mask head says "not observed" (seed: `decoding.seed`). The sizes of the network (`hidden_dim`,
+and type row as the processed dataset). How the values are picked depends on `decoding.checks_draw`:
+- `false`: the most probable class of each value head, the "missing" class included; when "missing" is the most
+  probable, the value is `-1`;
+- `true`: as in the final table (`decode.py`), the "missing" class blocked. Categories are drawn from the softmax at
+  `decoding.cat_temp` (`decoding.sample_cats: true`) or the most probable one is taken; ordinal levels are drawn at
+  `decoding.ord_temp` (`decoding.sample_ords: true`) or are the expected level at `ord_temp`, rounded.
+
+In both cases a value is then set to missing (`-1`) when a draw from its mask head says "not observed" (seed:
+`decoding.seed`). The sizes of the network (`hidden_dim`,
 `emb_dim`, `z_dim`) are read from the shapes of the saved weights (`deepsynth/utils/vae_rebuild.py`), and loading
 is strict: a mismatch stops the step.
 

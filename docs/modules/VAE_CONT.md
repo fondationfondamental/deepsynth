@@ -100,7 +100,7 @@ width = exp(log sigma_k) + min_component_std        (in normal scores; log sigma
 Example with 0.2: a curve the network wants at width 0.01 gets 0.21, so copying one column very precisely no longer
 outweighs the others. It is done in `decode_from_latent`, the one function that training, the checks, the search,
 the fusion and the generation all call, so they all use the same widths. Too large a minimum blurs the values
-(see the test in `docs/INPUT_AND_DECODER_FIXES_PLAN.md`).
+(see the test on made-up data in `docs/EXTREMITIES_BRANCH_HISTORY.md`).
 
 `0` (the value of every config written before the setting): nothing is added, the network and its saved weights are
 those of before, byte for byte. Above 0 the minimum is saved with the weights (`saved_min_component_std`) and read
@@ -133,7 +133,8 @@ L = rec_num + mean_anchor_weight * rec_num_mean + beta * KLD + mask_weight * mas
 - `KLD`: `-1/2 * mean(1 + logvar - mu^2 - exp(logvar))`, the mean over the batch and the latent dimensions.
 - `mask_loss`: BCE of the mask head against the presence masks.
 - `ssim_loss` (`ssim_correlation_loss_cont`): compares the Pearson correlations of the batch (rows with every
-  value observed) with those of a sample of the mixtures (Gumbel-softmax weights with temperature `gumbel_tau`,
+  value observed; if fewer than `ssim_min_batch` rows are, all rows, each missing cell replaced by the mean of the
+  observed values of its column in the batch) with those of a sample of the mixtures (Gumbel-softmax weights with temperature `gumbel_tau`,
   plus Gaussian noise). The variables are first reordered by a hierarchical clustering of the real correlations,
   so that correlated variables are neighbours. L1 term and 1 - SSIM, on the pairs whose real correlation is above
   `ssim_mask_threshold`; `ssim_alpha` weighs the two terms; batches smaller than `ssim_min_batch` skip it.
@@ -205,8 +206,8 @@ Each candidate is trained `search_runs` times (seeds `first_seed`, `first_seed +
 is not trained again (its result is kept in memory during the step).
 
 **The score** (lower is better), averaged over the valid runs. It is computed on a random share
-`training.val_ratio` of the patients, drawn after training, and their reconstruction by the VAE. The weights are in
-`vae.continuous_score`:
+`vae.continuous_training.val_ratio` of the patients, drawn after training, and their reconstruction by the VAE. The
+weights are in `vae.continuous_score`:
 
 ```
 score = marginal_distance_weight   * mean Wasserstein-1 distance between the real and the reconstructed variables
@@ -230,7 +231,7 @@ score = marginal_distance_weight   * mean Wasserstein-1 distance between the rea
 **The tail term** (`tail_weight`, `tail_levels`): the tail mass error of `deepsynth/evaluation/tails.py` (the one of
 the tail report and of the diffusion search) between the real and the reconstructed validation values, at the levels
 `tail_levels`, over the columns with an observed value. With about 20 % of the patients scored, keep the levels at
-0.05 or above on small data (a 1 % tail of 460 patients is about 5 values). With `tail_weight: 0` the term is not
+0.05 or above on small data (a 1 % tail of 500 scored patients is 5 values). With `tail_weight: 0` the term is not
 computed and the score is exactly the one above it.
 
 Outputs: `vae_continue/phased_search_results.csv` (every candidate and its metrics; `tail_mass_error_mean` and

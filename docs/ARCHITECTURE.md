@@ -31,7 +31,7 @@ categorical/ordinal VAE      continuous VAE                     │
       evaluation (fidelity and privacy scores) + HTML report
 ```
 
-The pipeline runs these as 22 steps, always in the same order. All of them are written out, as
+The pipeline runs these as 23 steps, always in the same order. All of them are written out, as
 plain Python functions, listed in `run_pipeline.py`.
 
 ---
@@ -45,7 +45,8 @@ deepsynth/                         (repository root)
 ├── install.py                     one-command setup: .venv with the pinned packages (the only way to install)
 ├── requirements.txt / .lock       direct dependencies / every package pinned (what is installed)
 ├── pytest.ini                     test settings (tests/ folder, repository root on the import path)
-├── docs/                          this file, the refactor plan, one page per module (docs/modules/)
+├── docs/                          this file, one page per module (docs/modules/), the tail metrics explained
+│                                  (TAIL_METRICS.html), the changes of the extremities branch (EXTREMITIES_BRANCH_HISTORY.md)
 ├── tests/                         pytest suite and the reproducibility comparison tool
 └── deepsynth/                     the code, one sub-package per part of the method
     ├── config.py       the run config: read, validate, give every value its type; save it with the results
@@ -55,11 +56,11 @@ deepsynth/                         (repository root)
     ├── vae_continue/   the continuous VAE: same files
     ├── fusion/         cross-attention fusion of the two latent spaces; encode/decode joint latents
     ├── diffusion/      conditional diffusion: train, sample, search, final run, conditions
-    ├── evaluation/     fidelity, stage, latent, privacy and TSTR/TRTR scores
+    ├── evaluation/     fidelity, stage, tail, latent, privacy and TSTR/TRTR scores
     ├── report/         the HTML report and its global scores
-    ├── analysis/       scripts that make the paper figures
+    ├── analysis/       scripts that make the paper figures, and diagnostics run by hand (written in diagnostics/)
     ├── utils/          small shared helpers (seeding, config blocks, VAE run selection, process.py)
-    └── external/       code from other projects (see external/README.md)
+    └── external/       code from other projects (see deepsynth/external/tab_ddpm_lib/README.md)
         └── tab_ddpm_lib/   TabDDPM's helper library (data transforms, loaders), lightly adapted here
 ```
 
@@ -74,6 +75,9 @@ The two VAE packages have the same layout:
 | `train.py` | the final training, several seeds, with the best settings |
 | `reconstruct.py` | the check that the VAE can rebuild the real data |
 | `decode.py` | turns generated latents back into columns |
+
+`vae_continue/` also has `own_correlation.py`: for each column, the correlation between the decoded value and the
+patient's own real value (mixture mean and one draw), printed by the check and kept in the run metrics.
 
 The `fusion/` package:
 
@@ -124,7 +128,7 @@ The `diffusion/` package:
 
 ## 4. How the pipeline runs
 
-The whole pipeline is `run_pipeline.py`: the 22 steps called one after the other, in blocks that follow the
+The whole pipeline is `run_pipeline.py`: the 23 steps called one after the other, in blocks that follow the
 method. Each block says which config section it reads and which folder it writes:
 
 ```python
@@ -154,7 +158,7 @@ method. Each block says which config section it reads and which folder it writes
   1. read the config, which stops with every problem listed if it is invalid;
   2. check the input files (`deepsynth/preprocessing/check_input.py`), and print the verification: one `OK` or
      `ERROR` line for the config and for the input. On an `ERROR` it stops (exit code 2) before creating anything;
-  3. with `--dry-run`, list the 22 steps and stop;
+  3. with `--dry-run`, list the 23 steps and stop;
   4. otherwise, create the experiment folder, save the config used, and run each step.
 - **Output** (`deepsynth/utils/output.py`): everything a step prints goes to the terminal and to `logs/<step>.log`,
   with two exceptions:
@@ -173,7 +177,7 @@ Every step module ends with `run_from_command_line(<step>)`, so a step can be ru
 experiment folder, for example to work on it:
 
 ```
-python -m deepsynth.vae_cat.train --config my_run.config.yaml --experiment experiments/2026-10-22_schizo-engin
+python -m deepsynth.vae_cat.train --config my_run.config.yaml --experiment experiments/<folder>
 python -m deepsynth.fusion.encode encode_baseline --config ... --experiment ...   (a module with several steps)
 ```
 
@@ -262,24 +266,30 @@ Rules:
 
 ## 8. Experiment folder
 
-Everything a run produces lives in one folder; nothing is written elsewhere.
+Everything a run produces lives in one folder; nothing is written elsewhere. The pipeline writes every folder
+below except `diagnostics/`, which only the analysis tools run by hand write (`deepsynth/analysis/`).
 
 ```
 experiments/<date>_<run-name>/
 ├── config.yaml                  the settings used (after --set), with date, command, git commit
 ├── types.yaml                   a copy of the types file of the input (only if input.types_file is set)
 ├── logs/<step>.log              the full output of each step
-├── processed/                   dataset.csv, metadata.json, quantile_transformers.pkl, normal_scores.json
+├── processed/                   dataset.csv, metadata.json, quantile_transformers.pkl, normal_scores.json,
+│                                derived_totals_real.csv (only with decoding.derived_columns)
 ├── vae_cat/                     phased_search_results.csv, best_vae_config.json, run_metrics.csv,
 │                                trained_model/, reconstructed_cat.csv
 ├── vae_continue/                same files for the continuous VAE (reconstructed_cont.csv)
 ├── joint_latents/               latents_cat/cont/joint.npy, joint_config.json, fusion_checkpoint.pth,
-│                                reconstructed_joint.csv
-├── joint_latents_nocross/       the no-fusion baseline: latents_joint.npy, reconstructed_nocross.csv
-└── diffusion/                   cond.npy, cond_cardinalities.json, search/, run/,
-                                 synthetic_data_full.csv, synthetic_data_decoded.csv, fidelity_scores.json,
-                                 stage_scores.json, tail_scores.json, tail_report.html, latent_scores.json,
-                                 privacy_scores.json, the correlation matrices, report.html
+│                                fusion_config.json, reconstructed_joint.csv
+├── joint_latents_nocross/       the no-fusion baseline: latents_joint.npy, joint_config.json, reconstructed_nocross.csv
+├── diffusion/                   cond.npy, cond_cardinalities.json, search/ (best_phase.json, ...),
+│                                run/ (X_num_train.npy: the generated latents, ...),
+│                                synthetic_data_full.csv, synthetic_data_decoded.csv,
+│                                derived_totals_synthetic.csv (only with decoding.derived_columns),
+│                                fidelity_scores.json, stage_scores.json, tail_scores.json, tail_report.html,
+│                                latent_scores.json, privacy_scores.json, the correlation matrices, report.html
+└── diagnostics/                 only from the analysis tools run by hand, e.g. latent_pca.json/.png,
+                                 bound_counts.json/.html
 ```
 
 **Which VAE run is used.** Each VAE is trained several times with different seeds. Every later step
@@ -293,7 +303,7 @@ picks the same run itself, from the metrics file: the lowest score among the run
 **What makes a run repeatable:**
 
 - **Every seed is in the config:** preprocessing, both VAEs (`first_seed` plus +1, +2, ... per run),
-  fusion, diffusion, decoding, and report.
+  fusion, diffusion, decoding, report, privacy and tails.
 - **Each step runs in a fresh process** (§5).
 - **The packages are pinned** in `requirements.lock`, and Python is 3.10 (`.python-version`).
 - **The config, command and commit are saved with every run** (§7).
@@ -309,7 +319,9 @@ picks the same run itself, from the metrics file: the lowest score among the run
 | encode joint latents, conditions | nothing (no randomness: a trained model in eval mode, or plain extraction) |
 | fusion training | NumPy, torch ← `fusion.seed` |
 | diffusion search, run | `zero.improve_reproducibility(diffusion.seed)`: `random` = seed, NumPy = seed+1, torch = seed+2, CUDA = seed+3; sets the cuDNN flags |
-| evaluation | fixed local generators (`RandomState(0)`, `PCA(random_state=0)`) |
+| evaluation: fidelity, stages | fixed local generators (`RandomState(0)`, `PCA(random_state=0)`) |
+| evaluation: privacy | local generators ← `privacy.seed` (held-out split, attack splits and classifiers) |
+| evaluation: tails | local generators ← `tails.seed` (bootstrap) |
 | report | local generators ← `report.seed` |
 
 **Known quirks kept on purpose.** Each of these looks like something to clean up. Changing any of them
@@ -354,10 +366,12 @@ pytest
 `pytest` is part of the pinned environment that `install.py` builds.
 
 - **No patient data is needed.** The tests use `tests/fixtures/pipeline.config.yaml`, which has dummy paths.
-- **What they cover:**
+- **What they cover.** `tests/` has one file per part of the code or per setting; the table shows the files that
+  protect the structure described on this page:
 
   | File | What it checks |
   |---|---|
+  | `test_pipeline_smoke.py` | the whole pipeline runs start to end on a tiny fake dataset, once with a single CSV and once with tables and visits (marked `slow`) |
   | `test_step_inputs.py` | every step, for 4 config variants, reads exactly (values and types) what the original command-line pipeline gave it (`tests/golden/`) |
   | `test_process.py` | a function run in a fresh process: arguments, no inherited state, output in the log, failures stop the run |
   | `test_imports.py` | the rules: no `subprocess`, no `sys.path` tricks, every step is `fn(cfg, experiment)`, nothing runs at import |

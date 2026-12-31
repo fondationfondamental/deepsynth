@@ -51,12 +51,12 @@ preprocessing:
   max_dominance: 0.98         # drop cat/ord columns where one value exceeds this share
   clip_percentiles: [2, 98]   # continuous columns are clipped to these percentiles
   normal_score: auto               # how continuous columns become bell-curve scores (docs/modules/PREPROCESSING.md):
-  continuous_dominance: keep   # continuous column where one value is more than max_dominance of the patients: keep (as before) or drop
                                    #   sklearn_quantile  scikit-learn for every column (before this setting existed);
                                    #                     can put patients on an isolated -5.2/+5.2 (e.g. a floor at 0)
                                    #   mid_rank          middle-rank scores for every column (no isolated point)
                                    #   auto              per column: sklearn_quantile, switched to mid_rank only for the
                                    #                     columns where it puts patients on +-5.2 (listed in the report)
+  continuous_dominance: keep   # continuous column where one value is more than max_dominance of the patients: keep (as before) or drop
   column_rules: drop_dominant   # which columns are trained: drop_dominant (the rules before this setting) |
                                 #   keep_dominant (constant columns written back, dominated ones kept; docs/modules/PREPROCESSING.md)
   min_observed: null            # keep_dominant: a column with fewer observed patients is left out (null: no minimum)
@@ -280,7 +280,7 @@ decoding:
                               # constant + sum of weight x item, from the decoded items; a total is not trained and is
                               # added to synthetic_data_decoded.csv only. {} = none. A total:
                               #   <total>: {constant: 0, items: {<item 1>: 1, <item 2>: {weight: 1, values: {"yes": 1, "no": 0}}}}
-                              # (see docs/PREPROCESSING.md)
+                              # (see docs/modules/PREPROCESSING.md)
 
 # ---- Report -----------------------------------------------------------------
 # Last stage: diffusion/report.html, the distribution of every variable (real vs synthetic) and the

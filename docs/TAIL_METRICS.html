@@ -267,11 +267,11 @@ scores; their thresholds are settings of the config (<code>tails.lost_ratio</cod
 <h2 id="cheat">11. Cheat sheet</h2>
 <table>
   <tr><th>You see</th><th>Likely cause</th></tr>
-  <tr><td>1 % ratio ≈ 0 in every row, from Preprocessing on</td><td>the preprocessing clip (T1)</td></tr>
+  <tr><td>1 % ratio ≈ 0 in every row, from Preprocessing on</td><td>the preprocessing clip (<code>preprocessing.clip_percentiles</code>)</td></tr>
   <tr><td>1 % ratio low, 5 % ratio fine</td><td>a hard cut near the very end (clip)</td></tr>
   <tr><td>1 % and 5 % ratios both low, quantile errors negative at p95 and p99</td><td>shrinkage (VAE KL, std rescaling, moment matching)</td></tr>
-  <tr><td>drop between "With fusion" and "Final"</td><td>diffusion or post-hoc corrections (T3 to T6)</td></tr>
-  <tr><td>drop between "Preprocessing" and "Continuous VAE"</td><td>the continuous VAE (T2)</td></tr>
+  <tr><td>drop between "With fusion" and "Final"</td><td>diffusion or the corrections of the generated latents (x0 clamp, latent clip, moment matching, std rules; §9)</td></tr>
+  <tr><td>drop between "Preprocessing" and "Continuous VAE"</td><td>the continuous VAE</td></tr>
   <tr><td>ratio ≈ 1 but recall low</td><td>the right number of extremes, given to the wrong patients</td></tr>
   <tr><td>ratio &gt; upper bound</td><td>heavy tails, e.g. decoding noise</td></tr>
   <tr><td>ratio <code>null</code></td><td>ties at the extreme (bounded scale); use the quantile error</td></tr>

@@ -108,15 +108,15 @@ The report shows them in the section **"Quality at each stage"**: one row per st
 
 ### How to read it
 
-Example, the reference schizo run:
+Example (made-up numbers, to show how to read the table):
 
 | Stage | Cat. JSD | Cont. Wasserstein | Corr. Frobenius | MMD² | Fréchet |
 |---|---|---|---|---|---|
-| Categorical VAE | 0.0093 | n/a | n/a | n/a | n/a |
-| Continuous VAE | n/a | 0.1339 | n/a | n/a | n/a |
-| Both VAEs, no fusion | 0.0120 | 0.1339 | 0.0891 | 0.00355 | 3.095 |
-| With fusion | 0.0121 | 0.1341 | 0.0888 | 0.00350 | 3.078 |
-| Final synthetic data | 0.0080 | 0.1943 | 0.1032 | 0.00416 | 4.772 |
+| Categorical VAE | 0.010 | n/a | n/a | n/a | n/a |
+| Continuous VAE | n/a | 0.13 | n/a | n/a | n/a |
+| Both VAEs, no fusion | 0.012 | 0.13 | 0.09 | 0.0035 | 3.1 |
+| With fusion | 0.012 | 0.13 | 0.09 | 0.0035 | 3.1 |
+| Final synthetic data | 0.008 | 0.19 | 0.10 | 0.0042 | 4.8 |
 
 Lower is better everywhere. A large gap between two rows points to the stage that loses quality. Here the fusion
 changes almost nothing (no fusion vs with fusion), and the correlations and global scores get worse between the fusion
@@ -230,8 +230,8 @@ The report shows them in the section **"Latent spaces of the VAEs"**:
 - The count can differ slightly from `training_dead_dims`: the training counts on its validation part only, this step
   on all patients.
 
-Example, the reference schizo run: 256 dimensions per VAE and none dead; the KL goes from 0.29 to 1.40 for the
-categorical VAE and from 0.96 to 4.69 for the continuous VAE, far above 0.05.
+Example (made-up numbers): 256 dimensions per VAE and none dead, when the KL of every dimension is between about 0.3
+and 5, far above 0.05.
 
 **Limit, for the continuous VAE:** the checkpoint holds the model of the **best** epoch, while the latents used by the
 fusion and the diffusion were made by the model of the **last** epoch, and are random draws. So the check describes

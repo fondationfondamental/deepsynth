@@ -25,7 +25,7 @@ class Experiment:
         """Name every file of the experiment.
 
         Args:
-            root (str | Path): The experiment folder, e.g. experiments/2026-10-22_schizo-engin.
+            root (str | Path): The experiment folder, e.g. experiments/<date>_<run name>.
         """
         self.root = Path(root)
         p = lambda *parts: str(self.root.joinpath(*parts))   # noqa: E731
@@ -153,7 +153,7 @@ def run_from_command_line(*steps: Callable) -> None:
     parser.add_argument("--config", required=True, help="YAML run config")
     parser.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="override a setting")
     parser.add_argument("--experiment", required=True,
-                        help="the experiment folder, e.g. experiments/2026-10-22_schizo-engin")
+                        help="the experiment folder, e.g. experiments/<date>_<run name>")
     args = parser.parse_args()
     step = steps[0] if len(steps) == 1 else next(s for s in steps if s.__name__ == args.step)
     step(load_config(args.config, args.set), Experiment(args.experiment))

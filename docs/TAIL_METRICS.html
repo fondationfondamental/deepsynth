@@ -196,17 +196,21 @@ ones?" Meant to rank candidates in a search (lower is better).</p>
 tail mass error = mean of error(ratio) over the variables, both sides and every level of tails.levels</span>
 <p>The log makes too thin and too heavy equally bad: ratio 0.5 → 0.65, ratio 2.0 → 0.67. Ratio 1 → exactly 0. The
 0.05 keeps a ratio of 0 (no extreme value at all) finite: 3.0. Undefined ratios (ties, §3) are left out.</p>
+<p>The diffusion search adds it to its score with the weight <code>diffusion.score_tail_weight</code> (0 = off).
+The same "beyond the real threshold" rule picks the extreme patients that <code>diffusion.tail_weighting</code> draws
+more often in training batches.</p>
 
 <h2 id="ord">7. Ordinal extremes</h2>
-<p><strong>Question it answers:</strong> "For clinical scales coded as ordinal (PANSS items...), is the lowest and
+<p><strong>Question it answers:</strong> "For clinical scales coded as ordinal (questionnaire items...), is the lowest and
 highest observed level as frequent as in the real data?"</p>
 <span class="f">lowest-level ratio  = share_s(level = lowest observed)  / share_r(level = lowest observed)
 highest-level ratio = share_s(level = highest observed) / share_r(level = highest observed)</span>
 <p>Computed on the codes (final synthetic table vs processed real data), among non-missing values, with a bootstrap
 interval as in §4. Same reading as the tail mass ratio: 1 = same, &lt; 1 = extreme level under-represented, &gt; 1 =
 over-represented.</p>
-<div class="box">The decoding temperature (1.5) spreads the draws over the levels, so ratios &gt; 1 on rare extreme
-levels are expected. That is useful to see, not a bug of the metric.</div>
+<div class="box">A decoding temperature above 1 (<code>decoding.cat_temp</code>, <code>decoding.ord_temp</code> in the
+config) spreads the draws over the levels, so ratios &gt; 1 on rare extreme levels are expected. That is useful to see,
+not a bug of the metric.</div>
 
 <h2 id="qq">8. QQ plots</h2>
 <p>For the worst variables (<code>tails.worst_n</code>, by lowest upper or lower 1 % ratio): the synthetic quantiles
@@ -238,7 +242,7 @@ diffusion and the corrections of the generated latents:</p>
   <tr><th>Correction</th><th>Setting</th></tr>
   <tr><td>x0 clamp: inside the reverse chain, the predicted clean latent is clamped</td><td>none: hard-coded, [−6, 6] with <code>diffusion.gaussian_parametrization: x0</code>, [−4, 4] with <code>eps</code></td></tr>
   <tr><td>latent clip: the generated latents are cut to a range</td><td><code>diffusion.clip_low</code>, <code>diffusion.clip_high</code>; always on (<code>null</code> is refused)</td></tr>
-  <tr><td>moment matching: each generated latent dimension is rescaled to the mean and std of the training latents</td><td>none: hard-coded in <code>deepsynth/diffusion/sample.py</code></td></tr>
+  <tr><td>moment matching: each generated latent dimension is rescaled to the mean and std of the training latents</td><td>none: hard-coded in <code>deepsynth/diffusion/sample.py</code>, on every run with conditioning columns</td></tr>
   <tr><td>std rules: the continuous latents, and each latent block, are shrunk when their std is too large</td><td><code>decoding.cont_std_max</code>, <code>decoding.block_std_max_ratio</code>; <code>null</code> = off</td></tr>
 </table>
 <p>The first four rows rebuild the real patients (as many rows as real patients); the final row holds new patients.
@@ -285,9 +289,12 @@ scores; their thresholds are settings of the config (<code>tails.lost_ratio</cod
   <li><strong>Better tails can mean copying.</strong> A generator that reproduces the real extremes perfectly may be
   copying the extreme patients. Any tail gain must be checked against the privacy scores
   (<code>close_to_real_share</code>, DCR p5); without a patient holdout this check is weak.</li>
-  <li><strong>Censored values.</strong> Values written <code>&lt;x</code> are read as <code>x</code>; values written
-  <code>&gt;x</code> are currently read as missing, which removes real upper-tail values from both the training data
-  and this reference.</li>
+  <li><strong>Censored values.</strong> Values written <code>&lt;x</code> are read as <code>x</code>. Values written
+  <code>&gt;x</code> are read as missing by default (<code>input.text_to_number: {}</code>), which removes real
+  upper-tail values from both the training data and this reference. The temporary setting
+  <code>input.text_to_number</code> can map such a text to a number; the same mapping is applied to this reference.
+  <code>input.unread_text</code> warns about the text left in number columns (<code>legacy</code>) or stops the run
+  (<code>stop</code>).</li>
   <li><strong>Privacy of the report.</strong> The JSON and the report never contain the real minimum or maximum, and
   real quantiles only from p1 to p99.</li>
   <li><strong>Time-of-day columns</strong> (<code>heure</code>) are circular and are skipped.</li>

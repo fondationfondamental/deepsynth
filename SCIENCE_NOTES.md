@@ -1,8 +1,9 @@
 # Scientific notes
 
 Open questions about the method, not code bugs: each one changes how the results can be read or defended in the
-article. Nothing here has been decided or changed in the code unless it says so. For each note: the question, what the
-code does now, and what has to be decided.
+article. Nothing here has been decided unless it says so. Some notes now have a setting that gives the alternative
+(§4, §21, §22, §25, §27): the value of `run.config.example.yaml` keeps the behaviour of earlier runs, and the choice
+is still open. For each note: the question, what the code does now, and what has to be decided.
 
 Contents
 - Study design: 1 holdout of patients, 2 the diffusion model's unused 20 %
@@ -11,10 +12,11 @@ Contents
   9 conditioning columns
 - Diffusion: 10 steps and timesteps, 11 search recipe, 12 sampling temperatures
 - Evaluation: 13 synthetic values off the real value grid
-- Found during the refactoring (behaviour kept unchanged): 14–24
+- Found during the refactoring (behaviour kept unchanged; 21 and 22 now have a setting): 14–24
 - Found with the stage and latent checks: 25 the decoded tables use different decoding rules, **26 the continuous
   latents are random draws**
-- Found with the tail checks: **27 the quantile transform sends some minimum and maximum values to ±5.2**
+- Found with the tail checks: **27 the quantile transform sends some minimum and maximum values to ±5.2** (now an
+  option: `preprocessing.normal_score`)
 
 > **⚠ High impact: read §26 first.** The fusion and the diffusion learn the categorical latents as the encoder's
 > means, but the continuous latents as one random draw per patient. The two halves of the joint latents are not the
@@ -31,18 +33,18 @@ standard way?
 
 **Now.** Every model (both VAEs, the fusion, the diffusion model) trains on all patients of the input file.
 
-**Why it matters, with an example.** The input has 2,311 patients. Suppose a synthetic row is very close to real patient
-number 17. Either the generator memorised patient 17 (a privacy problem), or patients like 17 are simply common. With a
-holdout, say 460 patients never used in training, the two cases can be told apart: if synthetic rows are as close to the
-460 unseen patients as to the 1,851 training patients, nothing was copied; if they are much closer to the training
-patients, something was. Without a holdout only a weaker comparison is possible.
+**Why it matters, with an example.** Suppose the input has 2,000 patients, and a synthetic row is very close to real
+patient number 17. Either the generator memorised patient 17 (a privacy problem), or patients like 17 are simply common.
+With a holdout, say 400 patients never used in training, the two cases can be told apart: if synthetic rows are as close
+to the 400 unseen patients as to the 1,600 training patients, nothing was copied; if they are much closer to the
+training patients, something was. Without a holdout only a weaker comparison is possible.
 
 **What the code does instead.** The report (`diffusion/report.html`, section "Global scores") compares the synthetic data
 with two random halves of the real data, and the distance of a synthetic row to its closest real row with the distance
 of a real row to its closest *other* real row. This shows whether synthetic rows are suspiciously close to real ones. It
-is not a proof of privacy, because every real patient was seen in training. `scripts/eval/privacy_eval_v2.py` (not a
-pipeline stage) also draws its own random 20 % of the real data after training and calls it a holdout; it is not one for
-the same reason.
+is not a proof of privacy, because every real patient was seen in training. The pipeline step `evaluate_privacy` also
+draws a random share of the real data after training (`privacy.holdout_frac`) and uses it as a held-out baseline; it is
+not a holdout for the same reason: those patients were in every training.
 
 **A holdout would give:** the standard privacy measures (distance to the closest training record against the distance to
 the closest unseen record, the share of synthetic rows closer to training than to unseen patients, membership
@@ -69,27 +71,34 @@ or keep as is.
 ## Fusion
 
 ### 3. What the fusion is trained to preserve
-**Now.** The fusion is trained so that the correlations between the 101 categorical/ordinal columns and the 20
-continuous columns, measured on the decoded data, match the real ones. The original code only covered 9 columns (the
-ordinal ones), which looked like an oversight; the code now covers all 101. This changes the results compared with the
-original code.
+**Now.** The fusion is trained so that the correlations between every categorical/ordinal column and every
+continuous column, measured on the decoded data, match the real ones. The original code only covered the ordinal
+columns, which looked like an oversight; the code now covers all the categorical and ordinal columns. This changes the
+results compared with the original code.
 
-**Decide:** is "all 101 columns" the intended target, or only the ordinal ones as before?
+**Decide:** are all the categorical and ordinal columns the intended target, or only the ordinal ones as before?
 
 ### 4. How categories and ordinals are turned into numbers for that correlation
 **Now.** A categorical column becomes the expected class index (softmax probabilities times the class number
-0, 1, 2, ...); an ordinal column becomes the sum of its sigmoid outputs.
+0, 1, 2, ...). An ordinal column becomes one number set by `vae.categorical_training.ordinal_expected_level`
+(`deepsynth/utils/ordinal_level.py`; the same rule in the categorical VAE's correlation loss):
+- `sigmoid_sum` (the value of `run.config.example.yaml`, the behaviour before the setting): the sum of its sigmoid
+  outputs. A sum does not depend on the order of the scores, so it does not follow the level: a patient sure of the
+  lowest level and one sure of the highest get the same number;
+- `softmax`: the expected level (level x probability, summed over the real levels, the missing class left out).
 
-**Why it matters.** For a nominal column such as the treatment arm (0, 1, 2) the class number has no order, so a
-correlation with it is not meaningful unless the codes happen to be ordered. For ordinal columns the choice of "sum of
-sigmoids" is the original authors' and has not been checked.
+**Why it matters.** For a nominal column such as a treatment arm (0, 1, 2) the class number has no order, so a
+correlation with it is not meaningful unless the codes happen to be ordered.
 
-**Decide:** keep, use only the ordinal columns for the correlation, or encode nominal columns differently (for example
-one indicator per class).
+**Status.** Partly addressed: `softmax` gives ordinal columns their expected level. The nominal question is still
+open.
 
-### 5. Thirty-two tokens for 101 features
-**Now.** The fusion uses at most 32 tokens per side (`fusion.max_tokens`): with 101 categorical/ordinal features,
-several features share one token.
+**Decide:** which ordinal rule to keep; and for nominal columns: keep, use only the ordinal columns for the
+correlation, or encode them differently (for example one indicator per class).
+
+### 5. Several features share one token
+**Now.** The fusion uses at most `fusion.max_tokens` tokens per side (32 in `run.config.example.yaml`): with more
+categorical/ordinal features than tokens, several features share one token.
 
 **Decide:** is this sharing acceptable, or should each feature have its own token (more memory)?
 
@@ -106,7 +115,7 @@ seeds) and keeps the best.
 **Decide:** more runs per candidate (cost: time), or keep and say so.
 
 ### 7. The categorical search runs without the conditioning heads
-**Now.** The auxiliary heads that guess sex and arm (weight `conditioning.aux_weight`) are used by the final categorical
+**Now.** The auxiliary heads that guess the conditioning columns (weight `conditioning.aux_weight`) are used by the final categorical
 VAE training only, not by its search. The search tunes a slightly different model from the one finally trained.
 
 **Decide:** add the heads to the search, or keep and say so.
@@ -119,8 +128,9 @@ was not before. The best run among the accepted ones is the one every later stag
 **Decide:** is the new bound the right one, and is the beta controller a valid way to select runs?
 
 ### 9. How the conditioning columns were chosen
-**Now.** The diffusion model is conditioned on `sex` and `arm`, and the categorical VAE has auxiliary heads for the same
-columns. The reason for this choice is not recorded in the repository.
+**Now.** The diffusion model is conditioned on the columns of `conditioning.columns` in the user's config, and the
+categorical VAE has auxiliary heads for the same columns. The reason for the choice of these columns in the reference
+runs is not recorded in the repository.
 
 **Decide:** who chose them and why; write it in the article.
 
@@ -145,10 +155,10 @@ decoded synthetic data. Searches made with the old code cannot be compared with 
 **Decide:** confirm that this recipe is the one to defend; it is the one the final run always used.
 
 ### 12. Sampling temperatures of 1.5
-**Now.** Categorical and ordinal values of the synthetic table are sampled with a temperature of 1.5
-(`decoding.cat_temp`, `decoding.ord_temp`), which flattens the probabilities. The history of the repository shows that
-these temperatures were once searched (a phase 2 over several values between 1.2 and 2.0); the current pipeline skips
-that phase and fixes both at 1.5.
+**Now.** Categorical and ordinal values of the synthetic table are sampled with the temperatures `decoding.cat_temp`
+and `decoding.ord_temp` (1.5 in `run.config.example.yaml`), which flatten the probabilities. The history of the
+repository shows that these temperatures were once searched (a phase 2 over several values between 1.2 and 2.0); the
+config sets both, and the diffusion search uses them as fixed values.
 
 **Why it matters.** A temperature above 1 spreads the sampled categories more than the model's own probabilities, so
 category shares can drift from the real ones (the report's Jensen-Shannon distances show it).
@@ -160,13 +170,13 @@ category shares can drift from the real ones (the report's Jensen-Shannon distan
 ## Evaluation
 
 ### 13. Synthetic continuous values are not on the real value grid
-**What was seen** (run `2026-10-20_schizo-engin`, report section "Similarity"): a classifier separates real rows from
+**What was seen** (a reference run on real data, report section "Similarity"): a classifier separates real rows from
 synthetic rows with an AUC of 1.000 (0.5 would mean it cannot).
 
 **Why.** The real continuous columns take few distinct values, because they come from measures such as an age in years:
-27 distinct values on average per continuous column (`age`: 38). The synthetic values come from a continuous model and
-take many more: 1,038 distinct values on average (`age`: 2,310), and for `age` none of the synthetic values is a value
-present in the real data. A classifier only has to see that a value is "off the grid".
+a few dozen distinct values on average per continuous column. The synthetic values come from a continuous model and
+take many more (about a thousand on average), and for some columns none of the synthetic values is a value present in
+the real data. A classifier only has to see that a value is "off the grid".
 
 **What it means.** This is a property of the generated data, not of the score. The accuracy scores (binned
 distributions) are not affected; the discriminator AUC and the MMD are.
@@ -227,13 +237,14 @@ it never improves, and the training stops with `UnboundLocalError: best_epoch` i
 report (`deepsynth/report/global_scores.py`) use the same MMD and Fréchet formulas, but the report loads and encodes
 the data its own way. Three differences:
 - the report does not turn the missing code `-1` of the categorical/ordinal columns into "missing" before the one-hot
-  encoding, so the "missing" column appears twice and every missing value counts double. About 39 % of the categorical
-  cells are missing in schizo, so the effect is large: Fréchet 5.76 in the report, 4.77 in the evaluation step;
+  encoding, so the "missing" column appears twice and every missing value counts double. A large share of the
+  categorical cells is missing in the reference data, so the effect is large: Fréchet 5.76 in the report, 4.77 in the
+  evaluation step;
 - it orders the one-hot columns differently (categorical and ordinal mixed), which changes the PCA under the Fréchet
   distance slightly (4.77228 instead of 4.77174 with the missing code fixed);
 - it computes the RBF bandwidth of the MMD with its own copy of the formula (differs in the 16th digit).
 
-`-1` really is missing: the raw schizo file never contains the value -1 (checked), `build_dataset` writes -1 for an
+`-1` really is missing: the raw reference file never contains the value -1 (checked), `build_dataset` writes -1 for an
 empty raw cell, and the decoders write -1 where the VAE's missingness head decides a value is missing.
 
 **Why it matters.** The paper and the report must show the same numbers, computed one way. The report's MMD, Fréchet
@@ -241,12 +252,12 @@ and distance scores (closest record, NNDR) are inflated by the doubled missing c
 
 **Done.** The report now calls the evaluation step's own `global_fidelity`, on data prepared the same way
 (`evaluation_view` in `deepsynth/report/global_scores.py`: -1 becomes missing, same column order) and parsed the same
-way (`pd.to_numeric`, in `read_report_inputs`). Its "all rows" MMD and Fréchet are exactly the evaluation step's (schizo:
-0.004160770707328343 and 4.771744417424295 in both). The half-sample columns, the discriminator AUC and the distance
+way (`pd.to_numeric`, in `read_report_inputs`). Its "all rows" MMD and Fréchet are exactly the evaluation step's
+(reference run: 0.004160770707328343 and 4.771744417424295 in both). The half-sample columns, the discriminator AUC and the distance
 scores use the same preparation and encoding, so they changed too; the accuracy scores did not.
 
 **Still open: how the numbers are read from the CSV.** `pd.to_numeric`, used by the evaluation step and now by the report,
-reads 2.7 % of the cells of the processed schizo dataset 1–2 rounding steps off the value written in the file (at most
+reads 2.7 % of the cells of the processed reference dataset 1–2 rounding steps off the value written in the file (at most
 4.4e-16; e.g. `0.9300361275672913` is read as `0.9300361275672911`). `astype(np.float64)` reads them exactly. The effect
 on the scores is negligible. **Decide:** keep `pd.to_numeric` (results identical to the earlier runs), or read exactly in
 both places (the evaluation step's outputs then change in their last digits).
@@ -256,7 +267,8 @@ both places (the evaluation step's outputs then change in their last digits).
 are all equal to those of a real patient. An empty cell is never counted as equal to another empty cell, so a patient
 with at least one empty cell is never counted, even when every filled value and every empty cell is the same. Example:
 three real patients, two of them with an empty "sleep" answer; synthetic data = an exact copy of the three; the rate is
-33 % instead of 100 %. Every real schizo patient has at least one empty cell, so the rate is 0 % for any synthetic data.
+33 % instead of 100 %. Every real patient of the reference data has at least one empty cell, so the rate is 0 % for any
+synthetic data of it.
 The reported 0.00 % (Table 6) therefore does not show that no patient was copied.
 
 **Why it matters.** It is the metric that should detect copied patients. Open question: should two patients with the
@@ -276,8 +288,8 @@ already does), or report both.
 
 They differ in their reference set, their baseline and their encoding: the privacy step fits its standardisation and
 its categories on the real data only (`encode_pool`), the report's distances on the real and synthetic data together
-(`_encode_numeric`). So their values differ (schizo: DCR synthetic median 7.92 against the reference set, and a
-different value against all real records).
+(`_encode` in `deepsynth/report/global_scores.py`). So their values differ (reference run: DCR synthetic median 7.92
+against the reference set, and a different value against all real records).
 
 **Why it matters.** Two DCR numbers with different meanings in the same report can confuse a reader.
 
@@ -287,15 +299,16 @@ different value against all real records).
 **What the code does.** Both VAEs adapt β after each epoch from the gap between the epoch's KLD and its target
 (`beta = clip(beta_min + Kp * e + I, beta_min, beta_max)`, with `I` accumulating `Ki * e`), but the error has
 opposite signs:
-- continuous VAE: `e = KLD - target_kld` (`deepsynth/vae_continue/model.py:930`). KLD above the target raises β,
-  which pulls the KLD back down: the KLD is driven toward its target;
-- categorical/ordinal VAE: `e = target_kld - KLD` (`deepsynth/vae_cat/model.py:1068`). KLD below the target raises β,
-  which pushes the KLD further down.
+- continuous VAE: `e = KLD - target_kld` (`train_vae` in `deepsynth/vae_continue/model.py`). KLD above the target
+  raises β, which pulls the KLD back down: the KLD is driven toward its target;
+- categorical/ordinal VAE: `e = target_kld - KLD` (`update_beta` in `deepsynth/vae_cat/model.py`, with the value
+  `target_minus_kld` of `vae.categorical_training.beta_error_sign`). KLD below the target raises β, which pushes the
+  KLD further down.
 
-Both are unchanged since before the refactoring (tag `v_leah`: `scripts/vae_cat/vae_tabular.py:1037`,
+Both were unchanged by the refactoring (tag `v_leah`: `scripts/vae_cat/vae_tabular.py:1037`,
 `scripts/vae_continue/vae_tabular.py:891`).
 
-**What the reference schizo run shows** (`experiments/2026-10-22_schizo-engin`, final trainings):
+**What a reference run on real data shows** (final trainings):
 - continuous VAE, `target_kld` 1.5: the KLD rises to about 1.9 and β rises from 0.010 to 0.038, pulling it back
   toward 1.5;
 - categorical VAE, `target_kld` 4.0: the KLD stays between about 0.3 and 0.75, far below the target, while β
@@ -306,19 +319,24 @@ Both are unchanged since before the refactoring (tag `v_leah`: `scripts/vae_cat/
 `beta_valid_min` and `beta_max`) all depend on this controller, so it affects which settings the search picks and
 which run is used.
 
+**Status.** Partly addressed: the setting `vae.categorical_training.beta_error_sign` chooses the sign.
+`target_minus_kld` (the value of `run.config.example.yaml`) keeps the behaviour above; `kld_minus_target` gives
+`e = KLD - target_kld`, as in the continuous VAE, which brings the KLD toward its target.
+
 **Decide:** whether the categorical sign is intended (and what the controller is meant to do there), or whether it
-should be `e = KLD - target_kld` as in the continuous VAE. Changing it changes every result.
+should be `kld_minus_target` as in the continuous VAE. Changing it changes every result.
 
 ### 22. The fusion decodes the continuous latents with "all values missing" masks
-**What the code does.** The continuous VAE's decoder takes the presence masks of the values as input, next to `z`
-(`deepsynth/vae_continue/model.py`, `_prepare_dec_input`). It receives different masks depending on where it is
-called:
+**What the code does** (with `vae.continuous_training.missing_head_input: latent_and_pattern`, the value of
+`run.config.example.yaml` and the behaviour before the setting). The continuous VAE's decoder takes the presence masks
+of the values as input, next to `z` (`_prepare_dec_input` in `deepsynth/vae_continue/model.py`). It receives
+different masks depending on where it is called:
 - during its own training: the real presence masks of the patients;
-- when synthetic or reconstructed data is generated (`deepsynth/vae_continue/decode.py:246`,
-  `deepsynth/vae_continue/reconstruct.py:218`): masks of 1 (every value observed);
+- when synthetic or reconstructed data is generated (`decode_latents` in `deepsynth/vae_continue/decode.py`,
+  `_decode_with_calibrated_mask` in `deepsynth/vae_continue/reconstruct.py`): masks of 1 (every value observed);
 - in the fusion (`decode_cont_features` in `deepsynth/fusion/cross_attention.py`, used for the target `C_real` and
   for each batch of the fusion loss): no mask is given, and the decoder then uses masks of 0, meaning every value
-  missing (`deepsynth/vae_continue/model.py:327-330`).
+  missing (`_prepare_dec_input`).
 
 So the continuous values from which the fusion's correlations are computed are decoded under a condition that the
 VAE never saw in training and that is not the one used to generate data. `C_real` and the batch correlations use
@@ -328,17 +346,24 @@ the same condition, so they are consistent with each other. This is unchanged si
 **Why it matters.** The fusion is trained to reproduce the cross-correlations of values decoded this way. If they
 differ from the values decoded at generation, the fusion is tuned on other values than the ones it affects.
 
-**Decide:** keep it, or give the decoder masks of 1 in the fusion too (as at generation). That changes the fusion
-training and every later result.
+**Status.** Fixed as an option: with `missing_head_input: latent`, the head that predicts the missing cells reads the
+latent only, so the decoder can be given a pattern everywhere. The fusion gives it each patient's real pattern (for
+`C_real` and for every batch of the loss), and the generation and the checks choose the missing cells first, from the
+latent (each column keeps its real share), then decode the values with that pattern (`decode_with_predicted_pattern`
+in `deepsynth/vae_continue/model.py`). With the default `latent_and_pattern`, everything above is unchanged.
+
+**Decide:** keep `latent_and_pattern`, or switch to `latent`. That changes the continuous VAE, the fusion training and
+every later result.
 
 ### 23. A missing conditioning value is treated as "no condition"
-**What the code does.** In `prepare_conditions` (`deepsynth/diffusion/conditions.py:103`), a missing conditioning
-value (empty cell or negative code) gets the token `c`, where `c` is the number of categories of that column. Each
-column has one embedding per token, and index `c` is also that column's "no condition" token
-(`deepsynth/diffusion/tab_ddpm/modules.py:529-531`): the conditioning dropout in training (`diffusion.p_uncond`, all
-the columns of a patient at once, `modules.py:558-565`) and the unconditional pass of classifier-free guidance
-(`deepsynth/diffusion/tab_ddpm/gaussian_multinomial_diffsuion.py:1090`) use it. So a patient whose sex is missing
-is, for the model, conditioned on its arm only, with "no condition" for sex. At generation the conditions are drawn
+**What the code does.** In `prepare_conditions` (`extract_conditions` in `deepsynth/diffusion/conditions.py`), a
+missing conditioning value (empty cell or negative code) gets the token `c`, where `c` is the number of categories of
+that column. Each column has one embedding per token, and index `c` is also that column's "no condition" token
+(`cond_embs` of `MLPDiffusionMultiCond` in `deepsynth/diffusion/tab_ddpm/modules.py`): the conditioning dropout in
+training (`diffusion.p_uncond`, all the columns of a patient at once, in its `forward`) and the unconditional pass of
+classifier-free guidance (`sample_with_cond` in `deepsynth/diffusion/tab_ddpm/gaussian_multinomial_diffsuion.py`) use
+it. For example, with the conditioning columns sex and arm, a patient whose sex is missing is, for the model,
+conditioned on its arm only, with "no condition" for sex. At generation the conditions are drawn
 from the training patients, so some generated rows carry this token for a column: they are generated without
 condition on that column.
 
@@ -351,18 +376,23 @@ the training and every later result).
 
 ### 24. The generated latents are corrected several times after sampling
 **What the code does.** After the reverse diffusion, the generated latents go through:
-1. a clip to `[diffusion.clip_low, diffusion.clip_high]` (`deepsynth/diffusion/sample.py:288`);
+1. a clip to `[diffusion.clip_low, diffusion.clip_high]` (`sample` in `deepsynth/diffusion/sample.py`);
 2. a rescaling of every dimension to the mean and std of the training latents ("moment matching",
-   `deepsynth/diffusion/sample.py:96-108`), applied after the clip, so values can leave the clip range again;
-3. at decoding, the 1.5x rule on the std of each block (`deepsynth/fusion/decode.py:170-195`);
-4. in the continuous decoder, a rescaling to std 1 when the std is above 1.2 (`deepsynth/vae_continue/decode.py`).
+   `_multicond_postprocess` in `deepsynth/diffusion/sample.py`), applied after the clip, so values can leave the clip
+   range again;
+3. at decoding, the rule `decoding.block_std_max_ratio` on the std of each block (`shrink_block` in
+   `deepsynth/fusion/decode.py`; 1.5 in `run.config.example.yaml`, `null` = off);
+4. in the continuous decoder, the rule `decoding.cont_std_max`: a rescaling to std 1 when the std is above that number
+   (`shrink_latents` in `deepsynth/vae_continue/decode.py`; 1.2 in `run.config.example.yaml`, `null` = off).
+
+Rules 3 and 4 are config settings and can be turned off; rules 1 and 2 cannot.
 
 Inside the chain, the predicted clean latent is also clamped to a range fixed in the code ([-6, 6] with `x0`),
 independent of the config.
 
 **What it does to the search score.** The score adds `diffusion.score_latent_weight * (mean |mean| + mean |std - 1|)`
 of the generated latents. After step 2 these statistics are fixed by the training latents, not by the candidate. In
-the reference schizo search, all 5 candidates have exactly the same values (`latent_mean_abs` 0.008911,
+a reference search on real data, all 5 candidates have exactly the same values (`latent_mean_abs` 0.008911,
 `latent_std_abs_err` 0.006686, i.e. 0.00312 of each score): this term never changes the ranking, and the candidates
 are ranked by the decoded-data terms only.
 
@@ -376,15 +406,18 @@ compute the latent term before the rescaling. Either changes the search and ever
 ### 25. The decoded tables of the pipeline are not all decoded the same way
 **What the code does.** The step `evaluate_stages` scores five decoded tables against the real data. They are decoded
 with three different rules:
-- `check_categorical_vae`: categories and ordinal levels are the most probable class (argmax,
-  `deepsynth/vae_cat/reconstruct.py:253` and `:267`);
-- `check_baseline` and `check_fusion`: `sample_cats=False, sample_ords=False` (`deepsynth/fusion/decode.py:322`,
-  `:337`): categories are the most probable class, ordinal levels the rounded expected level
-  (`deepsynth/vae_cat/decode.py:290`);
-- `decode_synthetic`: the `decoding` settings of the config (`deepsynth/fusion/decode.py:354`); in `schizo.config.yaml`,
-  categories and ordinal levels are drawn from the softmax, at temperature 1.5.
+- `check_categorical_vae`: categories and ordinal levels are the most probable class (argmax, `_pick_categories` and
+  `_pick_levels` in `deepsynth/vae_cat/reconstruct.py`);
+- `check_baseline` and `check_fusion`: `sample_cats=False, sample_ords=False` (`check_picking` in
+  `deepsynth/fusion/decode.py`): categories are the most probable class, ordinal levels the rounded expected level
+  (`decode_latents` in `deepsynth/vae_cat/decode.py`);
+- `decode_synthetic`: the `decoding` settings of the config (`decode_synthetic` in `deepsynth/fusion/decode.py`); in
+  the config of the reference run, categories and ordinal levels are drawn from the softmax, at temperature 1.5.
 
-**What was seen** (the reference schizo run `2026-10-22_schizo-engin`, scored with `evaluate_stages`, 2,311 rows):
+This is the behaviour with `decoding.checks_draw: false` (the value of `run.config.example.yaml`); see the end of
+this note for `true`.
+
+**What was seen** (a reference run on real data, scored with `evaluate_stages`):
 
 | Stage | Categorical JSD | Continuous Wasserstein | Correlation Frobenius (norm.) | MMD² | Fréchet |
 |---|---|---|---|---|---|
@@ -404,8 +437,8 @@ decoding rule, not from the stage:
 
 The continuous scores are not affected, checked in the code: all five tables draw their continuous values the same
 way, a mixture component by its weight then a value inside it, with no temperature and whatever the `decoding`
-settings (`deepsynth/vae_continue/reconstruct.py:343-353` for `check_continuous_vae`,
-`deepsynth/vae_continue/decode.py:270-284` for the joint checks and the final table). The continuous VAE alone and
+settings (`_write_decoded` in `deepsynth/vae_continue/reconstruct.py` for `check_continuous_vae`, `decode_latents` in
+`deepsynth/vae_continue/decode.py` for the joint checks and the final table). The continuous VAE alone and
 both VAEs without fusion also give the same Wasserstein distance (0.1339). In this run, the fusion changes almost
 nothing, and the diffusion adds the main loss on the continuous columns (0.134 → 0.194), the correlations
 (0.089 → 0.103) and the global scores. (The continuous rows still decode random draws of the latents, see §26.)
@@ -425,19 +458,20 @@ existing experiment, without training anything: `docs/modules/DIAGNOSTIC.md`, "T
 ### 26. ⚠ HIGH IMPACT: the continuous latents are random draws, not the encoder's means
 **What the code does.** For each patient and each latent dimension, the encoder of a VAE gives a mean μ and a spread
 σ. The two VAEs do not save the same thing:
-- the categorical VAE saves **μ** (`deepsynth/vae_cat/model.py`, `encode_dataset_and_save`, lines 1239-1243);
-- the continuous VAE saves **one random draw z = μ + σ × noise** (`deepsynth/vae_continue/model.py`,
-  `encode_dataset_and_save`, lines 1134-1139).
+- the categorical VAE saves **μ** (`encode_dataset_and_save` in `deepsynth/vae_cat/model.py`);
+- the continuous VAE saves **one random draw z = μ + σ × noise** (`encode_dataset_and_save` in
+  `deepsynth/vae_continue/model.py`).
 
-Every later step uses these saved files as they are (`deepsynth/fusion/encode.py:96-110`): the fusion trains on them,
+Every later step uses these saved files as they are (`encode_joint_latents` in `deepsynth/fusion/encode.py`): the
+fusion trains on them,
 the joint latents are built from them, and the diffusion learns to generate the joint latents. `check_continuous_vae`
 and the two joint checks decode the same saved draws. Before the fusion and the diffusion, each latent dimension is
-also divided by its spread over the patients (`deepsynth/fusion/encode.py:143-153`).
+also divided by its spread over the patients (`encode_joint_latents`).
 
 This adds to §14: the saved continuous latents were made by the model of the **last** epoch, while every decoding uses
 the checkpoint of the **best** epoch.
 
-**What was seen** (the reference schizo run `2026-10-22_schizo-engin`, checked with the step `evaluate_latents`):
+**What was seen** (a reference run on real data, checked with the step `evaluate_latents`):
 - Both VAEs have 256 latent dimensions, and none is dead at the threshold 0.05: the KL per dimension goes from 0.29
   to 1.40 (median 0.68) for the categorical VAE, and from 0.96 to 4.69 (median 2.02) for the continuous VAE.
 - Categorical VAE: the means re-encoded from its checkpoint are identical, bit for bit, to its saved latent file.
@@ -506,6 +540,11 @@ not depend on float rounding. The ends never reach 0 or 1: for n = 250 the large
 n = 2,000 to ≈ +3.5. A tie holding 25 % of the rows at the bottom gets ≈ −1.15; a constant column gets 0. The order
 of the rows is unchanged and the inverse transform maps back into the observed range.
 
-**Decide:** keep scikit-learn's transform (and state the artefact), or switch to the mid-rank normal score
-(`preprocessing.normal_score: mid_rank`). Switching changes the processed data and every later result. Plan:
-`docs/PREPROCESSING_FIXES_PLAN.md`.
+**Status.** Implemented as an option: `preprocessing.normal_score` (`deepsynth/preprocessing/normal_score.py`):
+- `sklearn_quantile`: scikit-learn's transform for every column; it reproduces the runs made before the setting;
+- `mid_rank`: the mid-rank normal score above, for every column;
+- `auto` (the value of `run.config.example.yaml`): per column, `sklearn_quantile`, switched to `mid_rank` only for the
+  columns where it puts patients on ±5.2 (listed in `processed/normal_scores.json` and in the report).
+
+**Decide:** which of the three to use for the article, and state it. Any value other than `sklearn_quantile` changes
+the processed data and every later result. History of the change: `docs/EXTREMITIES_BRANCH_HISTORY.md`.

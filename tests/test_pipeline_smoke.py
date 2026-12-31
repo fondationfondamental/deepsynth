@@ -2,7 +2,7 @@
 
 It runs the real run_pipeline.py, the way a user does, with tiny settings (a few epochs, one value
 per search grid, a few hundred diffusion steps), so a broken call, a missing name or a crash in any
-of the 22 steps fails here in about 30 seconds, not hours into a real run. It checks that it runs,
+of the 23 steps fails here in about 30 seconds, not hours into a real run. It checks that it runs,
 not the quality of the results. It runs with every pytest; to skip it: pytest -m "not slow".
 """
 
@@ -87,7 +87,7 @@ def _write_csv(path: Path, columns: dict, with_types: bool = True) -> None:
 
 
 def _single_input(folder: Path) -> dict:
-    """A single merged CSV, one row per patient (input.mode single, as schizo).
+    """A single merged CSV, one row per patient (input.mode single).
 
     Args:
         folder (Path): Where to write it.
@@ -100,7 +100,7 @@ def _single_input(folder: Path) -> dict:
 
 
 def _tables_input(folder: Path) -> dict:
-    """A folder of tables with two visits per patient and a visit table (input.mode tables, as bipolar).
+    """A folder of tables with two visits per patient and a visit table (input.mode tables).
 
     Visit 2 is kept (input.visit of the fixture: visits.csv, id_visit == 2, key column visitnum). The
     rows of visit 1 hold other values. The patient ids are text ("P0000"), so they are compared as text.

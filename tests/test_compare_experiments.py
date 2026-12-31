@@ -54,7 +54,7 @@ def base_files(tmp_path: Path) -> dict[str, bytes]:
         dict[str, bytes]: Relative path -> content.
     """
     return {
-        "config.yaml": b"# Date    : 2026-10-22 13:57:05\n# Git     : abc\nrun:\n  name: schizo\n",
+        "config.yaml": b"# Date    : 2026-10-22 13:57:05\n# Git     : abc\nrun:\n  name: cohort_a\n",
         "vae_cat/run_metrics.csv": b"run,checkpoint\n1,experiments/{folder}/vae_cat/trained_model/vae_run1_vae.pth\n",
         "joint_latents/latents_joint.npy": npy_bytes(np.arange(12, dtype=np.float32).reshape(3, 4), tmp_path),
         "logs/vae_cat_train.log": b"epoch 1 ... 12.3 s\n",
@@ -71,8 +71,8 @@ def test_identical_folders_are_same(tmp_path: Path, base_files: dict[str, bytes]
         tmp_path (Path): Temporary folder (pytest fixture).
         base_files (dict[str, bytes]): Files of a typical experiment (fixture).
     """
-    ref = make_experiment(tmp_path, "2026-10-22_schizo", base_files)
-    new = make_experiment(tmp_path, "2026-10-23_schizo", base_files)
+    ref = make_experiment(tmp_path, "2026-10-22_cohort_a", base_files)
+    new = make_experiment(tmp_path, "2026-10-23_cohort_a", base_files)
     assert {status for status, _ in compare(ref, new)} == {SAME}
     assert main([str(ref), str(new)]) == 0
 
@@ -85,8 +85,8 @@ def test_folder_name_inside_text_files_is_ignored(tmp_path: Path, base_files: di
         tmp_path (Path): Temporary folder (pytest fixture).
         base_files (dict[str, bytes]): Files of a typical experiment (fixture).
     """
-    ref = make_experiment(tmp_path, "2026-10-22_schizo", base_files)
-    new = make_experiment(tmp_path, "2026-10-22_schizo_2", base_files)   # reference name is a prefix of it
+    ref = make_experiment(tmp_path, "2026-10-22_cohort_a", base_files)
+    new = make_experiment(tmp_path, "2026-10-22_cohort_a_2", base_files)   # reference name is a prefix of it
     assert dict((rel, status) for status, rel in compare(ref, new))["vae_cat/run_metrics.csv"] == SAME
 
 
@@ -114,8 +114,8 @@ def test_config_header_is_ignored_but_settings_are_compared(tmp_path: Path, base
         tmp_path (Path): Temporary folder (pytest fixture).
         base_files (dict[str, bytes]): Files of a typical experiment (fixture).
     """
-    other_header = {**base_files, "config.yaml": b"# Date    : 2026-10-23 09:00:00\n# Git     : def\nrun:\n  name: schizo\n"}
-    other_setting = {**base_files, "config.yaml": b"# Date    : 2026-10-22 13:57:05\n# Git     : abc\nrun:\n  name: bipolar\n"}
+    other_header = {**base_files, "config.yaml": b"# Date    : 2026-10-23 09:00:00\n# Git     : def\nrun:\n  name: cohort_a\n"}
+    other_setting = {**base_files, "config.yaml": b"# Date    : 2026-10-22 13:57:05\n# Git     : abc\nrun:\n  name: cohort_b\n"}
     ref = make_experiment(tmp_path, "ref", base_files)
     assert compare(ref, make_experiment(tmp_path, "header", other_header))[0] == (SAME, "config.yaml")
     assert compare(ref, make_experiment(tmp_path, "setting", other_setting))[0] == (DIFF, "config.yaml")

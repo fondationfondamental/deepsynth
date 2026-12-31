@@ -39,7 +39,7 @@ input:
   dir:                        # [tables] folder with the per-table CSVs
   visit:                      # [tables] keep one visit per patient (replace this section by
                               #   "visit: null" if the tables already have one row per patient)
-    table:                    #   file of dir that lists the visits, e.g. bp_visites.csv
+    table:                    #   file of dir that lists the visits, e.g. visits.csv
     column:                   #   its column that identifies the visit to keep, e.g. id_visit
     value:                    #   value of that column to keep, e.g. 2
     key_prefix:               #   name prefix of the visit-key column in the tables, e.g. visitnum
